@@ -5,24 +5,27 @@ Facts require an exact patch version in the ledger. Dates come from the latest r
 
 | Platform | Verified fact IDs | Certified generator kinds | Passed benchmark tasks | Direct transport operations | Latest dated evidence |
 |---|---|---|---|---|---|
-| 8.2.3 | P-A9, P-1.12, P-1.13, P-1.14, P-1.15, P-1.16, P-1.17, P-2.14, P-2.18, P-2.15, P-2.16, P-2.17, P-2.29, P-2.30, P-2.31, P-2.32, P-3.10, P-3.14, P-3.16, P-3.17, P-3.24, P-5.5, P-6.5, P-6.7, P-6.6, P-8.3, P-8.4, P-8.5, P-8.6, P-8.7, P-8.8, P-8.9, P-8.10, P-8.11, P-8.12, P-8.13, P-8.14, P-8.15, P-8.16, P-8.24, P-9.9, P-9.10, P-9.11 | not verified | 001, 002, 003, 004, 005, 006, 007, 008, 009, 010 | CompilationHistory, SysPackage, SysProcessLog, SysSchema, compilation-log | 2026-11-26 |
-| 8.3.2 | P-1.16, P-1.18, P-1.19, P-1.20, P-2.24, P-2.25, P-2.26, P-2.27, P-2.28, P-2.19, P-2.20, P-2.21, P-2.22, P-2.23, P-2.33, P-3.15, P-3.18, P-3.21, P-3.22, P-3.23, P-4.6, P-4.7, P-4.8, P-5.6, P-6.6, P-6.8, P-8.17, P-8.18, P-8.19, P-8.20, P-8.21, P-8.22, P-8.23, P-8.25, P-9.12, P-9.13, P-9.14 | data, dcm, object, page-classic, page-freedom, process, rule, source, sql, usertask | 001, 002, 003 | CompilationHistory, SysPackage, SysProcessLog, SysSchema, compilation-log | 2026-12-08 |
+| 8.2.3 | P-A10, P-A9, P-1.12, P-1.13, P-1.14, P-1.15, P-1.16, P-1.17, P-2.14, P-2.18, P-2.15, P-2.16, P-2.17, P-2.29, P-2.30, P-2.31, P-2.32, P-3.10, P-3.14, P-3.16, P-3.17, P-3.24, P-3.25, P-5.5, P-6.5, P-6.7, P-6.6, P-8.3, P-8.4, P-8.5, P-8.6, P-8.7, P-8.8, P-8.9, P-8.10, P-8.11, P-8.12, P-8.13, P-8.14, P-8.15, P-8.16, P-8.24, P-9.9, P-9.10, P-9.11 | not verified | 001, 002, 003, 004, 005, 006, 007, 008, 009, 010 | CompilationHistory, SysPackage, SysProcessLog, SysSchema, compilation-log | 2026-11-26 |
+| 8.3.2 | P-1.16, P-1.18, P-1.19, P-1.20, P-2.24, P-2.25, P-2.26, P-2.27, P-2.28, P-2.19, P-2.20, P-2.21, P-2.22, P-2.23, P-2.33, P-2.34, P-2.36, P-3.15, P-3.18, P-3.21, P-3.22, P-3.23, P-3.26, P-3.27, P-4.6, P-4.7, P-4.8, P-5.6, P-6.6, P-6.8, P-8.17, P-8.18, P-8.19, P-8.20, P-8.21, P-8.22, P-8.23, P-8.25, P-9.12, P-9.13, P-9.14 | data, dcm, object, page-classic, page-freedom, process, rule, source, sql, usertask | 001, 002, 003 | CompilationHistory, SysPackage, SysProcessLog, SysSchema, compilation-log | 2026-12-09 |
 
 ## Generator certification
 
-Refresh this table with `certify.py render`. The initial records use the S55-T06 install and readback evidence with a source hash taken when the records were imported.
+Refresh this table with `certify.py render`. Each row is one `dev/measure/roundtrip.py` run on the 8.3.2 dev site (date and build in the row): the kind's artifact was pushed, pulled back and compared, and the source hash was taken by `certify.py record` at that run; a record without that stamp reads `imported (not certified)`.
 
 <!-- certification:start -->
 | Build | Kind | Status | Scenario | Byte | Semantic | Install | Readback | Runtime | Date |
 |---|---|---|---|---|---|---|---|---|---|
-| 8.3.2 | object | certified | create | same | same | passed | UsrRtOrder: same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-06 |
-| 8.3.2 | page-freedom | certified | complex (shared-cell) | same | same | passed | UsrCxShared_FormPage: same (push.py verify) | none | 2026-12-06 |
-| 8.3.2 | page-classic | certified | create | same | same | passed | UsrRtOrderPage: same (round trip of the disposable package, pushed, pulled back, removed) | not proved | 2026-12-06 |
-| 8.3.2 | process | certified | complex (script-task) | same | same | passed | UsrCxProcess: same (push.py verify) | none | 2026-12-06 |
-| 8.3.2 | rule | certified | complex (replacing-rule-patch) | same | same | passed | UsrCxOrder_FormPageBusinessRule: same (push.py verify) | none | 2026-12-06 |
-| 8.3.2 | usertask | certified | create | same | same | passed | UsrRtUserTask: same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-06 |
-| 8.3.2 | dcm | certified | create | same | same | passed | UsrRtOrderCases: same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-06 |
-| 8.3.2 | data | certified | create | same | same | passed | Data/UsrRtStatus: same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-06 |
-| 8.3.2 | sql | certified | create | same | same | passed | SqlScripts/UsrRtProbePostgreSql: same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-06 |
-| 8.3.2 | source | certified | create | same | same | passed | UsrRtService: same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-06 |
+| 8.3.2 | object | certified | create | same | same | passed | same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-09 |
+| 8.3.2 | page-freedom | certified | create | same | same | passed | same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-09 |
+| 8.3.2 | page-freedom | certified | complex (shared-cell) | same | same | passed | same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-09 |
+| 8.3.2 | page-classic | certified | create | same | same | passed | same (round trip of the disposable package, pushed, pulled back, removed) | not proved | 2026-12-09 |
+| 8.3.2 | process | certified | create | same | same | passed | same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-09 |
+| 8.3.2 | process | certified | complex (script-task) | same | same | passed | same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-09 |
+| 8.3.2 | rule | certified | create | same | same | passed | same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-09 |
+| 8.3.2 | rule | certified | complex (replacing-rule-patch) | same | same | passed | same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-09 |
+| 8.3.2 | usertask | certified | create | same | same | passed | same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-09 |
+| 8.3.2 | dcm | certified | create | same | same | passed | same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-09 |
+| 8.3.2 | data | certified | create | same | same | passed | same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-09 |
+| 8.3.2 | sql | certified | create | same | same | passed | same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-09 |
+| 8.3.2 | source | certified | create | same | same | passed | same (round trip of the disposable package, pushed, pulled back, removed) | none | 2026-12-09 |
 <!-- certification:end -->

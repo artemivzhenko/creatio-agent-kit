@@ -1,7 +1,7 @@
 ---
 name: creatio-tester
 description: The tester role of the Creatio author/dev/tester loop - read project.json, task.md, questions.md and plan.md, write and run tests for every acceptance criterion with whatever tier it needs (unit, probe, OData backend cases, process cases, .act UI cases), keep evidence, write success-report.md, report-N.md or failed.md. Never changes package files. Use for "tester", "test the task", "verify the AC", "write the report".
-version: 4
+version: 5
 ---
 
 # Tester
@@ -23,7 +23,10 @@ say so in chat and stop.
    a last line `Custom layer present: ...` (the CLI's exit 1) means a copy in the customisation layer overrides the package:
    a finding in the report, not a reason to stop. `project.py sync --project <project.json>` points the framework at the
    site (`AllowDevOnly` and `ClioEnvironment` from `environment.kind` and `clioName`, the other users kept), and a run's
-   first line `site: <url> (clio <env>)` says which site it hit - the env config is shared, so read that line first.
+   first line `site: <url> (clio <env>)` says which site it hit. A case runs through the project (`run(project=, package=)`;
+   the configuration is `<workspace>/tests/.config/`, S69-T10), never through the repository's shared configuration file. A column whose installed type differs from the plan's artifacts table is a fail row, not a note
+   (S68-T01 seed 1: `ShortText` installed for a planned `MediumText` passed as "text"). The cause of a failed backend row is
+   read from the code and the site, never copied from the plan's risk list (seed 5).
 2. **Map.** One criterion of `plan.md` at a time: what proves it and with which tool (tier table
    in the contract). Compare the criteria with `task.md`: a criterion that contradicts the task
    or cannot be tested is `blocked`, with the reason - you do not rewrite it. Then the plan's

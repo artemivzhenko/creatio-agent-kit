@@ -1,5 +1,9 @@
 -- Set column permissions of an object from a package: a package SQL script that rewrites the rows of the listed columns in SysEntitySchemaColumnRight (PostgreSQL).
 --
+-- Standard: the one exception to the creatio-standards rule "rights never by SQL" (Access rights, Must-not): column rights
+--   cannot be bound or moved otherwise on 8.3.x, so this script is idempotent by its natural key and runs as a deploy step,
+--   never by hand. Object and record rights stay out of SQL.
+--
 -- Use when:
 --   - Every site the package installs on must have the same column rules for an object ("only Credit management
 --     edits the credit limit"). The table cannot be data-bound and clio has no command that writes it.

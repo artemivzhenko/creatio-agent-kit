@@ -1,0 +1,15 @@
+# Detect text automatically for source, recipes and test cases.
+* text=auto
+
+# Classic page edits must preserve the CRLF in these exported inputs.
+creatio-knowledge-base/no-code/tools/classicui/tests/fixtures/UsrPkg/Schemas/UsrOrderPage/UsrOrderPage.js eol=crlf
+creatio-knowledge-base/no-code/tools/classicui/tests/fixtures/UsrPkg/Schemas/UsrOrderPage/metadata.json eol=crlf
+
+# Generated section bindings are compared byte for byte against this export.
+creatio-knowledge-base/no-code/tools/classicui/tests/fixtures/section/UsrPkg/Data/**/*.json eol=crlf
+
+# Keep binaries out of text conversion and text diffs.
+*.dll binary
+*.png binary
+*.zip binary
+*.gz binary

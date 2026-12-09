@@ -6,7 +6,7 @@ modules, a C# style guide, **a no-code layer** (13 clio block skills with a refe
 each of its 261 commands, and 17 Python toolkits that build business processes, rules, objects,
 pages, cases, data bindings and SQL scripts as package files), **a describe layer** that answers
 questions about a package - what it holds, what a schema is, who depends on it, what changed -
-without reading the files, and an MCP server that gives an AI assistant all of it as 29 tools (68 with `KB_TOOLS=flat`).
+without reading the files, and an MCP server that gives an AI assistant all of it as 30 tools (71 with `KB_TOOLS=flat`).
 Eight agent skills (Claude Code, Codex CLI, GitHub Copilot CLI) turn the tools into roles: an **author** that builds a task and a
 **tester** that proves it, under one task-folder contract.
 
@@ -104,7 +104,7 @@ code/Backend/C#/          73   ESQ, Select/Insert/Update, event listeners, web s
 code/Backend/SQL/          5   PostgreSQL diagnostic queries
 no-code/                       clio for agents: clio-*/SKILL.md per block, reference/<command>.md, tools/sync_clio_docs.py
 no-code/tools/                 the package toolkits (creatio.py front door, creatio_schemas/ library, <tool>/<tool>.py CLIs,
-                               describe/ the describe layer, env/ the environment layer, push/, scaffold/, project.py)
+                               describe/ the describe layer, env/ the environment layer, push/, scaffold/, spec/, project.py)
 mcp-server/                    the MCP server: recipe search, the describe layer, push and environment tools
 skill/creatio-kb/              agent skill: the habit of consulting the KB and the describe tools before writing
 skill/creatio-loop/            the author/dev/tester contract: the task folder, project.json, the schema lock, proof tiers
@@ -165,7 +165,7 @@ whole or one section at a time.
 
 ## Using it with an AI assistant
 
-The MCP server gives the assistant 29 tools (68 with `KB_TOOLS=flat`; the tables below show the main flat names, not all 68; [mcp-server/README.md](mcp-server/README.md) is the full list and maps each name to its family) in three groups.
+The MCP server gives the assistant 30 tools (71 with `KB_TOOLS=flat`; the tables below show the main flat names, not all 71; [mcp-server/README.md](mcp-server/README.md) is the full list and maps each name to its family) in three groups.
 
 Recipes:
 
@@ -216,7 +216,9 @@ The environment, through a clio environment name, never a private script:
 | `run_process(env, process, params?, results?)`, `process_runs(env, process?, record?, ...)`, `process_error(env, log_id)` | start a process and read its log; what ran around a record's changes; one run's error without stack frames |
 | `review_download(package, keep?)`, `precommit_check(workspace)` | a pulled package sorted against HEAD; staged files that must not be committed |
 | `role_members`, `user_roles`, `role_diff`, `sys_setting` | role membership (nested roles included) and a setting across environments and bindings |
-| `push_package(package, env, ...)` | install in one command: IsChanged cleared, push-pkg, compilation log, probes of the changed items |
+| `push_package(package, env, ...)` | install in one command: IsChanged cleared, push-pkg, compilation log, probes of the changed items; `package="*"` with `project`: every package of the workspace in DependsOn order |
+
+| `spec_validate(task)`, `spec_scaffold(task)`, `spec_apply(task)` (family `spec`) | the task's `application.toon`: one pass before any file is written (DSL dry runs, the layer gate, the locks, AC coverage, ownership), the five-layer packages with the application descriptor, the spec rows applied in order |
 | `ci_check`, `ci_hierarchy`, `ci_lint`, `ci_build`, `ci_deploy`, `ci_push_all` | the kit's CI pipeline from an agent: the package rules, the install order with the dependency report, the localization and process checks, the build artifact, the deploy of several packages (push, compile, restart, Redis), the push alone with a retry of the failed ones |
 
 `area` is one of `ClassicUI`, `FreedomUI`, `RemoteModule`, `Mobile`, `Backend`, `SQL`,

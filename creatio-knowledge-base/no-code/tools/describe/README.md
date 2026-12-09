@@ -322,7 +322,7 @@ changed - in its own package or another one - is read again, so the incremental 
 `describe.py graph-score <workspace> <truth.csv>` measures the graph against a reference corpus: rows `source,
 target,class,layer,expected,critical` (expected `found`, `found as candidate`, `unknown`). Per class: planted, found
 (a `uid`/`name` edge), candidate (only a `text` edge), unknown (no edge, the source is `uncovered`), miss (silent),
-precision (edges from the class's sources into the workspace's own schemas that a truth row names), recall, the
+precision (edges from the class's sources into the workspace's own schemas that a truth row names), `recall` (found / planted, confirmed edges only) and `recall+cand` (found plus candidates / planted), the
 time and length of `impact` on the class's targets; the cold (full rebuild) and warm (up-to-date check) index time.
 `transitive` and `cyclic` rows count a path of edges. A critical row not found is a `stop:` line when its source is
 uncovered, a `MISS:` line and exit 1 when nothing says it. The synthetic corpus and its scoreboard:

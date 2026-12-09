@@ -46,6 +46,9 @@ records it creates have that `CreatedById`. From a Quartz job (a process started
 PostgreSQL (`qrtz_job_details`), `job_data` is binary with `UserName` and `IsSystemUser`. 8.3, sql. used by:
 `process_timers` (S33-T06).
 
+**P-A10 `SysProcessLog.OwnerId` is the `Contact.Id` of the user who started the run.** The user's
+`SysAdminUnit.ContactId` identifies that contact. 8.2.3, sql (S68-T04).
+
 **P-A8 Logs of a finished process.** `SysProcessElementLog` per `SysProcessId`: `Caption`, `StartDate`,
 `CompleteDate`, `ErrorDescription`. `SysProcessData.PropertiesData` is bytea, parameter values of a finished run
 cannot be read by SQL. Two copies of one process with the same signal both run on each change, their element logs
@@ -276,6 +279,16 @@ it with the override form `= MetaData.Schema.B2.["<uid>"].A4 / .A5`, and `add-st
 
 **P-2.33 `clio compile-package` is `WorkspaceExplorerService.svc/RebuildPackage`: the package's own build in seconds, then the client content of every schema of the site and an application restart; `BuildPackage` builds the package alone:** on a 5331-schema site one `RebuildPackage` held the request 509 s (the site's IIS log; 370-615 s in the pilot) while its `CompilationHistory` rows - `<Pkg>.csproj` 5 s, `Terrasoft.Configuration.ODataEntities.csproj` 13 s - were written 51 s and 78 s after the start; the site's `Build.log` of the pilot named the rest `Operation [BuildAll] took 337 s`, "Schema count: 5331", then "Workspace assembly changed - Run restart application". `BuildPackage` (`BuildChanged` inside) with `{"packageName": "<Pkg>"}` answered 200 in 147-158 s with the same two rows and `{"success", "buildResult", "errors": [{"errorText", "fileName", "line", "warning"}], "message"}`; the same push took 276 s with it against 521 s with `compile-package`. `compile-package --wait` returns only when the `RebuildPackage` request ends, long after the history says `true` (the "hang" of the pilot). clio `call-service` gives up after 60 s unless `--timeout` is given; the site goes on building. 8.3.2, run + sql + read (S67-T01; the IIS log of the site). used by: `push.py` (the `BuildPackage` step, `--full-rebuild`).
 
+**P-2.34 A package with `Files/app-descriptor.json` registers an application on `push-pkg`, but only when every package the descriptor lists is already on the site:** two empty packages, the second carrying the descriptor (the shape `clio add-package --as-app` writes: `Name`, `Code`, `Version`, `RequiredPlatformVersion`, `Packages` with `UId` and `Name`) over both, pushed by `clio push-pkg` in dependency order (6 s each): one `SysInstalledApp` row (`Name` the caption, `Code`) and one `SysPackageInInstalledApp` row per package, the application in `clio list-apps`; a caption with spaces is kept. A new package whose descriptor listed a package not on the site: push-pkg answered `Done`, no application, no error; the same package pushed again with that entry removed: registered. A descriptor-carrying package whose first install preceded a listed package and was pushed again unchanged after it: still no application. `clio uninstall-app-remote <Code>` removed the application and every listed package (SysPackage 0, SysInstalledApp 0; over 3 minutes for two empty packages). 8.3.2, run + sql (S69-T03, site a). used by: `spec.py scaffold` (the descriptor lists the application package and the packages below it).
+
+**P-2.35 An entity event listener in the `Files/cs` of a package without schemas is registered by the package build, not by `push-pkg`'s dll reload:** the level-3 shape of the five layers (an assembly package, `Files/cs/<Listener>.cs`, no schema, the object in a level-1 plain package) pushed with `push.py --build`: `push-pkg` ok, no `<Pkg>.csproj` row in `CompilationHistory` after it, `compile-package: not needed (no schemas ...)`; an OData insert of a row of the listened object 80 s later answered 201 and the column the listener sets on `OnInserting` stayed as sent. After one `BuildPackage` (`call-service ... WorkspaceExplorerService.svc/BuildPackage` with `{"packageName": "<Pkg>"}`, the request `push.py` issues; clio gave up after 60 s, the build ran on: `<Pkg>.csproj` row 09:40:08, ODataEntities row 20 s later) the next insert had the column set by the listener. A service in the same place answers after the reload alone (P-2.28, S67-T01). 8.3.2, run + sql + OData (S69-T11, site a; the experiment rows are in the card). used by: `push.py` (`compile_package`: `needed: Files/cs holds an event listener`), `verify_pushed` (`live: <Listener> built <when>`).
+
+**P-2.36 Deleting a package does not unload its `Files/cs` event listener:** after `unlock-package` and `delete-pkg-remote`
+of a schema-less package whose listener set a column on insert (SysPackage and SysSchema rows 0), the next OData insert
+still got the listener's value; only `clio restart -e` unloaded it, and the insert after the restart kept the typed value.
+A disposable listener package is removed with a restart, or its effect survives the proof it was made for. 8.3.2, run.
+used by: `roundtrip.py` and every card that removes a listener package (S69-T11).
+
 ## Data, rights, settings
 
 **P-3.1 Role membership:** `SysUserInRole` holds direct members only; the closure (nested roles, org structure) is
@@ -364,6 +377,20 @@ number 99 and a typed label was saved as 2 and `<parent label>/2`. 8.2.3, run (S
 
 
 **P-3.24 A user with a password is created by `POST rest/AdministrationService/UpdateOrCreateUser`, extra roles by `AddUserRoles`, a licence by `SysLicUser` rows:** the body is `{"roleId": "<All employees Id>", "jsonObject": "<JSON string>"}` with `{"Id", "Name" (the login), "Contact" (an existing Contact Id), "SysAdminUnitType": "472e97c7-6bd7-df11-9b2a-001d60e938c6", "ConnectionType": 0, "Active": true, "UserPassword": "<plain>"}`; the platform hashes the password and fills `SysCultureId`, and `AuthService.svc/Login` with the new user answers `Code: 0` at once. `AddUserRoles` takes `{"roleIds": "<JSON array string>", "userId"}` and writes `SysUserInRole`; on 8.2.3 the closure row of a functional role (`SysAdminUnitInRole`) did not appear within 20 s, only `All employees` did. The licence is `SysLicUser` (`SysUserId`, `SysLicPackageId`, `Active`, `Source`) over `SysLicPackage.Name`; the 8.2.3 test site holds none, so login works without one. 8.2.3, run + sql (S67-T12). used by: `roles.py add-user`.
+
+**P-3.25 An OData request for an entity that does not exist on the site answers IIS `401.1 - Unauthorized` (an HTML page), not 404,** while the same session reads `Contact` and `SysSettings`; a `$count` or a `$select` on the missing name fails the same way, and the test framework's login retry (`login retried: ... answered 401; signed in again`) does not help, because the session is valid. So a 401 on one entity means "check the package is installed on this site" (`SysSchema` by name), not "check the credentials". 8.2.3, run + sql (S68-T03, the architect's re-check).
+
+**P-3.26 `push-pkg` compiles the package itself on 8.3.2: the install writes a `<Package>.csproj` row to `CompilationHistory`
+(`Compiling configuration dll` in its log), and a `WorkspaceExplorerService.svc/BuildPackage` request sent right after it
+answered `Service request failed` twice** while `CompilationHistory` held the install's own successful row and the service
+schema answered its endpoint; the row, not the request, says whether the code is live. 8.3.2, run. used by: `push.py`
+compile-package step, `verify_pushed` `compiled:` line (S69-T09).
+
+**P-3.27 `push-pkg` of a second package while the first one's build still runs fails inside the install** with
+`InvalidOperationException: Cannot run compilation because another compilation is in progress` after the schemas and
+tables are written (`Package installation failed`, exit 1); the package rows stay on the site, and the same `push-pkg` after the
+`CompilationHistory` row of `Terrasoft.Configuration.ODataEntities.csproj` succeeds. 8.3.2, run. used by: `push.py` push-pkg
+step (S68-T02-F1).
 
 **P-B1 An ESQ on a column that does not exist on this site fails the whole query**
 (`ItemNotFoundException: column at path X not found in schema Y`), including every message built from it. The

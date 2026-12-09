@@ -1,7 +1,7 @@
 ---
 name: creatio-dev
 description: The dev role of the Creatio author/dev/tester loop - read project.json, the task folder and plan.md the author wrote, run the preconditions, build the package artifacts with the knowledge base toolkits as the plan's artifacts table says, push, probe, run the unit tests, report to the author; fix the rows a report names. Use for "dev", "build the plan", "implement plan.md", "fix the report rows".
-version: 6
+version: 7
 ---
 
 # Dev
@@ -84,13 +84,13 @@ Solo case (the `lite` setup profile, no author): with only a `task.md` and a `pr
    (the package and its dependants, ~2.5 min on 8.3.2; never `compile-configuration`, never `clio compile-package`:
    that one runs `RebuildPackage` = the static content of every schema on the site, ~6 min, plus a restart - P-2.28,
    P-2.33), probes objects
-   and SQL scripts (a package with processes may need `env/site.py restart`); a push that stops after `push-pkg: ok` has landed: its failure line says to read the compilation log and run `push.py verify`, not to push again. `--dry-run` prints the commands; an empty `DependsOn` UId is filled by `push/push.py deps <pkg> -e <env> [--add <Package>]`. Then `probe` of anything else the plan lists (rules with values).
+   and SQL scripts (a package with processes may need `env/site.py restart`); a push that stops after `push-pkg: ok` has landed: its failure line says to read the compilation log and run `push.py verify`, not to push again. `--dry-run` prints the commands; an empty `DependsOn` UId is filled by `push/push.py deps <pkg> -e <env> [--add <Package>]`. A project of several layer packages (a `spec scaffold`) is one call: `push/push.py project <project.json> -e <clioName> [options]` pushes every package of the workspace in `DependsOn` order and stops at the first failure. Then `probe` of anything else the plan lists (rules with values).
 
    **The push budget (S67-T01).** A push of an assembly package with schemas costs `push-pkg` (~1.5 min) plus the
    package build (~2.5 min) on 8.3.2: at most four pushes per task phase, the changes batched and pushed once per round
    (a project folder is one push: `project.py apply ... --push`), never once per file; the C# compiled locally first
-   (`push.py --build`) so a push never carries a compile error. A `Files/cs`-only change needs no build (`push-pkg`
-   reloads the dll: `--skip-compile-package`); a new or changed script-task process needs the package build, so never
+   (`push.py --build`) so a push never carries a compile error. A `Files/cs`-only change with a service needs no build (`push-pkg`
+   reloads the dll: `--skip-compile-package`), one with an event listener does (P-2.35: the push builds it by itself); a new or changed script-task process needs the package build, so never
    skip it when a process changed. **No full rebuild during a task:** `--full-rebuild` (`push_package(...,
    full_rebuild=True)`) exists for the human's word only, once, at the very end of a task, never inside the loop.
    `page_audit` over a page before its push and `precommit_check` over the package before every push find what the push would only report later.

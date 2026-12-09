@@ -1,0 +1,20 @@
+# fixture: coverage
+application,UsrShipApp,Shipments,,UsrNoCode
+
+packages
+UsrObjects,1,CrtCoreBase
+UsrData,2,UsrObjects
+UsrSourceCode,3,UsrData
+UsrNoCode,4,UsrSourceCode
+UsrBatch,5,UsrNoCode
+
+requirements
+R-1,A shipment keeps its number,AC-01 AC-02
+R-2,A requirement with no AC,
+
+spec
+spec/objects/UsrCoverShipment.toon,UsrObjects,R-1 R-9
+
+contracts
+
+tests

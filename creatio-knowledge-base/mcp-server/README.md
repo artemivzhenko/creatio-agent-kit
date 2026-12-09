@@ -77,7 +77,7 @@ every list answer has a `limit`, default 40, and a `... N more` tail; `0` means 
 | `schema_layers(path_or_env, schema, rule?, workspace?)` | The SysSchema copies of a schema on an environment, applied first to last; `Custom layer present` means a copy on the site overrides what you push. |
 | `schema_snapshot(schema, env?, workspace?, columns?, out?, page_file?)` | An object or a page (folded elements, handlers / methods; `page_file` adds the live page from `analyse`) as text lines: the effective columns over the workspace's layers and / or the site's table, row count, column checksums and copies; `out` writes the evidence file. |
 | `merge_plan(path, schemas?, env?, limit?, offset?)` | Each schema replaced by more than one package (or the named ones): the target (the lowest package), `layer <pkg>: +n columns / elements / methods` in apply order, `siblings` when the order is guessed, `conflict` lines, `depends: <target> gains ...`; ends with the counts and `exit code 1` on a conflict. Writes nothing (safe on a client workspace). |
-| `cases_from_package(package, out?, env?, user?, report?, project?)` | The baseline cases of a package written from its schemas into `<out>/<Package>/{integration,e2e,pages}` (`report=True`: writes nothing, answers the coverage per schema with `not covered` lines) (an object's insert / read / update / delete, a process's start / outputs, a form page's new record) with `stop` lines for what cannot be guessed. |
+| `cases_from_package(package, out?, env?, user?, report?, project?, spec?, bind?)` | Write schema baselines or show coverage with `report=True`. Pass a task folder as `spec` to draft UI acceptance cases and keep existing files. Pass an analysed pages folder as `bind` to check draft targets against its configs and remove the draft marker from matched cases. |
 | `merge_layers(path, schema, target?, env?)` | The layers of one object or page (Freedom: the diff arrays concatenated; Classic: a method in two layers folded at its callParent) as one layer of the target package, PRINTED only: the plan, `write` / `delete` per file, or `stopped: ... - nothing written`; `env` gives the site's order and the references check. `describe.py merge --apply` writes. |
 | `merge_run(path, child, parent, env, evidence)` | The REHEARSAL of the package-merge procedure: plan, baseline cases of the child, every case on the site `env` (a red case stops), a snapshot of every object and page, `rehearsal: nothing written`; the evidence goes to the folder. `describe.py merge-run ... --apply` merges, pushes and pauses (exit 3) for the child's application, `--continue` compares and tests again. |
 | `merge_package(path, child, parent, env?)` | One child package folded into its parent, PRINTED only: `layer` lines (merged through merge_layers), `move` lines (the UId kept), `depends` redirects, `note` and `stop` lines; `describe.py merge-package --apply` writes, and the parent is pushed first. |
@@ -112,7 +112,7 @@ The environment (`creatio_schemas/environment.py` over clio; `env` is a clio env
 | `precommit_check(workspace, project?)` | Staged-file checks and enterprise lint for ESQ in loops, ESQ without a limit, uncached lookup reads, long script tasks, SQL Server syntax and SQL backward compatibility. SQL findings block on PostgreSQL and appear as notes when the database is unspecified. |
 | `sys_setting(code, envs, workspace?)` | A setting's value on each environment and the data bindings of the workspace that set it. |
 | `push_package(package, env, ...)` | `IsChanged` cleared, `push-pkg`, the compilation log, `BuildPackage` for an assembly package with schemas (`full_rebuild`: `compile-package` = `RebuildPackage`, minutes, never during a task; never `compile-configuration`), the probes of the changed items, `site matches package` (scripts, indexes, rights against the site; `strict` stops on a site-only one); `dry_run` shows the plan; `allow_removed` ("UsrOld,UsrGone"): schemas taken out of the package on purpose (the CLI's `--allow-removed`); `build`, `skip_stale_bin` as the CLI's. |
-| `verify_pushed(package, env, schemas?, bin?)` | Is the site running the pushed code: per schema `same` / `differs (metadata or body ...)` / `not on the site`, a script process `not published` / `compile error`, a client schema `not served`; then (S67-T06) `script <Name>: same / differs / not on site / site-only`, `index <Name> on <Table>: present / missing / differs (columns) / site-only`, `rights <Subject> (<Table>): same / site has N rows ... / package has N rows ...`; ends `N same, M not; scripts a/b, indexes c/d, rights e/f`; read-only. |
+| `verify_pushed(package, env, schemas?, bin?)` | Is the site running the pushed code: per schema `same` / `differs (metadata or body ...)` / `not on the site`, a script process `not published` / `compile error`, a client schema `not served`; then (S67-T06) `script <Name>: same / differs / not on site / site-only`, `index <Name> on <Table>: present / missing / differs (columns) / site-only`, `rights <Subject> (<Table>): same / site has N rows ... / package has N rows ...`; reports `compiled: <when> <ok or errors>` or `compiled: - never` from package compilation history, and `live: <Type> yes / no / unverified` from service endpoint probes. The summary includes the compilation state and live type count. A stale build or a missing service endpoint changes a matching schema to `same (not live)`. Read-only. |
 | `ci_check(packages, package?, cyrillic?, base?, architecture?, json?)` | The package rules of the CI pipeline (`ci-cd/pipeline.py check`) on a packages folder: schema folder files, duplicate UIds, `alert(` / `debugger`, one `.sql` and one `.dll` per folder; with `base` (a git ref) a binding or SQL script changed since it without a new descriptor date; one line per problem, `exit code` 0/1; `architecture` adds the placement check, `json` with it answers the architecture report as JSON. Read-only. |
 | `ci_hierarchy(packages)` | The install order by levels from `descriptor.json` with the dependency report (inside, outside, used by, PROBLEMS). Read-only. |
 | `ci_lint(packages, locale?, package?)` | Schemas without `resource.<locale>.xml` and process Read Data elements that read every column; two parts, each with its `exit code`. Read-only. |
@@ -120,6 +120,7 @@ The environment (`creatio_schemas/environment.py` over clio; `env` is a clio env
 | `ci_deploy(packages, env, package?, restart?, redis?, compile_all?, artifact?)` | The deploy stage on a site (`artifact`: a build or backup `Pkg.zip` installed in its `order.txt` order - the rollback): `IsChanged` cleared, `push-pkg` per package in dependency order, `compile-configuration`, `restart-web-app`, `clear-redis-db`, `healthcheck`. WRITES to the site. For one package with probes use `push_package`. |
 | `ci_backup(packages, env, package?, out?)` | What the site runs now, pulled per package into `out/Pkg-<stamp>.zip` in the artifact shape; the rollback input of `ci_deploy`. Writes into `out` only. |
 | `ci_verify(packages, env, package?)` | After a deploy: the site's schema bodies against the working copy per package (`push.py verify`), exit 1 on a difference. Read-only. |
+| `spec_validate(task, project?, env?)`, `spec_scaffold(task, project?, env?, dry_run?)`, `spec_apply(task, project?, env?, dry_run?)` | The task's `application.toon` (S69-T03): one pass before any file is written; the workspace, five-layer packages and the application descriptor; the spec rows applied in order. Writes the workspace only. |
 | `ci_push_all(packages, env, package?, retry?, continue_on_error?)` | Only the push of several packages in dependency order, one at a time; the failed ones in `error-pkg.txt`, `retry` pushes that list again; a log line per step in `logs/`. WRITES to the site. |
 
 The describe and environment tools import `../no-code/tools` at startup (standard library only);
@@ -149,8 +150,8 @@ after a tool they had to work around. The feedback round clusters these lines in
 
 The published definitions are byte-stable per list and role: nothing in them changes between sessions (S54-T02).
 
-`KB_TOOLS` picks the list the server publishes (S52-T03, the default since S52-T09): `families` (the default, 29 tools) or `flat`
-(68 tools, one per function above). A family is one tool per noun with an `action` parameter whose values are listed in the tool's schema, and the family's description names
+`KB_TOOLS` picks the list the server publishes (S52-T03, the default since S52-T09): `families` (the default, 30 tools) or `flat`
+(71 tools, one per function above). A family is one tool per noun with an `action` parameter whose values are listed in the tool's schema, and the family's description names
 each action in one clause. The functions behind the tools are the same; a family forwards the parameters its action's function
 declares and leaves the rest. A wrong action answers `error: unknown action X; actions: ...` when the dispatcher is called
 directly (a client's schema check refuses it first). The writers `fire_timer`, `set_feature` and `ci_deploy` stay separate tools in both lists, so a
@@ -171,12 +172,34 @@ actions' tools is in the profile. `run_tests` is gone from both lists.
 | `process` | `run`, `runs`, `timers`, `error` | `run_process`, `process_runs`, `process_timers`, `process_error` |
 | `roles` | `members`, `user`, `diff` | `role_members`, `user_roles`, `role_diff` |
 | `ci` | `check`, `hierarchy`, `lint`, `build`, `backup`, `verify`, `push_all` | `ci_check`, `ci_hierarchy`, `ci_lint`, `ci_build`, `ci_backup`, `ci_verify`, `ci_push_all` |
+| `spec` | `validate`, `scaffold`, `apply` | `spec_validate`, `spec_scaffold`, `spec_apply` |
 
 Kept under their own names in both lists (17): `env_sql`, `env_call`, `describe_table`, `sys_setting`, `set_feature`, `fire_timer`, `ci_deploy`, `push_package`, `verify_pushed`, `precommit_check`, `index_workspace`, `page_audit`, `cases_from_package`, `schema_layers`, `schema_impact`, `report_gap`, `tool_stats`. The skills must name the list the server publishes:
-`python .helpers/switch_tools.py families` rewrites the tool names in `skill/*/SKILL.md` and `skill/*/templates/*.md`,
-`python .helpers/switch_tools.py flat` maps them back byte for byte, and `--check` says which list they name (exit 1 when mixed).
+`python config/switch_tools.py families` rewrites the tool names in `skill/*/SKILL.md` and `skill/*/templates/*.md`,
+`python config/switch_tools.py flat` maps them back byte for byte, and `--check` says which list they name (exit 1 when mixed).
 The repository's skills name the families list; switch them to `flat` only for a server that runs with `KB_TOOLS=flat`, and
 switch both back together. An answer that names a tool (`Use recipe("get", <id>)`) names it as the published list has it.
+
+## Where the code lives
+
+`server.py` holds the MCP instance, the guards every call passes (`_guarded`, the capability check, the facts appended), the
+helpers the modules share (`_tools_path`, `_site`, `_answer`, `_with_details`, `_call`, `CAPS`), the family dispatchers and one
+registration line per tool, in the published order. The tool bodies and their private helpers live in `kb_tools/`, grouped by the
+families of `families.py` (S70-T05); a module reaches the shared helpers and the other tools as `server.<name>`, so a test that patches
+`server.<name>` reaches every caller. A new tool goes into its family's module and gets its registration line in `server.py`.
+
+| Module | Families | Kept tools |
+| --- | --- | --- |
+| `kb_tools/recipe.py` | `recipe`, `code_style` | |
+| `kb_tools/describe.py` | `describe`, `find`, `uses` | `index_workspace`, `schema_impact`, `page_audit` |
+| `kb_tools/spec.py` | `spec` | |
+| `kb_tools/merge.py` | `merge` | |
+| `kb_tools/diff.py` | `diff` | `schema_layers` |
+| `kb_tools/push.py` | | `push_package`, `verify_pushed`, `precommit_check`, `cases_from_package` |
+| `kb_tools/env.py` | `records`, `record`, `roles` | `env_sql`, `describe_table`, `env_call`, `set_feature`, `sys_setting` |
+| `kb_tools/process.py` | `process` | `fire_timer` |
+| `kb_tools/ci.py` | `ci` | `ci_deploy` |
+| `kb_tools/stats.py` | | `tool_stats`, `report_gap` |
 
 ## Profiles
 
@@ -184,8 +207,8 @@ switch both back together. An answer that names a tool (`Use recipe("get", <id>)
 creatio-dev skills name, without `fire_timer`), `tester` (the same with creatio-tester, without `push_package`), or
 `all` - the default, every tool. Set it in the shell that starts the client (`CREATIO_KB_ROLE=tester claude`); the
 server inherits the shell's environment. An unknown value registers every tool and says so on stderr; `tool_stats`
-names the profile in its first line (`profile: tester (42 of 68 tools)` on the flat list; on the families list the count is the profile's families and kept names). The sets are the `PROFILES` table at the top
-of `server.py`. A tool a session needs and its profile lacks is a gap to record with `report_gap`, not a reason to
+names the profile in its first line (`profile: tester (42 of 71 tools)` on the flat list; on the families list the count is the profile's families and kept names). The sets are the `PROFILES` table
+of `families.py`. A tool a session needs and its profile lacks is a gap to record with `report_gap`, not a reason to
 switch to `all`.
 
 ## Install
@@ -419,6 +442,9 @@ calls with `"refused": true`, and `tool_stats` reports their count.
 | `set_feature` | write | site | kind:dev | no | yes | no |
 | `shell_source` | read | site | - | no | yes | no |
 | `snapshot_compare` | read | local | - | no | no | no |
+| `spec_apply` | write | local | - | no | no | no |
+| `spec_scaffold` | write | site | - | no | yes | no |
+| `spec_validate` | read | local | - | no | no | no |
 | `sys_setting` | read | site | - | no | yes | no |
 | `tool_stats` | read | local | - | no | no | no |
 | `user_roles` | read | site | - | no | yes | no |

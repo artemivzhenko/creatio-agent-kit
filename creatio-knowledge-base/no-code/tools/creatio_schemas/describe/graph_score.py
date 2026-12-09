@@ -5,7 +5,8 @@
 classes `transitive` and `cyclic` a path of edges (`found as candidate` when one edge of the best path is `text`),
 `unknown` (no edge, but the source says what the index cannot read: a `not covered` edge) or `miss` (nothing, silently).
 
-Recall of a class is the rows found or found as candidate over the rows planted; precision is the edges the index holds
+`recall` of a class is the rows found (confirmed: uid or name edges) over the rows planted; `recall+cand` adds the rows
+found as candidate (a `text` edge is a hint, not a confirmed dependency); precision is the edges the index holds
 from the class's sources to schemas of the workspace that some truth row names, over all such edges. A critical row
 that is not found is a `stop` line when the source is not covered, a `MISS` line (and exit 1) when it is silent.
 """
@@ -64,7 +65,7 @@ def graph_score(path: Path | str, truth: Path | str) -> tuple[str, int]:
     by_class: dict[str, list[tuple[dict, str]]] = {}
     for r in rows:
         by_class.setdefault(r["class"], []).append((r, outcome(r)))
-    head = f"{'class':<17} {'planted':>7} {'found':>5} {'cand':>4} {'unkn':>4} {'miss':>4} {'precision':>9} {'recall':>6} {'impact ms':>9} {'answer':>6}"
+    head = f"{'class':<17} {'planted':>7} {'found':>5} {'cand':>4} {'unkn':>4} {'miss':>4} {'precision':>9} {'recall':>6} {'recall+cand':>11} {'impact ms':>9} {'answer':>6}"
     out = [f"index: cold {cold:.2f} s (full rebuild), warm {warm * 1000:.0f} ms (up-to-date check); {len(rows)} rows", "", head]
     totals = [0, 0, 0, 0, 0]
     for cls, items in by_class.items():
@@ -78,9 +79,9 @@ def graph_score(path: Path | str, truth: Path | str) -> tuple[str, int]:
             size += len(impact(path, [t])[0])
         ms = (time.perf_counter() - t0) * 1000 / len(targets)
         out.append(f"{cls:<17} {counts[0]:>7} {counts[1]:>5} {counts[2]:>4} {counts[3]:>4} {counts[4]:>4} {precision:>9} "
-                   f"{(counts[1] + counts[2]) / counts[0]:>6.2f} {ms:>9.0f} {size // len(targets):>6}")
+                   f"{counts[1] / counts[0]:>6.2f} {(counts[1] + counts[2]) / counts[0]:>11.2f} {ms:>9.0f} {size // len(targets):>6}")
     out.append(f"{'all':<17} {totals[0]:>7} {totals[1]:>5} {totals[2]:>4} {totals[3]:>4} {totals[4]:>4} {'':>9} "
-               f"{(totals[1] + totals[2]) / totals[0]:>6.2f}")
+               f"{totals[1] / totals[0]:>6.2f} {(totals[1] + totals[2]) / totals[0]:>11.2f}")
     out.append("(answer: the mean length of `impact <target>` in characters; precision over edges into the workspace's own schemas)")
     misses = 0
     lines = []

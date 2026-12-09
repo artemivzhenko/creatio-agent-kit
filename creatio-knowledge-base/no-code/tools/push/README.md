@@ -26,8 +26,20 @@ python push.py verify <package> -e <environment> [<Schema> ...] [--bin ..] [--pr
 python push.py served <Schema> -e <environment> [--out <file>] [--grep <text>]  the served conf/content text: size, md5, matching lines
 python push.py page <package> <Page> -e <environment> [--dry-run] [--force]  one Freedom UI page over clio update-page, then verify
 python push.py deps <package> -e <environment> [--add <Package>[,<Package>]] [--dry-run]  fill DependsOn UId/version from the site's SysPackage
+python push.py project <project.json> -e <environment> [push options]  every package of the workspace in DependsOn order, one push each; stops at the first failure
 ```
 <!-- commands:end -->
+
+## A project: every package in one call
+
+`push.py project <project.json> -e <env> [options]` (S69-T03; MCP `push_package("*", env, project=...)`) pushes every package
+folder of the project's workspace (`package.workspace`/packages) lower level first - the `DependsOn` inside the set decides,
+name order otherwise - with the same options and `--project`, one push per package (each with every step below), and stops at
+the first failure: `project: stopped at <Pkg> (exit N); not pushed: <the rest>`. It opens with `project: N package(s) in order:
+...` and ends with `project: N package(s) pushed`. The five layers of a `spec scaffold` are one call: only the level-3
+assembly package can need `BuildPackage` (with schemas, or a `Files/cs` event listener, P-2.35; `Files/cs` with a service alone is installed and reloaded by push-pkg), the plain
+packages of the other levels end at `compile-package: not needed`. Measured on site a (8.3.2, S69-T03): five packages, the
+first a new object, 391 s in one call, no package build.
 
 ## How it works
 
@@ -63,14 +75,21 @@ its new constant right after the install - but a script-task process of the pack
 it" until a package build (P-2.28). So an assembly package with no schema folder skips the step (`not needed (no schemas: push-pkg
 installs Files/Bin and reloads it)`). The call waits up to 600 s for the answer (`call-service --timeout`; clio's own 60 s lost it
 every time): the changed process ran only after the answer - a run 0 s after the package's and the ODataEntities rows, with the
-answer still out, was refused "Publish ..."; one after the answer ran the new script. A lost answer is decided by
-`CompilationHistory` since the call began (`ok (BuildPackage, answer lost, polled N s)`), ending on the package's row or the
-ODataEntities row - never on a restart, which is why `compile-package --wait` "hung" after the history said `true` (the S67 gap: it waits for the
-`RebuildPackage` request, `BuildAll` and the restart included). `--full-rebuild` (MCP `full_rebuild`) runs the old step,
+answer still out, was refused "Publish ..."; one after the answer ran the new script. On a failed or lost answer,
+`BuildPackage` checks the package's newer `CompilationHistory` row after 15 seconds. A successful row prints
+`compile-package: built (reconciled)`. A failed row stops with the compilation log. A missing row permits one build retry.
+Before any `BuildPackage` request the step reads the rows written since `push-pkg` began: on 8.3.2 the install itself
+compiles the package, and the row answers `compile-package: built by push-pkg (CompilationHistory <when>)` with no
+request at all (S69-T09: `BuildPackage` right after that install answered `Service request failed` twice on a live site).
+`push-pkg` refused with `another compilation is in progress` (the previous package's build still running, seen when two
+packages are pushed back to back) waits for the configuration build's `CompilationHistory` row, up to 300 s, and installs once more.
+When the compiler reports it is busy, the build waits up to 300 seconds for the ODataEntities completion row before retrying.
+The details file records the decisions. Use `verify_pushed` for the `compiled:` and `live:` lines.
+`--full-rebuild` (MCP `full_rebuild`) runs the old step,
 `clio compile-package <Pkg> --wait`, with the line `  full rebuild: RebuildPackage, every schema's client content, minutes` and
 `ok (full rebuild: ...)`: never during a task, once at the very end if the human asks. `--skip-compile-package` skips the build.
 Measured on the same package (a service in `Files/cs` and a script-task process): the push with `RebuildPackage` 521 s, with
-`BuildPackage` 276 s (`push-pkg` 92 s, `BuildPackage` 139 s); a package with `Files/cs` only, no build: 167 s.
+`BuildPackage` 276 s (`push-pkg` 92 s, `BuildPackage` 139 s); a package with a service in `Files/cs` only, no build: 167 s. S69-T11: a package with an event listener in `Files/cs` and no schemas does get the build (`needed: Files/cs holds an event listener`, P-2.35): the dll reload did not register the listener.
 
 **How the compile verdict is read** (S48-T01, the `--full-rebuild` path). A clio with `--wait` (8.1.0.158): `compile-package` exits 0 on a good build;
 a non-zero exit is a failure, with two exceptions. `another compilation is in progress` (P-9.9: the install's own build still

@@ -30,6 +30,15 @@ FAILED = re.compile(r"\b(fail|failed|failure|blocked)\b")
 NEEDS_CASE = {"ui", "process", "backend", "rights"}  # tiers a probe or a unit run cannot prove: the row must cite a `.act` case
 ARTIFACT = re.compile(r"`?(evidence/[^\s`|]+)")
 RUN = re.compile(r"`([^`]+)`")
+CASE = re.compile(r"`([^`]+\.act)`", re.IGNORECASE)
+CASE_HASH = re.compile(r"case: (.+)  sha256: ([0-9a-f]{64})")
+PROVENANCE = re.compile(
+    r"^--- provenance ---\nrunner: CreatioAutoTests [\d.]+\n"
+    r"run: [0-9a-f-]{36}  started: [^\n]+  ended: [^\n]+\n"
+    r"(?P<cases>(?:case: [^\n]+  sha256: [0-9a-f]{64}\n)*)"
+    r"site: [^\n]+\nresult: (?P<result>passed|failed|blocked)  steps: \d+ failed: \d+\s*\Z",
+    re.MULTILINE,
+)
 
 
 def proof_type(text: str) -> str:
@@ -90,6 +99,20 @@ def tree_hash(folder: Path) -> str:
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else "-"
 
 
+def case_matches(task: Path, cited: str | None, block: re.Match) -> bool:
+    """Check the cited task file against the cases recorded in the runner footer."""
+    case = (task / cited).resolve() if cited else None
+    if case is None or not case.is_relative_to(task.resolve()) or not case.is_file():
+        return False
+    digest = hashlib.sha256(case.read_bytes()).hexdigest()
+    return any(m and m.group(2) == digest for m in map(CASE_HASH.fullmatch, block["cases"].splitlines()))
+
+
+def artifact_text(data: bytes) -> str:
+    """Decode runner or legacy text with a consistent newline before reading the footer."""
+    return data.decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
+
+
 def build(task: Path, report: Path, site: str = "-", package: Path | None = None) -> tuple[dict, list[str]]:
     """The manifest dict and the problems that stop a report: one line each."""
     criteria, problems, tiers = {}, [], table_tiers(task)
@@ -100,22 +123,36 @@ def build(task: Path, report: Path, site: str = "-", package: Path | None = None
         ac, result, cell = m.group(1), m.group(2).strip("` "), m.group(3)
         found = ARTIFACT.search(cell)
         path = task / found.group(1).rstrip(".,;)") if found else None
-        artifact = sha = None
+        artifact = sha = provenance = cited_case = None
         if path is not None and path.is_file() and path.stat().st_size > 0:
-            artifact, sha = found.group(1).rstrip(".,;)"), hashlib.sha256(path.read_bytes()).hexdigest()
+            data = path.read_bytes()
+            artifact, sha = found.group(1).rstrip(".,;)"), hashlib.sha256(data).hexdigest()
+            artifact_body = artifact_text(data)
+            block = PROVENANCE.search(artifact_body)
+            provenance = "runner" if block else "text"
+            if block:
+                cited = CASE.search(cell)
+                cited_case = cited.group(1) if cited else None
+                if not case_matches(task, cited_case, block):
+                    problems.append(f"{ac}: the artifact was produced from a different case file")
         if ac in criteria:
             problems.append(f"{ac}: listed twice in the report")
         tier = tiers.get(ac)
         if result == "pass":
             if artifact is None:
                 problems.append(f"{ac}: pass without an artifact in evidence/")
-            elif FAILED.search(re.sub(r"\b0 failed\b", "", path.read_text(encoding="utf-8", errors="replace").lower())):
+            elif block and block["result"] != "passed":
                 problems.append(f"{ac}: pass, but the artifact holds a failed or blocked runner result")
+            elif not block and FAILED.search(re.sub(r"\b0 failed\b", "", artifact_body.lower())):
+                problems.append(f"{ac}: pass, but the artifact holds a failed or blocked runner result"
+                                " (no provenance block: judged by words)")
             if tier in NEEDS_CASE and ".act" not in cell.lower():
                 problems.append(f"{ac}: tier {tier} needs a .act case run, the row cites none")
         run = RUN.search(cell)
+        run_ref = cited_case if provenance == "runner" else run.group(1) if run else None
         criteria[ac] = {"result": result, "proofType": tier or proof_type(cell), "tierSource": "table" if tier else "guessed",
-                        "artifact": artifact, "sha256": sha, "run": run.group(1) if run else None}
+                        "artifact": artifact, "sha256": sha, "run": run_ref,
+                        "provenance": provenance}
     problems += [f"{ac}: in the AC table, not in the report" for ac in tiers if ac not in criteria]
     manifest = {"task": task.name, "site": site, "written": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "treeHash": tree_hash(package) if package else "-", "packageHash": package_hash(package) if package else "-",
@@ -163,9 +200,20 @@ def main(argv=None) -> int:
         else:
             for ac, c in man.get("criteria", {}).items():
                 f = Path(args.task) / c["artifact"] if c.get("artifact") else None
-                if f and (not f.is_file() or hashlib.sha256(f.read_bytes()).hexdigest() != c["sha256"]):
+                if f is None:
+                    continue
+                data = f.read_bytes() if f.is_file() else b""
+                if not data or hashlib.sha256(data).hexdigest() != c["sha256"]:
                     err = f"{ac}: the artifact changed after the run"
                     break
+                if c.get("provenance") == "runner":
+                    block = PROVENANCE.search(artifact_text(data))
+                    if not block or not case_matches(Path(args.task), c.get("run"), block):
+                        err = f"{ac}: the artifact was produced from a different case file"
+                        break
+                    if c["result"] == "pass" and block["result"] != "passed":
+                        err = f"{ac}: pass, but the artifact holds a failed or blocked runner result"
+                        break
         print(err or "package: ok", file=sys.stderr if err else sys.stdout)
         return 1 if err else 0
     task, report = Path(args.task), Path(args.report)

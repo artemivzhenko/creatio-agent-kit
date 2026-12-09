@@ -198,6 +198,11 @@ public sealed class TextReportWriter : IReportWriter
             builder.AppendLine();
         }
 
+        var scripts = result.AnalysisScripts.Concat(result.Cases).ToArray();
+        var runOutcome = !result.Success
+            ? result.UnitFailed || scripts.Any(c => RunProvenance.Result(c) == "failed") ? "failed" : "blocked"
+            : scripts.Length == 0 ? "blocked" : "passed";
+        result.Provenance?.Append(builder, scripts, runOutcome);
         return builder.ToString();
     }
 

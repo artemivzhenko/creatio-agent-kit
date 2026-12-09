@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using CreatioAutoTests.Configuration;
 
@@ -10,6 +11,11 @@ namespace CreatioAutoTests.Runner;
 /// </summary>
 public static class EnvironmentSelection
 {
+    private static readonly ConditionalWeakTable<EnvironmentConfig, string> PlatformVersions = new();
+
+    internal static string PlatformVersion(EnvironmentConfig environment) =>
+        PlatformVersions.TryGetValue(environment, out var version) && Version.TryParse(version, out _) ? version : "unknown";
+
     /// <summary>Where clio keeps its environments: <c>%LOCALAPPDATA%/creatio/clio/appsettings.json</c>.</summary>
     public static string ClioSettingsPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "creatio", "clio", "appsettings.json");
@@ -27,6 +33,7 @@ public static class EnvironmentSelection
                 throw new InvalidOperationException("--env " + clioName + ": clio has no environment of that name (" + settingsPath + ").");
             }
 
+            PlatformVersions.Remove(environment);
             Use(environment, Text(clio, "Uri"), Text(clio, "Login"), Text(clio, "Password"), clioName, false);
             return "--env " + clioName;
         }
@@ -44,7 +51,34 @@ public static class EnvironmentSelection
 
         Use(environment, Text(site, "url"), Text(site, "login"), Text(site, "password"), Text(site, "clioName"),
             site.TryGetProperty("mayBreak", out var mayBreak) && mayBreak.ValueKind == JsonValueKind.True);
+        PlatformVersions.AddOrUpdate(environment, Text(site, "platformVersion"));
         return "--project " + projectPath;
+    }
+
+    /// <summary>Resolves the configuration folder and warns when using the shared fallback.</summary>
+    public static (string Path, bool Shared) ConfigurationFolder(string root, CliArguments cli, TextWriter warnings)
+    {
+        var folder = cli.Option("--config");
+        if (cli.Has("--config") && (string.IsNullOrWhiteSpace(folder) || folder.StartsWith("--", StringComparison.Ordinal)))
+        {
+            throw new ArgumentException("--config needs a folder.");
+        }
+
+        folder ??= Environment.GetEnvironmentVariable("CREATIO_TESTS_CONFIG");
+        if (!string.IsNullOrWhiteSpace(folder))
+        {
+            return (Path.GetFullPath(folder), false);
+        }
+
+        var projectPath = cli.Option("--project");
+        if (projectPath is not null)
+        {
+            return (Path.Combine(PackageRun.ProjectWorkspace(projectPath), "tests", ".config"), false);
+        }
+
+        folder = Path.GetFullPath(Path.Combine(root, "Configuration"));
+        warnings.WriteLine("shared configuration: " + folder);
+        return (folder, true);
     }
 
     private static void Use(EnvironmentConfig environment, string url, string login, string password, string clioName, bool allowDevOnly)

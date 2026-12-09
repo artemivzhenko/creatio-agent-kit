@@ -94,7 +94,10 @@ def package_folders(project: dict, base: Path, package: str | None = None) -> di
         raise ValueError(f"no tests folder {tests / package}")
     if not tests.is_dir():
         return None
-    packages = [tests / package] if package else sorted((p for p in tests.iterdir() if p.is_dir()), key=lambda p: p.name.lower())
+    packages = [tests / package] if package else sorted(
+        (p for p in tests.iterdir() if p.is_dir() and p.name != ".config"), key=lambda p: p.name.lower())
+    if not packages:
+        return None
     folders: dict[str, list[str]] = {key: [] for key in TIERS}
     for folder in packages:
         for tier in ("unit", "integration", "e2e", "pages"):
@@ -136,7 +139,11 @@ def sync(project_file: Path, framework: Path | None = None, package: str | None 
             framework = project_file.resolve().parent / framework
     if not framework.is_dir() or not (framework / "Configuration").is_dir():
         raise ValueError(f"framework Configuration directory not found: {framework}")
-    target = framework / "Configuration" / "creatio.env.config.json"
+    workspace = (project.get("package") or {}).get("workspace")
+    if not isinstance(workspace, str) or not workspace.strip():
+        raise ValueError("project.json must contain package.workspace")
+    directory = (project_file.resolve().parent / workspace).resolve() / "tests" / ".config"
+    target = directory / "creatio.env.config.json"
     config = read_json(target) if target.exists() else {}
     login = {"Username": env["login"], "Password": env["password"]}
     # the project's login first (the framework's default user), the other users kept: a task's test users stay
@@ -144,13 +151,14 @@ def sync(project_file: Path, framework: Path | None = None, package: str | None 
     updates = {
         "BaseUrl": env["url"],
         "Users": [login, *others],
-        "CasesFolders": config.get("CasesFolders", ["./Cases"]),
+        "CasesFolders": config.get("CasesFolders", []),
+        "ProcessCasesFolders": config.get("ProcessCasesFolders", []),
         "AllowDevOnly": env.get("kind") == "dev",
     }
     if not isinstance(updates["CasesFolders"], list) or not all(isinstance(p, str) for p in updates["CasesFolders"]):
         raise ValueError(f"{target}: CasesFolders must be a list of strings")
     folders = package_folders(project, project_file.resolve().parent, package)
-    if folders is not None:  # the shared config serves the project: its tests folders replace the three lists
+    if folders is not None:
         updates.update(folders)
     changed = [key for key, value in updates.items() if config.get(key) != value]
     clio_name = env.get("clioName")
@@ -160,6 +168,8 @@ def sync(project_file: Path, framework: Path | None = None, package: str | None 
     elif "ClioEnvironment" in config:
         del config["ClioEnvironment"]
         changed.append("ClioEnvironment")
+    (directory / "pages").mkdir(parents=True, exist_ok=True)
+    print(f"configuration: {target}")
     if not target.exists() or changed:
         config.update(updates)
         target.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -393,18 +403,6 @@ def _object_order(files: list[Path]) -> tuple[list[Path], list[str]]:
     return order, []
 
 
-def _push_order(root: Path, names: set[str]) -> list[str]:
-    """The packages in dependency order (DependsOn inside the set first), name order otherwise."""
-    deps = {n: {d["Name"] for d in json.loads((root / n / "descriptor.json").read_text(encoding="utf-8-sig"))["Descriptor"].get("DependsOn") or []} & names
-            for n in names}
-    order, left = [], sorted(names)
-    while left:
-        ready = next((n for n in left if deps[n] <= set(order)), left[0])  # a cycle: name order (the layer gate reports it)
-        order.append(ready)
-        left.remove(ready)
-    return order
-
-
 def _not_in_folder(package: Path, defined: set[str]) -> list[str]:
     """A note per object, rules or process schema of the package that no file of the folder defines: re-run never deletes."""
     notes = []
@@ -424,6 +422,7 @@ def apply_folder(package: Path, folder: Path, *, dry_run: bool, env: str | None 
     from creatio_schemas.entity.apply import apply_file as apply_objects
     from creatio_schemas.platform_version import stamp
     from creatio_schemas.process.apply import apply_file as apply_process
+    from creatio_schemas.push import push_order
     from creatio_schemas.rules.apply import apply_file as apply_rules
 
     package, folder = Path(package).resolve(), Path(folder).resolve()
@@ -472,7 +471,7 @@ def apply_folder(package: Path, folder: Path, *, dry_run: bool, env: str | None 
                    if p.is_file() and ".creatio-index" not in p.parts
                    and (not (top / p.relative_to(work_top)).is_file() or (top / p.relative_to(work_top)).read_bytes() != p.read_bytes())]
         inside = [c.relative_to(root.relative_to(top)).parts[0] for c in changed if c.parts[0] != ".creatio-bases"]
-        packages = _push_order(work_top / root.relative_to(top), set(inside))  # the DependsOn the apply wrote
+        packages = push_order(work_top / root.relative_to(top), set(inside))  # the DependsOn the apply wrote
         where = ", ".join(f"{inside.count(p)} in {p}" for p in packages) or "none"
         if dry_run:
             lines.append(f"dry run: nothing written; files that would change: {where}")

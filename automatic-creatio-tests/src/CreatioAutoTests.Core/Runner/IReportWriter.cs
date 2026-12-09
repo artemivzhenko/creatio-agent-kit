@@ -5,6 +5,8 @@ namespace CreatioAutoTests.Runner;
 /// <summary>Outcome of a whole run.</summary>
 public sealed class RunResult
 {
+    internal RunProvenance? Provenance { get; init; }
+
     /// <summary>Test case results, kept separate from page-describing analysis scripts.</summary>
     public required IReadOnlyList<TestCaseResult> Cases { get; init; }
 

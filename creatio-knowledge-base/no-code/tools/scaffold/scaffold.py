@@ -328,8 +328,10 @@ def module(_, a) -> int:
     return 0
 
 
-def create_package(ws: Path, name: str, maintainer: str, depends: list[str], rows_of=None, run=None, dry_run: bool = False) -> list[str]:
+def create_package(ws: Path, name: str, maintainer: str, depends: list[str], rows_of=None, run=None, dry_run: bool = False,
+                   assembly: bool = True) -> list[str]:
     """packages/<name>/ as an assembly package in the clio workspace `ws`; the relative paths written (nothing in a dry run).
+    `assembly` False: a plain package (no Type, no csproj, no Files/cs): push-pkg installs it and no package build follows.
     `rows_of(sql)` runs a select on the site for a dependency the workspace does not hold; ValueError: `stop:` line."""
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]*", name):
         raise ValueError(f"{name!r} is not a valid package name")
@@ -349,18 +351,19 @@ def create_package(ws: Path, name: str, maintainer: str, depends: list[str], row
         if dep not in site:
             raise ValueError(f"stop: dependency {dep} is not in {ws / 'packages'} and not on the site")
         entries.append({"UId": str(site[dep]["UId"]), "PackageVersion": str(site[dep]["Version"]), "Name": dep})
-    paths = ["descriptor.json", *(f"{d}/" for d in ("Schemas", "Data", "Resources", "SqlScripts", "Files/cs")),
-             f"Files/{name}.csproj", "Files/Directory.Build.targets"]
+    folders = ("Schemas", "Data", "Resources", "SqlScripts", *(("Files/cs",) if assembly else ()))
+    paths = ["descriptor.json", *(f"{d}/" for d in folders), *((f"Files/{name}.csproj", "Files/Directory.Build.targets") if assembly else ())]
     if dry_run:
         return paths
     try:
-        for d in ("Schemas", "Data", "Resources", "SqlScripts", "Files/cs"):
+        for d in folders:
             (package / d).mkdir(parents=True)
+        kind = {"Type": 1, "ProjectPath": f"Files/{name}.csproj"} if assembly else {}
         desc = Descriptor.new(package / "descriptor.json", {"UId": new_uid(), "Name": name, "PackageVersion": "7.8.0", "ModifiedOnUtc": "",
-                                                            "Maintainer": maintainer, "Type": 1, "ProjectPath": f"Files/{name}.csproj",
-                                                            "DependsOn": entries})
+                                                            "Maintainer": maintainer, **kind, "DependsOn": entries})
         write_text(desc.path, desc.text, True)
-        write_package_project(package / "Files", name, run)
+        if assembly:
+            write_package_project(package / "Files", name, run)
     except BaseException:
         shutil.rmtree(package, ignore_errors=True)  # the folder this call made, never one that was there
         raise

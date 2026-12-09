@@ -16,7 +16,7 @@ sys.path.insert(0, str(HERE.parent))
 
 from creatio_schemas import EntitySchema  # noqa: E402
 from creatio_schemas.cases import HEADER_START, Stop, cases_from_package, coverage_report, page_case, sample, tests_root  # noqa: E402
-from creatio_schemas.cases import compare_signal_runs, signal_case, signal_runs, smoke_case  # noqa: E402
+from creatio_schemas.cases import DRAFT, bind_drafts, compare_signal_runs, signal_case, signal_runs, smoke_case  # noqa: E402
 from creatio_schemas.page.fold import folded_page_file  # noqa: E402
 from creatio_schemas.page.schema import PageSchema  # noqa: E402
 from uitests import main  # noqa: E402
@@ -42,6 +42,64 @@ class FakeEnv:
     def odata(self, entity, select=None, filter=None, top=None):
         self.asked.append(entity)
         return self.rows.get(entity, [])
+
+
+def test_spec_drafts_ui_and_keeps_all_existing_cases():
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        pkg, out = package(tmp), tmp / "tests"
+        task = tmp / "task"
+        task.mkdir()
+        (task / "plan.md").write_text(
+            "## Acceptance criteria\n"
+            "| AC | Tier | Action | Expected result | Page |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            '| AC-01 | ui | set `UsrName` to "Order 1", set UsrAmount=10 | UsrName is `Order 1` | `UsrOrder_FormPage` |\n'
+            "| AC-02 | backend | insert an order | an order exists | |\n"
+            "| AC-03 | process | run the process | it completes | |\n", encoding="utf-8")
+        (task / "application.toon").write_text("spec\norder.pages,UsrPkg\n", encoding="utf-8")
+        (task / "order.pages").write_text(
+            "# Form fields\nnew UsrOrder_FormPage\nadd-field UsrOrder_FormPage UsrName\n"
+            "add-field UsrOrder_FormPage UsrAmount\nadd-grid UsrOrder_FormPage UsrShipment\n", encoding="utf-8")
+        report = cases_from_package(pkg, out, spec=task)
+        assert "wrote UsrPkg/integration/UsrOrder.act" in report
+        assert "wrote UsrPkg/integration/UsrProcess_0d4c445.act" in report
+        cases = out / "UsrPkg" / "e2e"
+        case, = cases.glob("*.act")
+        assert case.name == "001-AC-01.act"
+        body = case.read_text(encoding="utf-8")
+        assert body.splitlines()[0] == DRAFT and "# ac: AC-01" in body
+        assert 'open UsrOrder_FormPage\nset UsrName "Order 1"\nset UsrAmount "10"\n' in body
+        assert 'check-value UsrName eq "Order 1"' in body and "check UsrShipment exists" in body
+        case.write_text(body + "# edited\n", encoding="utf-8")
+        report = cases_from_package(pkg, out, spec=task)
+        assert report and all(line.startswith("kept ") for line in report), report
+        assert case.read_text(encoding="utf-8") == body + "# edited\n"
+
+
+def test_bind_lists_unknown_targets_and_preserves_edited_case_bytes():
+    with tempfile.TemporaryDirectory() as folder:
+        out = Path(folder)
+        cases = out / "UsrPkg" / "e2e"
+        cases.mkdir(parents=True)
+        case = cases / "001-AC-01.act"
+        pages = out / "pages"
+        pages.mkdir()
+        (pages / "page.json").write_text(json.dumps({
+            "name": "UsrOrder_FormPage", "type": "FreedomUI",
+            "url": "/0/Shell/#Card/UsrOrder_FormPage",
+            "elements": [{"code": "UsrName", "type": "Text"}],
+        }), encoding="utf-8")
+        body = b'use Supervisor\r\nopen UsrOrder_FormPage\r\nset UsrName "Order 1"\r\n# edited\r\n'
+        marker = (DRAFT + "\r\n").encode()
+        original = marker + body + b"check UsrAmount exists\r\n"
+        case.write_bytes(original)
+        assert bind_drafts("UsrPkg", out, pages) == ["unbound: UsrPkg/e2e/001-AC-01.act: UsrAmount"]
+        assert case.read_bytes() == original
+        case.write_bytes(marker + body)
+        assert main(["cases-from-package", "UsrPkg", "--out", str(out), "--bind", str(pages)]) == 0
+        assert case.read_bytes() == body
+        assert bind_drafts("UsrPkg", out, pages) == []
 
 
 def test_an_object_a_process_and_a_page_give_their_cases_and_configuration():

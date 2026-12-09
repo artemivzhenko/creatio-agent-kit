@@ -99,8 +99,10 @@ class PackageItem:
         return "".join(chunks)
 
     def save(self) -> None:
-        """Write files() and stamp the descriptor's ModifiedOnUtc."""
-        self.descriptor.touch()
+        """Write files() and stamp the descriptor's ModifiedOnUtc - only when a file differs from disk, so a command that
+        changes nothing leaves the schema byte-identical (S70: the stamp alone made `call-module` non-idempotent)."""
+        if any(not path.is_file() or read_text(path)[0] != text for path, (text, _) in self.files().items()):
+            self.descriptor.touch()
         for path, (text, bom) in self.files().items():
             write_text(path, text, bom)
 

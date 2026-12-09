@@ -1,7 +1,7 @@
 ---
 name: creatio-author
 description: The author role of the Creatio author/dev/tester loop - the orchestrator. Read the business task and project.json, ask the human the questions, write plan.md with the artifacts and the acceptance criteria per tier, then run the loop with subagents - a dev that builds the plan, a tester that proves it - review both, loop up to three rounds, collect the retrospective and report the outcome with its cost. Use for "author", "run the task", "plan and run the loop", "orchestrate the task".
-version: 5
+version: 6
 ---
 
 # Author (the orchestrator)
@@ -20,7 +20,11 @@ loop cost 4.78 M tokens ($38) for 92 points, one agent 0.82 M ($18) for 94 (`dev
 every token of the loop beyond that went to briefs, re-reads and waiting). Spawn the dev and the tester as subagents
 only when the plan's artifacts table has more than eight rows, when a tier needs a second site, or when the human asks
 for the loop. The one-agent form keeps the site rule (one executor on the site at a time) and the push budget of
-[creatio-dev](../creatio-dev/SKILL.md).
+[creatio-dev](../creatio-dev/SKILL.md). The seeded suite (S68-T01, 2026-12-09, ten planted defects, one agent per seed) caught 7 of 10
+in one-agent mode against 6 of 10 with a separate tester; the misses were the same in both (an AC row that says only "text", no AC
+row for the process or the right), so the default stays. Two row rules the suite taught, in either mode: a column whose installed
+type differs from the plan's artifacts table is a fail row, not a note; the cause of a failed backend row is read from the code,
+never from the plan's risk list.
 
 ## What you do, in order
 

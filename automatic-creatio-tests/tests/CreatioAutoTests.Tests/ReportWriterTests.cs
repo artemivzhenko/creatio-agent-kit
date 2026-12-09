@@ -25,6 +25,39 @@ public sealed class ReportWriterTests
     }
 
     [Test]
+    public async Task Text_and_evidence_end_with_the_same_case_provenance()
+    {
+        Directory.CreateDirectory(_reports);
+        var path = Path.Combine(_reports, "UsrOrder.act");
+        byte[] bytes = [0xef, 0xbb, 0xbf, 0x23, 0x0d, 0x0a];
+        await File.WriteAllBytesAsync(path, bytes);
+        var provenance = new RunProvenance("8.2.3", "https://dev.example.com");
+        provenance.RecordCase(path, await File.ReadAllBytesAsync(path));
+        await File.WriteAllTextAsync(path, "# changed");
+        var testCase = new TestCaseResult { Name = "UsrOrder", FilePath = path, AcceptanceCriterion = "AC-01" };
+        var run = new RunResult { Cases = new[] { testCase }, Provenance = provenance.Finish() };
+
+        var writer = new EvidenceWriter(_reports, null);
+        await writer.WriteAsync(run);
+        var evidence = await File.ReadAllTextAsync(writer.Written.Single());
+        var summary = TextReportWriter.Render(run);
+        var block = evidence[evidence.IndexOf("--- provenance ---", StringComparison.Ordinal)..];
+        var relative = Path.GetRelativePath(Directory.GetCurrentDirectory(), path).Replace(Path.DirectorySeparatorChar, '/');
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+        var lines = block.TrimEnd().Split(Environment.NewLine);
+        Assert.Multiple(() =>
+        {
+            Assert.That(lines, Has.Length.EqualTo(6));
+            Assert.That(lines[1], Does.Match(@"^runner: CreatioAutoTests \d+\.\d+\.\d+\.\d+$"));
+            Assert.That(lines[2], Does.Match(@"^run: [0-9a-f-]{36}  started: \S+Z  ended: \S+Z$"));
+            Assert.That(lines[3], Is.EqualTo($"case: {relative}  sha256: {hash}"));
+            Assert.That(lines[4], Does.Match(@"^site: 8\.2\.3 [0-9a-f]{64}$"));
+            Assert.That(lines[5], Is.EqualTo("result: passed  steps: 0 failed: 0"));
+            Assert.That(summary, Does.EndWith(block));
+        });
+    }
+
+    [Test]
     public void The_text_report_names_the_site_on_its_first_line()
     {
         var report = TextReportWriter.Render(new RunResult { Cases = Array.Empty<TestCaseResult>(), Site = TestRunner.ReportSite("https://dev.example.com", reportEnvironment: true) });

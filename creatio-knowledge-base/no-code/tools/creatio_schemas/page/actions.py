@@ -81,6 +81,49 @@ def add_handler(page: PageSchema, request: str, function: str) -> None:
     add_handler_object(page, request, "{\n\trequest: " + json.dumps(request) + ",\n\thandler: " + body + "\n}")
 
 
+def call_module(page: PageSchema, module: str, request: str, method: str, when: str | None = None) -> str:
+    """`module` in SCHEMA_DEPS and a handler of `request` whose body is one call into `module.method(request, next)`; with `when`
+    (an attribute) the call runs for that attribute's change only. `same` when the page already calls that method."""
+    alias = add_dep(page, module, module)
+    call = f"{alias}.{method}(request, next)"
+    for req, src in page.handlers():
+        if req == request and call in src:
+            return "same"
+    guard = f'request.attributeName === {json.dumps(when)} ? {call} : next?.handle(request)' if when else call
+    add_handler(page, request, f"async (request, next) => {guard}")
+    return "add"
+
+
+def module_method(package: Path, module: str, method: str, request: str = "", inputs: str = "", outputs: str = "",
+                  caption: str | None = None) -> str:
+    """The domain module's schema in `package` (created when absent) with an empty `method` that passes the request on
+    (`next.handle`), a comment holding the contract's in and out. `same` when the module has the method, `add` otherwise.
+    The caller's `next` is the module's to call: a method that forgets it stops the request chain."""
+    from ..files import read_text, write_text
+    from ..classicui import ClassicSchema
+    path = Path(package) / "Schemas" / module / f"{module}.js"
+    called = f"Called on {request}.\n\t\t * " if request else ""
+    stub = (f"\t\t/**\n\t\t * {called}in: {inputs or '-'}\n\t\t * out: {outputs or '-'}\n\t\t */\n"
+            f"\t\t{method}: function(request, next) {{\n\t\t\treturn next.handle(request);\n\t\t}}")
+    if not path.is_file():
+        ClassicSchema.create_module(Path(package), module, caption)
+        text, bom = read_text(path)
+        write_text(path, text.replace("return {};", "return {\n" + stub + "\n\t};"), bom)
+        return "add"
+    text, bom = read_text(path)
+    if re.search(rf"(?m)^\s*{re.escape(method)}\s*:\s*function", text):
+        return "same"
+    if "return {};" in text:
+        write_text(path, text.replace("return {};", "return {\n" + stub + "\n\t};"), bom)
+        return "add"
+    close = text.rfind("\n\t};")
+    if close < 0 or "return {" not in text:
+        raise ValueError(f"{module} is not a plain `return {{...}}` module: add {method} by hand")
+    head = text[:close].rstrip()
+    write_text(path, head + ("" if head.endswith("{") else ",") + "\n" + stub + text[close:], bom)
+    return "add"
+
+
 def set_attribute(page: PageSchema, name: str, value) -> dict:
     """A page attribute with a value (`{name: {value: ...}}`): set where the page declares it, else added."""
     if not re.fullmatch(r"[A-Za-z_]\w*", name):

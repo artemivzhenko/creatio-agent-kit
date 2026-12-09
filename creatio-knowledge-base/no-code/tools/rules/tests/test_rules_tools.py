@@ -337,14 +337,11 @@ def test_lookup_value_resolved_from_package_binding():
         # expose UsrStatus on the page too so page rules resolve through PDS -> UsrPkg.UsrStatus -> UsrOrderStatus
         page_js = pkg / "Schemas" / "UsrTests_FormPage" / "UsrTests_FormPage.js"
         page_text = read(page_js)
-        page_js.write_text(
-            page_text.replace(
-                '"UsrAccount": {\r\n\t\t\t\t\t"modelConfig": {\r\n\t\t\t\t\t\t"path": "PDS.UsrAccount"\r\n\t\t\t\t\t}\r\n\t\t\t\t},',
-                '"UsrAccount": {\r\n\t\t\t\t\t"modelConfig": {\r\n\t\t\t\t\t\t"path": "PDS.UsrAccount"\r\n\t\t\t\t\t}\r\n\t\t\t\t},\r\n\t\t\t\t"UsrStatus": {\r\n\t\t\t\t\t"modelConfig": {\r\n\t\t\t\t\t\t"path": "PDS.UsrStatus"\r\n\t\t\t\t\t}\r\n\t\t\t\t},',
-            ),
-            encoding="utf-8",
-            newline="",
-        )
+        newline = "\r\n" if "\r\n" in page_text else "\n"
+        original = '"UsrAccount": {\n\t\t\t\t\t"modelConfig": {\n\t\t\t\t\t\t"path": "PDS.UsrAccount"\n\t\t\t\t\t}\n\t\t\t\t},'.replace("\n", newline)
+        expanded = '"UsrAccount": {\n\t\t\t\t\t"modelConfig": {\n\t\t\t\t\t\t"path": "PDS.UsrAccount"\n\t\t\t\t\t}\n\t\t\t\t},\n\t\t\t\t"UsrStatus": {\n\t\t\t\t\t"modelConfig": {\n\t\t\t\t\t\t"path": "PDS.UsrStatus"\n\t\t\t\t\t}\n\t\t\t\t},'.replace("\n", newline)
+        assert page_text.count(original) == 1
+        page_js.write_text(page_text.replace(original, expanded), encoding="utf-8", newline="")
         Workspace.forget(tmp)
 
         # 1. Entity rule: quoted Name in `when`, JSON condition, and `set` action compile to the row's Id

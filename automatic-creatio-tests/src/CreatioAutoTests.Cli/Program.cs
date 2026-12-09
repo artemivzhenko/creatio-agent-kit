@@ -66,7 +66,9 @@ public static class Program
                 })
                 .SetMinimumLevel(verbose ? LogLevel.Debug : LogLevel.Information));
 
-            var paths = new ConfigurationPaths { AllowEmptyPages = listingSchemas || analysing };
+            var (configFolder, sharedConfig) = EnvironmentSelection.ConfigurationFolder(root, cli, Console.Error);
+            var paths = new ConfigurationPaths { AllowEmptyPages = listingSchemas || analysing || !sharedConfig };
+            paths.UseFolder(configFolder, useDefaultSiteSettings: !sharedConfig);
             foreach (var (name, value) in StaticOptions(args))
             {
                 paths.StaticOverrides[name] = value;
@@ -119,7 +121,7 @@ public static class Program
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine("The run could not start: " + ex.Message);
+            Console.Error.WriteLine(ex is PageAnalysisRefusedException ? ex.Message : "The run could not start: " + ex.Message);
             return 2;
         }
     }
@@ -188,7 +190,8 @@ public static class Program
             keepMissing: !args.Contains("--drop-missing"),
             includeHidden: args.Contains("--include-hidden"),
             walkTabs: !args.Contains("--active-tab-only"),
-            dryRun: args.Contains("--dry-run")).ConfigureAwait(false);
+            dryRun: args.Contains("--dry-run"),
+            force: args.Contains("--force")).ConfigureAwait(false);
 
         Console.WriteLine();
         Console.WriteLine("page:   " + analysis.PageName);
@@ -423,8 +426,10 @@ public static class Program
         Console.WriteLine("      --active-tab-only    do not open the other tabs while analysing");
         Console.WriteLine("      --list               list every control found, with its flags");
         Console.WriteLine("      --dry-run            report findings, write nothing");
+        Console.WriteLine("      --force              allow a page file to be overwritten with zero controls");
         Console.WriteLine();
         Console.WriteLine("  --root <dir>       working directory holding Configuration/ and Cases/");
+        Console.WriteLine("  --config <folder>  configuration folder; overrides CREATIO_TESTS_CONFIG and the project folder");
         Console.WriteLine("  --filter <text>    run only cases whose file name contains <text>");
         Console.WriteLine("  --package <Pkg>    run the package's tests folders: dotnet test of tests/<Pkg>/unit, then tests/<Pkg>/integration and");
         Console.WriteLine("                     tests/<Pkg>/e2e only; one report with a line per tier (with --validate-only: those folders only)");

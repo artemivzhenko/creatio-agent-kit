@@ -58,6 +58,7 @@ def test_manifest_with_hashes() -> None:
         assert crit["AC-01"]["sha256"] == hashlib.sha256(b"ok\n").hexdigest()
         assert crit["AC-01"]["proofType"] == "probe" and crit["AC-02"]["proofType"] == "backend"
         assert crit["AC-02"]["artifact"] == "evidence/AC-02-run-1.txt"
+        assert crit["AC-02"]["provenance"] == "text"
 
 
 def test_missing_artifact_exits_1() -> None:
@@ -154,6 +155,7 @@ def test_gate_refuses_a_probe_under_a_case_tier_and_a_failed_runner() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         t, code, msg = gate(tmp, files={"AC-02-run-1.txt": b"1 passed, 1 failed\n"})
         assert code == 1 and "AC-02: pass, but the artifact holds a failed or blocked runner result" in msg, msg
+        assert "no provenance block: judged by words" in msg
     with tempfile.TemporaryDirectory() as tmp:
         _, code, msg = gate(tmp, files={"AC-02-run-1.txt": b"2 passed, 0 failed\n"})
         assert code == 0, msg
@@ -186,7 +188,49 @@ def test_check_package_refuses_changed_artifact_other_site_and_other_tree() -> N
         assert cmd("check-package", str(t), "--package", str(pkg)) == (1, "AC-02: the artifact changed after the run")
 
 
+def test_runner_provenance() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        t = task(tmp, True)
+        case = t / "tests/UsrPkg/integration/001-AC-02.act"
+        case.parent.mkdir(parents=True)
+        case.write_bytes(b"# UsrOrder\r\n")
+        digest = hashlib.sha256(case.read_bytes()).hexdigest()
+        artifact = t / "evidence" / "AC-02-run-1.txt"
+        block = (
+            "failed: 0\r\n"
+            "--- provenance ---\r\n"
+            "runner: CreatioAutoTests 1.0.0.0\r\n"
+            "run: 5d2a1c3e-0000-4000-8000-000000000001  started: 2026-12-09T10:00:00Z  ended: 2026-12-09T10:00:01Z\r\n"
+            f"case: {case.relative_to(t).as_posix()}  sha256: {digest}\r\n"
+            f"site: 8.2.3 {'a' * 64}\r\n"
+            "result: passed  steps: 1 failed: 0\r\n"
+        )
+        artifact.write_bytes(block.encode())
+        pkg = t / "UsrPkg"
+        pkg.mkdir()
+        args = ("manifest", str(t), "--report", "success-report.md", "--package", str(pkg))
+        check = ("check-package", str(t), "--package", str(pkg))
+        assert cmd(*args)[0] == 0
+        assert cmd(*check) == (0, "package: ok")
+        crit = json.loads((t / "evidence" / "manifest.json").read_text(encoding="utf-8"))["criteria"]
+        assert crit["AC-02"]["provenance"] == "runner"
+        for result in ("failed", "blocked"):
+            artifact.write_bytes(block.replace("result: passed", f"result: {result}").encode())
+            code, msg = cmd(*args)
+            assert code == 1 and "failed or blocked runner result" in msg and "judged by words" not in msg
+            assert cmd(*check) == (1, "AC-02: pass, but the artifact holds a failed or blocked runner result")
+        artifact.write_bytes(block.encode())
+        assert cmd(*args)[0] == 0
+        case.write_bytes(b"# UsrOrder\n")
+        assert cmd(*check) == (1, "AC-02: the artifact was produced from a different case file")
+        code, msg = cmd(*args)
+        assert code == 1 and "AC-02: the artifact was produced from a different case file" in msg
+        case.unlink()
+        assert cmd(*args)[0] == 1
+
+
 if __name__ == "__main__":
+    test_runner_provenance()
     test_gate_refuses_without_a_freeze()
     test_gate_refuses_a_missing_or_duplicated_criterion()
     test_gate_refuses_a_probe_under_a_case_tier_and_a_failed_runner()

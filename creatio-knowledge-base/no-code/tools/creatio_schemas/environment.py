@@ -183,6 +183,7 @@ class Environment:
         self.clio_pinned = clio_pinned
         self._cookies: dict[str, str] = {}
         self._logged_in = False
+        self._contact_id: str | None = None
 
     def __repr__(self) -> str:
         return f"Environment({self.url!r}, login={self.login_name!r})"
@@ -330,6 +331,16 @@ class Environment:
         self._need(self.delete(f"odata/{entity}({id})"), f"delete {entity}({id})")
 
     # -- services and processes --------------------------------------------------- #
+
+    def current_contact_id(self) -> str:
+        """Return the contact ID of the configured login."""
+        if self._contact_id is None:
+            login = self.login_name.replace("'", "''")
+            rows = self.odata("SysAdminUnit", ("ContactId",), filter=f"Name eq '{login}'", top=2)
+            if len(rows) != 1 or not rows[0].get("ContactId"):
+                raise RuntimeError("could not identify the current user's contact")
+            self._contact_id = rows[0]["ContactId"]
+        return self._contact_id
 
     def call_service(self, path: str, body: Any = None, method: str = "POST") -> Response:
         """ServiceModel/<Svc>.svc/<Method> or rest/<Svc>/<Method>; the Response, not raised on non-2xx."""

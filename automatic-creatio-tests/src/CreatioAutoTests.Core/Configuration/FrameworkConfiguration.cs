@@ -29,6 +29,21 @@ public sealed class ConfigurationPaths
     /// <summary>Relative path of optional execution timeout and reporting settings.</summary>
     public string RunSettings { get; set; } = "Configuration/run.config.json";
 
+    internal bool UseDefaultSiteSettings { get; private set; }
+
+    /// <summary>Sets all configuration paths to files in the selected folder.</summary>
+    public void UseFolder(string folder, bool useDefaultSiteSettings = false)
+    {
+        UseDefaultSiteSettings = useDefaultSiteSettings;
+        Environment = Path.Combine(folder, Path.GetFileName(Environment));
+        Site = Path.Combine(folder, Path.GetFileName(Site));
+        PagesDirectory = Path.Combine(folder, Path.GetFileName(PagesDirectory));
+        Objects = Path.Combine(folder, Path.GetFileName(Objects));
+        ProcessesDirectory = Path.Combine(folder, Path.GetFileName(ProcessesDirectory));
+        StaticValues = Path.Combine(folder, Path.GetFileName(StaticValues));
+        RunSettings = Path.Combine(folder, Path.GetFileName(RunSettings));
+    }
+
     /// <summary>Static values given for this run only (<c>--static name=value</c>); they win over static.values.json.</summary>
     public IDictionary<string, string> StaticOverrides { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
 }
@@ -177,7 +192,7 @@ public sealed class FrameworkConfiguration
             throw new InvalidOperationException("The environment configuration lists no users.");
         }
 
-        var site = loader.Load<SiteConfig>(paths.Site);
+        var site = paths.UseDefaultSiteSettings ? loader.LoadOrDefault<SiteConfig>(paths.Site) : loader.Load<SiteConfig>(paths.Site);
         var runSettings = loader.LoadOrDefault<RunSettings>(paths.RunSettings);
         runSettings.ReportsDirectory = Path.GetFullPath(runSettings.ReportsDirectory, rootDirectory);
         runSettings.TestDataDirectory = Path.GetFullPath(runSettings.TestDataDirectory, rootDirectory);

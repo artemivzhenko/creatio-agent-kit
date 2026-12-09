@@ -666,6 +666,7 @@ NO_RESULT = "wrote no result"  # clio's own failure (environment, network), not 
 COMPILE_POLL_S, COMPILE_WAIT_S = 15, 600  # a clio without compile-package --wait: poll CompilationHistory, clio's own --wait-timeout
 HEARTBEAT_S = 60  # a `... still running` line while one clio call runs
 COMPILER_BUSY = re.compile(r"another compilation is in progress", re.IGNORECASE)  # P-9.9: the install's own build still runs
+RECONCILE_S, BUILD_BUSY_WAIT_S = 15, 300
 # Terrasoft.Core.Packages.BuildResultType (8.3.2): Success=0, Error=1, NoChanges=2. A clio that says "failed (build result 0)"
 # with no compiler error line read the answer's `success` flag, not the build's result.
 BUILD_RESULT_OK = re.compile(r"\(build result [02]\)")
@@ -729,11 +730,43 @@ def resolve_task(task: Path | str | None, tasks: Path | str | None = None, proje
     return task
 
 
+def push_order(root: Path, names: set[str]) -> list[str]:
+    """The packages in dependency order (DependsOn inside the set first), name order otherwise."""
+    deps = {n: {d["Name"] for d in json.loads((root / n / "descriptor.json").read_text(encoding="utf-8-sig"))["Descriptor"].get("DependsOn") or []} & names
+            for n in names}
+    order, left = [], sorted(names)
+    while left:
+        ready = next((n for n in left if deps[n] <= set(order)), left[0])  # a cycle: name order (the layer gate reports it)
+        order.append(ready)
+        left.remove(ready)
+    return order
+
+
+def project_packages(project: Path | str) -> list[Path]:
+    """Every package folder of the project's workspace (`package.workspace`/packages), in dependency order (S69-T03)."""
+    project = Path(project).resolve()
+    ws = (json.loads(project.read_text(encoding="utf-8-sig")).get("package") or {}).get("workspace")
+    if not ws:
+        raise ValueError(f"{project}: no package.workspace")
+    root = (project.parent / ws) / "packages"  # an absolute workspace wins in the join
+    names = {p.name for p in root.iterdir() if (p / "descriptor.json").is_file()} if root.is_dir() else set()
+    if not names:
+        raise FileNotFoundError(f"no package folder under {root}")
+    return [root / n for n in push_order(root, names)]
+
+
 def details_path(package: Path, task: Path | None = None) -> Path:
     """Where the whole push log goes when the answer is the summary: the task folder (next to its evidence), else temp."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     folder = Path(task) if task else Path(tempfile.gettempdir()) / "creatio-push"
     return folder / f"push-{Path(package).name}-{stamp}.log"
+
+
+def files_cs_listener(package: Path) -> bool:
+    """S69-T11: does a type of the package's Files/cs carry the role `entity event listener [of <Entity>]`?"""
+    from .csharp.source import CSharpSource
+    return any(t["role"].startswith("entity event listener") for path in sorted((Path(package) / "Files" / "cs").rglob("*.cs"))
+               for t in CSharpSource(package, path).types)
 
 
 def push(package: Path, env: str, clio: Clio, probe: bool = False, dry_run: bool = False, log=print, *,
@@ -1067,11 +1100,30 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
                 time.sleep(CLEAR_RETRY_S)
         return "dry run" if dry_run else "ok (" + ", ".join(ISCHANGED_TABLES) + ", SysLocalizableValue of the package's schemas)"
 
+    installed_since: dict = {}  # the push-pkg start, by the client clock: CompilationHistory rows after it are the install's own build
+
     def install():
         if dry_run:
             command(["push-pkg", pkg_name, "-e", env])
             return "dry run"
+        installed_since["at"] = utc_literal(datetime.now(timezone.utc))
         m = waiting(via.push_package, package, pkg_name)
+        if not m.ok and m.state != "unknown" and COMPILER_BUSY.search(m.output or ""):
+            # S68-T02-F1 live: the install of a second package right after the first one failed inside push-pkg itself
+            # ("Compiling configuration dll ... another compilation is in progress"): wait for that build, install once more
+            log(f"push-pkg: refused, another compilation is in progress - waiting up to {BUILD_BUSY_WAIT_S} s")
+            deadline = time.monotonic() + BUILD_BUSY_WAIT_S
+            while time.monotonic() < deadline:
+                try:
+                    if any(r["project"] == COMPILE_END for r in build_history(installed_since["at"])):
+                        break
+                except (RuntimeError, OSError, KeyError, ValueError):
+                    break  # no history read: the plain wait below is all there is
+                time.sleep(COMPILE_POLL_S)
+            else:
+                raise RuntimeError(m.output)
+            installed_since["at"] = utc_literal(datetime.now(timezone.utc))
+            m = waiting(via.push_package, package, pkg_name)
         if m.ok:
             return "ok"
         if m.state != "unknown":
@@ -1122,28 +1174,78 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
         if skip_compile_package:
             return "skipped"
         if not any(package.glob("Schemas/*/descriptor.json")):  # S67-T01: Files/cs alone is loaded by push-pkg's own install
-            return "not needed (no schemas: push-pkg installs Files/Bin and reloads it)"
+            if not files_cs_listener(package):  # S69-T11: a service answers after the dll reload, an event listener does not
+                return "not needed (no schemas: push-pkg installs Files/Bin and reloads it)"
+            log("  needed: Files/cs holds an event listener (the configuration build registers it, the dll reload does not)")
         if dry_run:
             command(["call-service", "--service-path", BUILD_PACKAGE_PATH, "-m", "POST", "-b", json.dumps({"packageName": pkg_name}), "-e", env])
             return "dry run"
         return build_package()
 
     def build_package():
-        """BuildPackage (the package's project, not every schema's client content), waited for up to COMPILE_WAIT_S: a changed
-        script-task process runs only once the call has answered, a few seconds after its CompilationHistory rows. A lost answer
-        is decided by CompilationHistory, ending on the package's row - never on an application restart."""
+        """Build the package, using its compilation history before issuing a second request. S69-T09: on 8.3.2 push-pkg's own
+        install already compiles the package (a `<pkg>.csproj` row in CompilationHistory), and BuildPackage right after it answered
+        "Service request failed" twice; the row decides before any request is sent."""
         began = time.monotonic()
-        m = waiting(via.call, "POST", BUILD_PACKAGE_PATH, {"packageName": pkg_name}, None, COMPILE_WAIT_S)
-        if m.state == "unknown":
-            detail(f"  {m.output.strip()[:500]}")
-            seconds = int(time.monotonic() - began) + 60  # the rows the site wrote since the call began, by its own clock
-            since = utc_literal(datetime.now(timezone.utc) - timedelta(seconds=seconds)) if direct else SINCE_SQL.format(s=seconds)
-            try:
-                return history(since, "BuildPackage, answer lost")
-            except TimeoutError as exc:
-                raise RuntimeError(f"{exc}; {UNKNOWN}") from None
+        if installed_since.get("at"):
+            try:  # best effort: a site that refuses the history read still gets BuildPackage
+                rows = [r for r in build_history(installed_since["at"]) if r["project"] == f"{pkg_name}.csproj"
+                        and str(r.get("at", "")).replace("T", " ")[:19] >= installed_since["at"].replace("T", " ")[:19]]
+            except (RuntimeError, OSError, KeyError, ValueError) as exc:
+                detail(f"  CompilationHistory before BuildPackage: not read ({str(exc).splitlines()[-1][:160]})")
+                rows = []
+            if rows and str(rows[-1]["ok"]).lower() in ("true", "1"):
+                return f"built by push-pkg (CompilationHistory {rows[-1]['at']})"
+            if rows:
+                errors = via.compilation_log()
+                detail(errors)
+                raise RuntimeError(f"compile FAILED: CompilationHistory: {pkg_name}.csproj failed in push-pkg's own build\n{errors}")
+        for attempt in (1, 2):
+            since = utc_literal(datetime.now(timezone.utc))
+            m = waiting(via.call, "POST", BUILD_PACKAGE_PATH, {"packageName": pkg_name}, None, COMPILE_WAIT_S)
+            failure = build_failure(m)
+            if failure is None:
+                detail(f"  BuildPackage attempt {attempt}: answered successfully")
+                return f"ok (BuildPackage, {int(time.monotonic() - began)} s)"
+            if failure.startswith("compile FAILED:"):
+                detail(f"  BuildPackage attempt {attempt}: {failure}")
+                raise RuntimeError(failure)
+            if attempt == 1 and COMPILER_BUSY.search(failure):
+                detail("  BuildPackage refused: waiting for the active compilation")
+                deadline = time.monotonic() + BUILD_BUSY_WAIT_S
+                while True:
+                    if any(r["project"] == COMPILE_END for r in build_history(since)):
+                        detail("  Active compilation ended: retrying BuildPackage")
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        detail("  Active compilation did not end within the wait limit")
+                        raise RuntimeError(failure)
+                    time.sleep(min(COMPILE_POLL_S, remaining))
+                continue
+            detail(f"  BuildPackage attempt {attempt} failed: {failure}; checking CompilationHistory")
+            time.sleep(RECONCILE_S)
+            rows = [r for r in build_history(since) if r["project"] == f"{pkg_name}.csproj"]
+            if rows:
+                if str(rows[-1]["ok"]).lower() in ("true", "1"):
+                    detail("  CompilationHistory: package build succeeded")
+                    return "built (reconciled)"
+                detail("  CompilationHistory: package build failed")
+                errors = via.compilation_log()
+                detail(errors)
+                raise RuntimeError(f"CompilationHistory: {pkg_name}.csproj failed\n{errors}")
+            if attempt == 1:
+                detail("  CompilationHistory: no package row; retrying BuildPackage")
+            else:
+                detail("  CompilationHistory: no package row after the retry")
+                raise RuntimeError(f"{failure}; {UNKNOWN}")
+
+    def build_history(since):
+        return via.compilation_history(since) if direct else via.sql(COMPILE_HISTORY_SQL.format(after=f"'{since}'"))
+
+    def build_failure(m):
         if not m.ok:
-            raise RuntimeError(m.output)
+            return m.output
         try:
             answer = json.loads(m.output)
         except ValueError:
@@ -1151,12 +1253,9 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
         answer = answer if isinstance(answer, dict) else {}
         errors = [e for e in (answer.get("errors") or []) if isinstance(e, dict) and not e.get("warning")]
         if errors:
-            first = errors[0]
-            raise RuntimeError(f"compile FAILED: {first.get('fileName', '')}({first.get('line', '')}): {first.get('errorText', '')}"
-                               + (f" (+{len(errors) - 1} more)" if len(errors) > 1 else ""))
+            return "\n".join(f"compile FAILED: {e.get('fileName', '')}({e.get('line', '')}): {e.get('errorText', '')}" for e in errors)
         if answer.get("success") is False:
-            raise RuntimeError(f"BuildPackage: {answer.get('message') or m.output[:200]}")
-        return f"ok (BuildPackage, {int(time.monotonic() - began)} s)"
+            return f"BuildPackage: {answer.get('message') or m.output[:200]}"
 
     def rebuild_package():
         if dry_run:
@@ -1309,7 +1408,7 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
     def after_push(name):  # the install has landed: the failure line says what state the site is in
         if name not in [n for n, _ in steps][[n for n, _ in steps].index("push-pkg") + 1:]:
             return ""
-        todo = f"read clio last-compilation-log -e {env} and run push.py verify {pkg_name}" if name == "script compile" else "run the push again"
+        todo = f"read clio last-compilation-log -e {env} and run push.py verify {pkg_name}" if name in ("script compile", "compile-package") else "run the push again"
         return f"; the package is on the site (push-pkg ok): {todo}"
 
     ran = 0

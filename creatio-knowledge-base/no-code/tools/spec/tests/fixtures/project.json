@@ -1,0 +1,14 @@
+{
+  "project": "spec fixtures",
+  "environment": {
+    "platformVersion": "8.3.2"
+  },
+  "package": {
+    "name": "UsrNoCode",
+    "prefix": "Usr",
+    "workspace": "ws"
+  },
+  "paths": {
+    "tasks": "tasks"
+  }
+}

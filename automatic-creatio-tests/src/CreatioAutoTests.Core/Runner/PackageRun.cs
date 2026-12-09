@@ -28,16 +28,7 @@ public static class PackageRun
     {
         if (!string.IsNullOrWhiteSpace(projectFile))
         {
-            using var project = JsonDocument.Parse(File.ReadAllText(projectFile),
-                new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-            if (!project.RootElement.TryGetProperty("package", out var section) ||
-                !section.TryGetProperty("workspace", out var workspace) || workspace.ValueKind != JsonValueKind.String)
-            {
-                throw new InvalidOperationException(projectFile + " has no package.workspace.");
-            }
-
-            var root = Path.GetDirectoryName(Path.GetFullPath(projectFile))!;
-            return Path.Combine(Path.GetFullPath(workspace.GetString()!, root), "tests", package);
+            return Path.Combine(ProjectWorkspace(projectFile), "tests", package);
         }
 
         return configuredFolders
@@ -65,6 +56,22 @@ public static class PackageRun
     {
         UseFolders(configuration.Environment, packageFolder);
         configuration.LoadProcessesFrom(Path.Combine(packageFolder, Integration));
+    }
+
+    internal static string ProjectWorkspace(string projectFile)
+    {
+        using var project = JsonDocument.Parse(File.ReadAllText(projectFile),
+            new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        if (!project.RootElement.TryGetProperty("package", out var section) ||
+            section.ValueKind != JsonValueKind.Object ||
+            !section.TryGetProperty("workspace", out var workspace) ||
+            workspace.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(workspace.GetString()))
+        {
+            throw new InvalidOperationException(projectFile + " has no package.workspace.");
+        }
+
+        var root = Path.GetDirectoryName(Path.GetFullPath(projectFile))!;
+        return Path.GetFullPath(workspace.GetString()!, root);
     }
 
     private static List<string> Existing(string folder) => Directory.Exists(folder) ? new List<string> { folder } : new List<string>();

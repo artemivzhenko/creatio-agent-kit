@@ -28,10 +28,15 @@ def test_sync_example_and_preserves_unmanaged_settings():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         source = root / "project.json"
-        shutil.copyfile(ROOT / "skill" / "creatio-loop" / "templates" / "project.example.json", source)
+        example = json.loads((ROOT / "skill" / "creatio-loop" / "templates" / "project.example.json").read_text(encoding="utf-8"))
+        example["package"]["workspace"] = "ws"
+        source.write_text(json.dumps(example), encoding="utf-8")
         config_dir = root / "framework" / "Configuration"
         config_dir.mkdir(parents=True)
-        target = config_dir / "creatio.env.config.json"
+        shared = config_dir / "creatio.env.config.json"
+        shared.write_bytes(b"shared")
+        target = root / "ws" / "tests" / ".config" / "creatio.env.config.json"
+        target.parent.mkdir(parents=True)
         target.write_text('{"BaseUrl":"old", // keep settings\n "CasesFolders":["custom",], "AnalysisFolders":["analysis"],}', encoding="utf-8")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -41,6 +46,8 @@ def test_sync_example_and_preserves_unmanaged_settings():
         assert data["Users"] == [{"Username": "Supervisor", "Password": "change-me"}]
         assert data["CasesFolders"] == ["custom"] and data["AnalysisFolders"] == ["analysis"]
         assert "change-me" not in out.getvalue() and "Users" in out.getvalue()
+        assert str(target) in out.getvalue() and (target.parent / "pages").is_dir()
+        assert not (target.parent / "unit").exists() and shared.read_bytes() == b"shared"
         assert project.sync(source, config_dir.parent) == []
 
 
@@ -49,11 +56,11 @@ def test_new_config_and_missing_environment():
         root = Path(tmp)
         (root / "framework" / "Configuration").mkdir(parents=True)
         source = root / "project.json"
-        source.write_text(json.dumps({"environment": {"url": "https://example.test", "login": "x", "password": "y"},
-                                      "paths": {"testFramework": "framework"}}), encoding="utf-8")
-        assert project.sync(source) == ["BaseUrl", "Users", "CasesFolders", "AllowDevOnly"]
-        target = root / "framework" / "Configuration" / "creatio.env.config.json"
-        assert json.loads(target.read_text(encoding="utf-8"))["CasesFolders"] == ["./Cases"]
+        source.write_text(json.dumps({"environment": {"url": "https://example.test", "login": "Supervisor", "password": "y"},
+                                      "package": {"workspace": "ws"}, "paths": {"testFramework": "framework"}}), encoding="utf-8")
+        assert project.sync(source) == ["BaseUrl", "Users", "CasesFolders", "ProcessCasesFolders", "AllowDevOnly"]
+        target = root / "ws" / "tests" / ".config" / "creatio.env.config.json"
+        assert json.loads(target.read_text(encoding="utf-8"))["CasesFolders"] == []
         before = target.read_bytes()
         source.write_text("{}", encoding="utf-8")
         with contextlib.redirect_stderr(io.StringIO()):
@@ -65,19 +72,20 @@ def test_sync_writes_the_dev_keys_both_ways_and_keeps_the_other_users():  # S49-
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "framework" / "Configuration").mkdir(parents=True)
-        target = root / "framework" / "Configuration" / "creatio.env.config.json"
+        target = root / "ws" / "tests" / ".config" / "creatio.env.config.json"
+        target.parent.mkdir(parents=True)
         target.write_text(json.dumps({"Users": [{"Username": "UsrTestOperator", "Password": "a"},
                                                 {"Username": "supervisor", "Password": "old"}]}), encoding="utf-8")
         source = root / "project.json"
         env = {"url": "https://dev.example.com", "login": "Supervisor", "password": "p", "kind": "dev", "clioName": "dev"}
-        source.write_text(json.dumps({"environment": env, "paths": {"testFramework": "framework"}}), encoding="utf-8")
+        source.write_text(json.dumps({"environment": env, "package": {"workspace": "ws"}, "paths": {"testFramework": "framework"}}), encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()):
             assert project.main(["sync", "--project", str(source)]) == 0
         data = json.loads(target.read_text(encoding="utf-8"))
         assert data["Users"] == [{"Username": "Supervisor", "Password": "p"}, {"Username": "UsrTestOperator", "Password": "a"}]
         assert data["AllowDevOnly"] is True and data["ClioEnvironment"] == "dev"
         source.write_text(json.dumps({"environment": {**env, "kind": "client", "clioName": ""},
-                                      "paths": {"testFramework": "framework"}}), encoding="utf-8")
+                                      "package": {"workspace": "ws"}, "paths": {"testFramework": "framework"}}), encoding="utf-8")
         assert project.sync(source) == ["AllowDevOnly", "ClioEnvironment"]
         data = json.loads(target.read_text(encoding="utf-8"))
         assert data["AllowDevOnly"] is False and "ClioEnvironment" not in data and len(data["Users"]) == 2
@@ -93,7 +101,8 @@ def test_sync_writes_the_package_folders_of_the_tests_layout():  # S51-T01
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "framework" / "Configuration").mkdir(parents=True)
-        target = root / "framework" / "Configuration" / "creatio.env.config.json"
+        target = root / "ws" / "tests" / ".config" / "creatio.env.config.json"
+        target.parent.mkdir(parents=True)
         target.write_text(json.dumps({"CasesFolders": ["./Cases"], "AnalysisFolders": ["./Analysis"]}), encoding="utf-8")
         tests = root / "ws" / "tests"
         for folder in ("UsrOrder/e2e", "UsrOrder/integration", "UsrOrder/pages", "UsrShipment/integration"):
@@ -128,7 +137,8 @@ def test_sync_creates_the_missing_tier_folders_of_an_existing_package_tests_fold
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "framework" / "Configuration").mkdir(parents=True)
-        target = root / "framework" / "Configuration" / "creatio.env.config.json"
+        target = root / "ws" / "tests" / ".config" / "creatio.env.config.json"
+        target.parent.mkdir(parents=True)
         target.write_text(json.dumps({"CasesFolders": ["./Cases"]}), encoding="utf-8")
         tests = root / "ws" / "tests"
         (tests / "UsrPkg" / "unit").mkdir(parents=True)
@@ -151,9 +161,9 @@ def test_sync_without_a_tests_folder_creates_nothing_and_keeps_the_lists():  # S
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "framework" / "Configuration").mkdir(parents=True)
-        target = root / "framework" / "Configuration" / "creatio.env.config.json"
+        target = root / "ws" / "tests" / ".config" / "creatio.env.config.json"
+        target.parent.mkdir(parents=True)
         target.write_text(json.dumps({"CasesFolders": ["./Cases"], "PagesFolders": ["./P"]}), encoding="utf-8")
-        (root / "ws").mkdir()
         source = root / "project.json"
         source.write_text(json.dumps({"environment": {"url": "https://dev.example.com", "login": "Supervisor", "password": "p"},
                                       "package": {"name": "UsrPkg", "workspace": "ws"},
@@ -161,7 +171,8 @@ def test_sync_without_a_tests_folder_creates_nothing_and_keeps_the_lists():  # S
         with contextlib.redirect_stdout(io.StringIO()):
             assert project.main(["sync", "--project", str(source)]) == 0
         data = json.loads(target.read_text(encoding="utf-8"))
-        assert not (root / "ws" / "tests").exists() and data["CasesFolders"] == ["./Cases"] and data["PagesFolders"] == ["./P"]
+        assert [p.name for p in target.parent.parent.iterdir()] == [".config"]
+        assert data["CasesFolders"] == ["./Cases"] and data["PagesFolders"] == ["./P"]
 
 
 def test_launcher_falls_back_to_py_and_check_is_read_only():
@@ -316,7 +327,7 @@ def test_tests_init_bootstraps_a_bare_package_and_a_second_run_says_what_exists(
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             assert project.main(["sync", "--project", str(source)]) == 0
-        written = json.loads((root / "framework" / "Configuration" / "creatio.env.config.json").read_text(encoding="utf-8"))
+        written = json.loads((ws / "tests" / ".config" / "creatio.env.config.json").read_text(encoding="utf-8"))
         assert "skipped" not in out.getvalue() and all(written[k] for k in ("CasesFolders", "ProcessCasesFolders", "PagesFolders")), out.getvalue()
         calls.clear()
         lines, ok = project.tests_init(source, run)

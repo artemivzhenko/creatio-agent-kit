@@ -25,6 +25,8 @@
                                [--visible-when <attribute>]
     python pages.py add-handler <package> <Page> <request> --from <file.js>
     python pages.py add-dep   <package> <Page> <module> <alias>
+    python pages.py call-module <package> <Page> --module UsrOrderUtils --handler crt.HandleViewModelAttributeChangeRequest --method onAmount
+                              [--when UsrAmount] [--module-package <package>] [--in "UsrAmount:decimal"] [--out "UsrTotal:decimal"]
     python pages.py set-attribute <package> <Page> <Name> --value <json>
     python pages.py add-label <package> <Page> <Name> --text en-US=".." [--parent <Container>] [--style body|caption|..]
     python pages.py grid-column <package> <Page> <Grid> <Column> [--readonly | --editable] [--width N] [--caption en-US=".." ..]
@@ -250,6 +252,12 @@ def add_dep(page, a):
     print(f"{a.module} as {run(page, a.module, a.alias)}")
 
 
+def call_module(page, a):
+    from creatio_schemas.page.actions import call_module as run, module_method
+    done = "not written (dry run)" if a.dry_run else module_method(a.module_package or page.package, a.module, a.method, a.request, a.inputs, a.outputs)
+    print(f"call-module {a.module}.{a.method}: module {done}, page {run(page, a.module, a.request, a.method, a.when)}")
+
+
 def set_attribute(page, a):
     from creatio_schemas.page.actions import set_attribute as run
     try:
@@ -452,6 +460,14 @@ def build() -> CommandLine:
     p = c.command("add-dep", add_dep, "a SCHEMA_DEPS module and its SCHEMA_ARGS name", writes=True)
     p.add_argument("module")
     p.add_argument("alias")
+    p = c.command("call-module", call_module, "a domain JS module's method called by a handler: SCHEMA_DEPS, the one-line handler, the module stub", writes=True)
+    p.add_argument("--module", required=True)
+    p.add_argument("--handler", dest="request", required=True, metavar="REQUEST", help="e.g. crt.HandleViewModelAttributeChangeRequest")
+    p.add_argument("--method", required=True)
+    p.add_argument("--when", metavar="ATTRIBUTE", help="call for this attribute's change only")
+    p.add_argument("--module-package", type=Path, help="the package folder that holds the module; default the page's package")
+    p.add_argument("--in", dest="inputs", default="", help="the contract's in, for the stub's comment")
+    p.add_argument("--out", dest="outputs", default="", help="the contract's out, for the stub's comment")
     p = c.command("set-attribute", set_attribute, "a page attribute with a value", writes=True)
     p.add_argument("name")
     p.add_argument("--value", required=True, help="JSON")

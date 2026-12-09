@@ -54,6 +54,7 @@ public sealed class PageAnalysisService
         bool includeHidden = false,
         bool walkTabs = true,
         bool dryRun = false,
+        bool force = false,
         CancellationToken cancellationToken = default)
     {
         var path = new PagePath(address);
@@ -111,9 +112,20 @@ public sealed class PageAnalysisService
 
         var written = dryRun
             ? new PageConfigWriteResult("(dry run)", analysis.Elements.Count, Array.Empty<ElementDefinition>(), false, Array.Empty<ElementDefinition>())
-            : _writer.Write(analysis, _configuration.PagesDirectoryPath, keepMissing);
+            : Write(analysis, _writer, _configuration.PagesDirectoryPath, keepMissing, force);
 
         return (analysis, written);
+    }
+
+    /// <summary>Writes the analysis unless it would replace an existing page using zero discovered controls.</summary>
+    public static PageConfigWriteResult Write(PageAnalysis analysis, PageConfigWriter writer, string directory, bool keepMissing, bool force)
+    {
+        if (analysis.Elements.Count == 0 && !force && File.Exists(Path.Combine(directory, analysis.PageName + ".json")))
+        {
+            throw new PageAnalysisRefusedException(analysis.PageName);
+        }
+
+        return writer.Write(analysis, directory, keepMissing);
     }
 
     /// <summary>Freedom UI keeps rendering after networkidle, so the overlay is the real signal.</summary>

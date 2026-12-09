@@ -1,5 +1,9 @@
 -- Set the default record rules of an object from a package: a package SQL script that rewrites the object's rows in SysEntitySchemaRecordDefRight (PostgreSQL).
 --
+-- Standard: the one exception to the creatio-standards rule "rights never by SQL" (Access rights, Must-not): default record rules
+--   cannot be bound or moved otherwise on 8.3.x, so this script is idempotent by its natural key and runs as a deploy step,
+--   never by hand. Object and record rights stay out of SQL.
+--
 -- Use when:
 --   - Every site the package installs on must apply the same "records created by role A get rights for role B" rules
 --     to an object. The table cannot be data-bound.

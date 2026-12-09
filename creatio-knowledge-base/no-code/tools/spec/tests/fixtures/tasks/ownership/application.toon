@@ -1,0 +1,22 @@
+# fixture: ownership
+application,UsrShipApp,Shipments,,UsrNoCode
+
+packages
+UsrObjects,1,CrtCoreBase
+UsrData,2,UsrObjects
+UsrSourceCode,3,UsrData
+UsrNoCode,4,UsrSourceCode
+UsrBatch,5,UsrNoCode
+
+requirements
+R-1,A shipment keeps its number,AC-01 AC-02
+
+spec
+spec/objects/UsrDupShipment.toon,UsrObjects,R-1
+spec/objects/UsrDupShipmentAgain.toon,UsrObjects,R-1
+
+contracts
+
+tests
+tests/UsrShipment.act,AC-01
+tests/UsrShipment.act,AC-01

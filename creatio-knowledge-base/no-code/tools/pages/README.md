@@ -235,6 +235,8 @@ python pages.py add-button <package> <Page> <Name> --caption en-US="Approve" [--
                            [--visible-when <attribute>]
 python pages.py add-handler <package> <Page> <request> --from <file.js>
 python pages.py add-dep   <package> <Page> <module> <alias>
+python pages.py call-module <package> <Page> --module UsrOrderUtils --handler crt.HandleViewModelAttributeChangeRequest --method onAmount
+                          [--when UsrAmount] [--module-package <package>] [--in "UsrAmount:decimal"] [--out "UsrTotal:decimal"]
 python pages.py set-attribute <package> <Page> <Name> --value <json>
 python pages.py add-label <package> <Page> <Name> --text en-US=".." [--parent <Container>] [--style body|caption|..]
 python pages.py grid-column <package> <Page> <Grid> <Column> [--readonly | --editable] [--width N] [--caption en-US=".." ..]
@@ -268,6 +270,7 @@ python pages.py from-schema <package> <Page> [--name UsrOrderForm] [--out Config
 | `add-button` | a button; --service: its handler posts the record to a REST service |
 | `add-handler` | a handler for a request, its function read from a file |
 | `add-dep` | a SCHEMA_DEPS module and its SCHEMA_ARGS name |
+| `call-module` | a domain JS module's method called by a handler: SCHEMA_DEPS, the one-line handler, the module stub |
 | `set-attribute` | a page attribute with a value |
 | `add-label` | a crt.Label with its page string |
 | `grid-column` | one column of a grid the page writes columns for: readonly, width, caption |

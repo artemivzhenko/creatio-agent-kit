@@ -94,6 +94,7 @@ def test_validate_finds_each_problem():
 def test_edit_rows_and_save():
     with workspace() as pkg:
         v = DataBinding(pkg, "SysSettingsValue_UsrMaxRows")
+        newline = v.data.nl.encode()
         key = v.key_of(v.rows()[0])
         v.set_value(key, "IntegerValue", "500")
         v.set_value(key, "BooleanValue", "true")
@@ -109,7 +110,9 @@ def test_edit_rows_and_save():
         again = DataBinding(pkg, "SysSettingsValue_UsrMaxRows")
         assert again.rows()[0]["IntegerValue"] == 500 and again.rows()[0]["BooleanValue"] is True
         assert again.display_values(key)["SysAdminUnit"] == "" and again.display_values(key)["SysSettings"] == "Max rows"
-        assert again.diff() == "" and "\t" not in read(again.data.path) and read(again.data.path).startswith("﻿{\r\n  \"PackageData\"")
+        raw = again.data.path.read_bytes()
+        assert again.diff() == "" and b"\t" not in raw
+        assert raw.startswith(b'\xef\xbb\xbf{' + newline + b'  "PackageData"')
 
         b = DataBinding(pkg, "UsrStatus")
         b.set_value(NEW, "Name", "Новая", "ru-RU")
@@ -355,7 +358,7 @@ def test_new_dry_run_lists_every_file_without_writing():
 def _shape(path: Path) -> str:
     """A binding file with every GUID and the ModifiedOnUtc stamp blanked: what the designer's export and the verb must share."""
     import re
-    text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "G", read(path))
+    text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "G", path.read_text(encoding="utf-8"))
     return re.sub(r'"ModifiedOnUtc": "[^"]*"', '"ModifiedOnUtc": ""', text)
 
 
@@ -386,7 +389,7 @@ def test_rights_writes_the_binding_the_designer_exports_and_adds_a_row_per_role(
         assert main(["rights", str(pkg), "UsrOrderStatus", "--role", "Nobody"]) == 2  # not a GUID, not a stock group, no --env
 
 
-def test_merge_bindings_keeps_parent_identity_and_combines_rows_columns_and_cultures():
+def test_merge_bindings_keeps_parent_identity_and_writes_combined_rows_and_cultures_as_crlf():
     from unittest.mock import patch
 
     with tempfile.TemporaryDirectory() as tmp:

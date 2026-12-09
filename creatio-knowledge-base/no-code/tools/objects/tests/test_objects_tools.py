@@ -186,7 +186,7 @@ def test_create_a_replacing_object_like_the_designer():
     try:
         pkg = tmp / "UsrPkg"
         designer = read(pkg / "Schemas" / "Account" / "metadata.json").lstrip("﻿")
-        designer_props = read(pkg / "Schemas" / "Account" / "properties.json")
+        designer_props = (pkg / "Schemas" / "Account" / "properties.json").read_text(encoding="utf-8")
         shutil.rmtree(pkg / "Schemas" / "Account")
         shutil.rmtree(pkg / "Resources" / "Account.Entity")
         try:
@@ -201,7 +201,7 @@ def test_create_a_replacing_object_like_the_designer():
         ours = [ln.split(" ")[0] + " " + ln.split(" ")[1] for ln in read(e.metadata_path).splitlines()]
         theirs = [ln.split(" ")[0] + " " + ln.split(" ")[1] for ln in designer.splitlines() if re.match(head, ln)]
         assert ours == theirs, (ours, theirs)
-        assert read(pkg / "Schemas" / "Account" / "properties.json") == designer_props
+        assert (pkg / "Schemas" / "Account" / "properties.json").read_text(encoding="utf-8") == designer_props
         assert e.replacing and len(e.columns()) == 35 and e.errors() == [] and e.delta.unresolved == []
         assert e.delta.value("MetaData.Schema.EG1.BK8") == e.parent["EG1"]["UId"]
     finally:
@@ -1369,7 +1369,8 @@ def test_new_with_stock_parent_matches_export_and_fetches_missing_metadata():
                 contextlib.redirect_stdout(io.StringIO()):
             assert objects.main(args) == 0
         item = EntitySchema(pkg, "UsrOrderFile")
-        assert item.metadata_path.read_bytes() == (HERE / "fixtures" / "UsrOrderFile.metadata.json").read_bytes()
+        expected = HERE / "fixtures" / "UsrOrderFile.metadata.json"
+        assert item.metadata_path.read_text(encoding="utf-8") == expected.read_text(encoding="utf-8")
         assert item.parent_uid == STOCK_ENTITIES["File"] and item.column("Data")
 
         # A parent outside the shipped assets uses the same cache format as objects.py base.

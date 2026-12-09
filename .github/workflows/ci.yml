@@ -1,0 +1,48 @@
+# The kit's own CI: every suite, both hooks and the .NET tests on Ubuntu and Windows, on every push and pull request.
+# The client template for package repositories is ci-cd/templates/github-actions.yml; this file is the live example.
+#
+# One runner, `python tests.py`, holds the list (the Python suites under creatio-knowledge-base/no-code/tools, the two MCP
+# servers' test files, the hooks, `dotnet test`), so this file and a human never drift.
+# Python 3.12: the kit needs 3.10+ (agent_setup.py, README.md, both pyproject.toml); 3.12 is the middle of the supported range
+# and a version the hash-pinned requirements.lock files install on.
+# Environment-dependent tests (clio, dotnet, a site, the py launcher) print `skipped <test>: needs <what>` (S70-T03) and do not
+# fail; clio is not installed here. The hooks run from config/hooks/; no_real_names.py has no private name list here, so the
+# runner reports it as a skip with a line saying so.
+
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            creatio-knowledge-base/mcp-server/requirements.lock
+            creatio-knowledge-base/no-code/tools/uitests/requirements.lock
+      # the creatio-kb lock is a superset of the creatio-tests lock (mcp, orjson, tzdata, pywin32 on Windows)
+      - name: MCP server requirements
+        run: python -m pip install --require-hashes -r creatio-knowledge-base/mcp-server/requirements.lock
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('automatic-creatio-tests/**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+      - name: Suites, hooks, dotnet test
+        run: python tests.py

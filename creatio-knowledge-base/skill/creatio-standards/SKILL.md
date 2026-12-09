@@ -1,7 +1,7 @@
 ---
 name: creatio-standards
 description: The development standard every Creatio artifact follows - the Must/Should rules for naming, the task key on every element, the data model (columns in level 1, defaults and required flags in level 4), business processes (one kind of start, the suffix), source code and Freedom UI (logic in level 3, pages call it), integrations, access rights, environments and performance, with the new-environment and code-review checklists. Read for "standard", "naming", "best practice", "task key", "process suffix", "review checklist", "what goes to PROD".
-version: 3
+version: 5
 ---
 
 # Creatio development standard
@@ -101,6 +101,12 @@ first time a task creates a package on an environment.
 - **Must:** new UI is Freedom UI; Classic UI is maintained, not extended (the platform evolves in Freedom UI only).
 - **Should:** behaviour is a business rule first (`rules/rules.py`); a page handler only when a rule cannot express it.
 - **Must:** a page handler or a section override holds a call into level 3 and little else.
+- **Must:** one client module per domain and package, `Usr<Domain>Utils` (or the project's prefix rule), at level 3 with the
+  logic it serves - never one project-wide utilities module, never a module per page. The page calls it in one line
+  (`(request, next) => Module.method(request, next)`, or the one-expression `--when` guard); the module method owns
+  `next.handle(request)`, builds no `crt.*` request outside the one it was handed and never reaches the page's elements.
+  `pages.py call-module` writes the deps, the handler and the stub; the `js-module` contract row is checked by
+  `verify_pushed` (`contract <Name>: same | missing ...`) (S69-T05).
 - **Must:** a field is never added in a way that creates its column from the page designer: column first in level 1,
   then the field (`pages/pages.py`).
 - **Must:** before a designer is opened, the current package (`CurrentPackageId`) matches the layer of the change; a
@@ -129,9 +135,12 @@ first time a task creates a package on an environment.
 - **Should:** functional roles carry permissions, organizational roles the company structure; a record rule that
   follows the structure ("a manager sees the department's records") is the documented exception on an organizational
   role.
-- **Must not:** rights on single records (`Sys<Object>Right`: `SysCaseRight`, `SysAccountRight`, ...) are never
-  written or moved by SQL: the platform generates those rows per record, each with its source (P-3.12), and a script
-  leaves them inconsistent. A grant on one record goes through `DBSecurityEngine` (`HowToManageRecordAccessRights`).
+- **Must not:** object rights (`SysEntitySchemaOperationRight`, the matrix, `manage-role`, the UI) and record rights
+  (`Sys<Object>Right`, generated per record with its source, P-3.12; a grant on one record through `DBSecurityEngine`,
+  `HowToManageRecordAccessRights`) are never set or moved by SQL; the one exception is column rights
+  (`SysEntitySchemaColumnRight`, P-3.19) and default record rules (`SysEntitySchemaRecordDefRight`, P-3.20), which
+  8.3.x cannot bind or move otherwise, so they travel as the two per-object package scripts of `code/Backend/SQL/`:
+  idempotent by their natural key, run by the deploy step, never by hand.
 - **Must:** an object's rights **definitions** are the same on every environment and come from the project's
   **access rights matrix** (roles x objects x operations, plus column and default record rules); the task that adds an
   object or a role updates the matrix. In a loop task the `Rights` cell of the plan and the `rights` tier are that
@@ -148,9 +157,9 @@ first time a task creates a package on an environment.
   control.
 - Schemas travel in the project packages (push); lookup values, shared system setting values and roles as data
   bindings in level 2 (`data/data.py`); environment-specific values (URLs, credentials) are configured per
-  environment; access rights definitions from the matrix (operation rights as bindings, column and default record
-  rules as per-object SQL scripts, the rest per environment); users are created per environment; `Custom` is never
-  used and never transferred.
+  environment; access rights definitions from the matrix: operation rights as bindings, column and default record
+  rules as the two per-object scripts (the one SQL exception, P-3.19, P-3.20), record rights never by SQL (P-3.12);
+  users are created per environment; `Custom` is never used and never transferred.
 - **Must:** test users are created with `roles.py add-user <login> --role .. --licence ..` (never the administrator's
   account for a case), their passwords live in `users.local.json` beside `project.json` (ignored by git, read by the
   test framework through `CREATIO_TESTS_USERS_FILE`) and never in a case, a report, a card or a command line;
@@ -201,8 +210,9 @@ first time a task creates a package on an environment.
 - One kind of start and one flow per process; integrations in their own subprocesses.
 - Page logic and overrides delegated to level-3 modules.
 - No hardcoded URL, credential or environment value.
-- No record right (`Sys<Object>Right`) changed by SQL; column and default record rules only through the per-object
-  scripts; the access rights matrix updated when an object or role was added; every role with `CanUseODataService`.
+- No object or record right set by SQL (P-3.12); column and default record rules only through the two per-object
+  scripts (P-3.19, P-3.20), run by the deploy step; the access rights matrix updated when an object or role was
+  added; every role with `CanUseODataService`.
 - Money from the stored value, one formula in one place, none in a page; refusals 403/404/409/422 with a JSON reason.
 - A rule over several rows names its pattern under parallel writes (lock, index or re-check) and has its `parallel` case.
 - A repair is a package change with a regression test and `verify_pushed` lines `same` pasted under the claim.

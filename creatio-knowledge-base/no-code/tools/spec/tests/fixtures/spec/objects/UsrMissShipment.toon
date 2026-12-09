@@ -1,0 +1,4 @@
+# a shipment
+UsrMissShipment,Shipment,[SHIP-1] shipments,,t
+UsrNumber,Number,int
+UsrNotes,Notes,text

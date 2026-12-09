@@ -12,6 +12,7 @@ Push a package to an environment: clear IsChanged, push-pkg, check compilation, 
     python push.py served <Schema> -e <environment> [--out <file>] [--grep <text>]  the served conf/content text: size, md5, matching lines
     python push.py page <package> <Page> -e <environment> [--dry-run] [--force]  one Freedom UI page over clio update-page, then verify
     python push.py deps <package> -e <environment> [--add <Package>[,<Package>]] [--dry-run]  fill DependsOn UId/version from the site's SysPackage
+    python push.py project <project.json> -e <environment> [push options]  every package of the workspace in DependsOn order, one push each; stops at the first failure
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from creatio_schemas import Clio  # noqa: E402
 from creatio_schemas.cli import resolve_package  # noqa: E402
-from creatio_schemas.push import _touch_dates, details_path, fill_dependencies, push, resolve_task  # noqa: E402
+from creatio_schemas.push import _touch_dates, details_path, fill_dependencies, project_packages, push, resolve_task  # noqa: E402
 from creatio_schemas.transport import open_transport  # noqa: E402
 
 
@@ -132,8 +133,33 @@ def page_main(argv: list[str]) -> int:
     return code
 
 
+def project_main(argv: list[str]) -> int:
+    """Every package of the project's workspace in DependsOn order through main(), with the same options; the first failure stops."""
+    if not argv or argv[0].startswith("-"):
+        print("usage: push.py project <project.json> -e <environment> [push options]", file=sys.stderr)
+        return 2
+    project, rest = Path(argv[0]), argv[1:]
+    try:
+        packages = project_packages(project)
+    except (OSError, ValueError) as e:
+        print(f"error: {e.args[0] if e.args else e}", file=sys.stderr)
+        return 2
+    print(f"project: {len(packages)} package(s) in order: {', '.join(p.name for p in packages)}")
+    for n, package in enumerate(packages, 1):
+        print(f"== {package.name} ({n}/{len(packages)})")
+        sys.stdout.flush()
+        code = main([str(package), *rest, *([] if "--project" in rest else ["--project", str(project)])])
+        if code:
+            print(f"project: stopped at {package.name} (exit {code}); not pushed: {', '.join(p.name for p in packages[n:]) or '-'}")
+            return code
+    print(f"project: {len(packages)} package(s) pushed")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["project"]:
+        return project_main(argv[1:])
     if argv[:1] == ["verify"]:
         return verify_main(argv[1:])
     if argv[:1] == ["served"]:

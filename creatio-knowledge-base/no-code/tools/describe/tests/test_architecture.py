@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent.parent
 sys.path.insert(0, str(TOOLS))
 
+from creatio_schemas.testing import needs  # noqa: E402
 from creatio_schemas import EntitySchema  # noqa: E402
 from creatio_schemas.describe.architecture import COLUMNS, DEFAULT, REQUIRED, Config, arch_check, arch_split  # noqa: E402
 from creatio_schemas.describe.architecture import arch_problems, place  # noqa: E402
@@ -591,6 +592,7 @@ def test_gate_reports_a_hand_edited_baseline_and_never_adopts_it():
             assert "edited by hand" in str(e), e
 
 
+@needs("git")
 def test_gate_gives_one_verdict_through_describe_precommit_and_the_pipeline():
     with tempfile.TemporaryDirectory() as tmp, patch("creatio_schemas.describe.review._git", return_value=""):
         root = Path(tmp)
@@ -622,7 +624,8 @@ if __name__ == "__main__":
         if name.startswith("test_") and callable(fn):
             try:
                 fn()
-                print("ok", name)
+                if not getattr(fn, "skipped", False):
+                    print("ok", name)
             except Exception as e:  # noqa: BLE001
                 failed += 1
                 import traceback

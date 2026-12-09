@@ -26,6 +26,16 @@ Creatio 8.3.0 (.NET Framework, Ukrainian interface) for Classic UI pages served 
 Other versions are untested; see [docs/dsl.md](docs/dsl.md) for the one place the interface language
 matters to Freedom UI analysis.
 
+## Configuration
+
+Run `project.py sync <project.json>` to create `<package.workspace>/tests/.config/`.
+Give the CLI `--project <project.json>` to use that configuration and the project's site.
+Keep the generated environment file private because it contains credentials.
+
+The CLI checks `--config <folder>`, then `CREATIO_TESTS_CONFIG`, then the project's
+`tests/.config/` when `--project` is present. The final fallback is `Configuration/` under
+the framework root, with a `shared configuration: <path>` warning.
+
 ## Getting Started
 
 ```powershell
@@ -107,7 +117,10 @@ A process case's process file may sit beside it in `integration/` (a `--package`
 only process configuration JSON belongs there - any other `.json` stops the configuration from loading. An empty folder list in the env config means none; only an
 absent key gives the default `Cases` / `ProcessCases`. The kit's own `Cases/` and `ProcessCases/` stay the benchmark's.
 
-`analyse` opens a page and writes `Configuration/pages/<name>.json`. `--analyse` runs configured analysis scripts before cases and reloads the catalog; `--analyse-only` runs that first phase without cases.
+`analyse` opens a page and writes `pages/<name>.json` in the selected configuration folder.
+If it finds zero controls and the page file exists, it keeps the file. Open a record or pass
+`--force` to overwrite it. `--analyse` runs configured analysis scripts before cases and reloads
+the catalog. `--analyse-only` runs that first phase without cases.
 
 ## How It Is Put Together
 
@@ -221,7 +234,12 @@ Set a user's `Password` to `"@file"` to load the password by `Username` from a l
 
 Provisioning defaults to `users.local.json` beside the project file. Point `CREATIO_TESTS_USERS_FILE` at that file to share credentials between the two tools.
 
+## UI drafts from acceptance criteria
+
+Run `creatio.py uitests cases-from-package <package> --out <tests> --spec <task>` before installation. Each UI criterion in `plan.md` yields `<tests>/<Package>/e2e/<NNN>-AC-<nn>.act` with a draft marker. Use a `Page` column with the page schema name and reference spec field codes in the action and expected result. For example, write `UsrName = "Order 1"` for a literal value. Add any steps and assertions that the criterion describes in prose.
+
+After `analyse`, give its page config the same name used in the case's `open` step. Run `creatio.py uitests cases-from-package <package> --out <tests> --bind <pages>`. Resolve any `unbound` entries and use the creatio-tests `validate` tool with the AC filename as its filter before running the case.
+
 ## Licence
 
 MIT, the whole kit. See [LICENSE](../LICENSE).
-

@@ -122,8 +122,24 @@ public sealed class TestRunner
     /// </summary>
     public ExecutionPlan Validate(string filePath)
     {
+        using var reader = File.OpenText(filePath);
+        return Validate(filePath, ReadLines(reader));
+    }
+
+    private static List<string> ReadLines(StreamReader reader)
+    {
+        var lines = new List<string>();
+        while (reader.ReadLine() is { } line)
+        {
+            lines.Add(line);
+        }
+
+        return lines;
+    }
+
+    private ExecutionPlan Validate(string filePath, IReadOnlyList<string> lines)
+    {
         var name = Path.GetFileNameWithoutExtension(filePath);
-        var lines = File.ReadAllLines(filePath);
         var commands = _parser.Parse(lines);
         var context = new ValidationContext(
             _configuration.Catalog,
@@ -152,6 +168,8 @@ public sealed class TestRunner
         CancellationToken cancellationToken = default)
     {
         var stopwatch = Stopwatch.StartNew();
+        var provenance = new RunProvenance(EnvironmentSelection.PlatformVersion(_configuration.Environment),
+            _configuration.Environment.BaseUrl);
         var wantAnalysis = runAnalysis ?? _configuration.RunSettings.RunAnalysis;
 
         var analysisFiles = wantAnalysis || analysisOnly
@@ -166,7 +184,7 @@ public sealed class TestRunner
         if (analysisFiles.Count == 0 && testFiles.Count == 0 && processFiles.Count == 0)
         {
             _logger.LogWarning("Nothing to do: no runnable {Extension} files were found.", TestFileExtension);
-            return new RunResult { Cases = Array.Empty<TestCaseResult>(), NotRunnable = notRunnable, Site = ReportSiteLine, Duration = stopwatch.Elapsed };
+            return new RunResult { Cases = Array.Empty<TestCaseResult>(), NotRunnable = notRunnable, Site = ReportSiteLine, Provenance = provenance.Finish(), Duration = stopwatch.Elapsed };
         }
 
         var analysisResults = new List<TestCaseResult>();
@@ -191,7 +209,7 @@ public sealed class TestRunner
         {
             _logger.LogInformation("Analysis phase: {Count} script(s).", analysisFiles.Count);
             analysisResults.AddRange(
-                await RunPlansAsync(analysisFiles, pool, cancellationToken).ConfigureAwait(false));
+                await RunPlansAsync(analysisFiles, pool, provenance, cancellationToken).ConfigureAwait(false));
 
             if (analysisResults.Any(r => !r.Success))
             {
@@ -203,6 +221,7 @@ public sealed class TestRunner
                     AnalysisScripts = analysisResults,
                     NotRunnable = notRunnable,
                     Site = ReportSiteLine,
+                    Provenance = provenance.Finish(),
                     Duration = stopwatch.Elapsed,
                 };
             }
@@ -219,13 +238,13 @@ public sealed class TestRunner
         {
             _logger.LogInformation("Process cases: {Count} script(s).", processFiles.Count);
             caseResults.AddRange(
-                await RunPlansAsync(processFiles, pool, cancellationToken).ConfigureAwait(false));
+                await RunPlansAsync(processFiles, pool, provenance, cancellationToken).ConfigureAwait(false));
         }
 
         if (testFiles.Count > 0)
         {
             caseResults.AddRange(
-                await RunPlansAsync(testFiles, pool, cancellationToken).ConfigureAwait(false));
+                await RunPlansAsync(testFiles, pool, provenance, cancellationToken).ConfigureAwait(false));
         }
 
         stopwatch.Stop();
@@ -235,6 +254,7 @@ public sealed class TestRunner
             AnalysisScripts = analysisResults,
             NotRunnable = notRunnable,
             Site = ReportSiteLine,
+            Provenance = provenance.Finish(),
             Duration = stopwatch.Elapsed,
         };
     }
@@ -270,10 +290,18 @@ public sealed class TestRunner
     private async Task<List<TestCaseResult>> RunPlansAsync(
         IReadOnlyList<string> files,
         BrowserSessionPool pool,
+        RunProvenance provenance,
         CancellationToken cancellationToken)
     {
-        var plans = files.Select(Validate).ToArray();
-        var results = new List<TestCaseResult>(plans.Length);
+        var plans = new List<ExecutionPlan>(files.Count);
+        foreach (var file in files)
+        {
+            var bytes = await File.ReadAllBytesAsync(file, cancellationToken).ConfigureAwait(false);
+            using var reader = new StreamReader(new MemoryStream(bytes));
+            plans.Add(Validate(file, ReadLines(reader)));
+            provenance.RecordCase(file, bytes);
+        }
+        var results = new List<TestCaseResult>(plans.Count);
 
         foreach (var broken in plans.Where(p => !p.IsValid))
         {
@@ -334,6 +362,8 @@ public sealed class TestRunner
             {
                 Name = plan.TestName,
                 FilePath = plan.FilePath,
+                AcceptanceCriterion = plan.AcceptanceCriterion,
+                Task = plan.Task,
                 RunError = ex.GetType().Name + ": " + ex.Message
             };
         }
@@ -343,6 +373,8 @@ public sealed class TestRunner
     {
         Name = plan.TestName,
         FilePath = plan.FilePath,
+        AcceptanceCriterion = plan.AcceptanceCriterion,
+        Task = plan.Task,
         ValidationIssues = plan.Issues
     };
 }

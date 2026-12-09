@@ -6,21 +6,22 @@ description: The project of a Creatio task - write the test framework's environm
 
 `python no-code/tools/project.py sync <project.json> | --project <project.json> [--framework <folder>]`
 copies `environment.url`, `login`, and `password` from the project into the test
-framework's `Configuration/creatio.env.config.json`. The framework defaults to
-`paths.testFramework`, relative to `project.json` when not absolute.
+project's `<package.workspace>/tests/.config/creatio.env.config.json`, creates its
+`pages/` folder, and prints the config file path. Keep the generated config private because
+it contains credentials. `--framework` or `paths.testFramework` identifies the framework installation.
 
 `Users` is merged by `Username` (S49-T03): the project's login is updated or added as the first user (the framework's
 default), every other configured user is kept, so a task's test users survive a sync. `AllowDevOnly` is written both ways
 (`true` when `environment.kind` is `dev`), `ClioEnvironment` is `environment.clioName` and is removed when the project has
-none. The config is one file for every site: a run prints `site: <BaseUrl> (clio <ClioEnvironment>)` as its first line.
+none. A run prints the selected site.
 
 The tests layout (S51-T01): when `package.workspace` has a `tests/` folder, `sync` also writes `CasesFolders` = every
 `<workspace>/tests/<Pkg>/e2e`, `ProcessCasesFolders` = every `.../integration`, `PagesFolders` = every `.../pages` (with
-`--package <Pkg>` that package's only), replacing the three lists: the shared config then serves the project's tests, not the
-kit's `Cases/`. `sync` creates the missing tier folders (`unit`, `integration`, `e2e`, `pages`) of an existing `tests/<Pkg>`
+`--package <Pkg>` that package's only), replacing the three lists. `sync` creates the missing tier folders
+(`unit`, `integration`, `e2e`, `pages`) of an existing `tests/<Pkg>`
 and prints `created <Pkg>/<tier>`; `--package` of a package with no
-`tests/<Pkg>` is an error. A project without `package.workspace` or without `tests/` keeps the lists as they are. The
-framework's `--package <Pkg>` (MCP `run(package=)`) then re-tests the package from those folders.
+`tests/<Pkg>` is an error. With no package test folders, existing folder lists are kept and a new config starts with no
+case folders. Use `--project <project.json> --package <Pkg>` or MCP `run(project=, package=)` to run those tests.
 
 `paths.platform` (optional, S31-T09): the local platform install (its root, `Packages`, or `Terrasoft.Configuration/Pkg`);
 `describe.py index` reads the base captions from it once (`describe/README.md`, "The platform captions").

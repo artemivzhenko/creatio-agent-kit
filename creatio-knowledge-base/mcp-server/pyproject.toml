@@ -21,3 +21,4 @@ creatio-kb-mcp = "server:main"
 
 [tool.setuptools]
 py-modules = ["server", "kb_index", "tool_stats", "families"]
+packages = ["kb_tools"]

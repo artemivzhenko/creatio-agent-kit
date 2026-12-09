@@ -1,8 +1,7 @@
 """
 MCP server exposing the Creatio UI test utility to an agent: the DSL reference, the cases and
 configuration on disk, and the runner itself (validate, run, analyse, schemas). Every tool
-either reads the repository or runs the command line; none writes a case or a page file - that
-is the tester's side of the author/tester loop.
+either reads the repository or runs the command line. Page analysis writes page configuration.
 
 Run directly for stdio:  python server.py
 The repository root is the parent of this folder, or CREATIO_TESTS_ROOT.
@@ -34,7 +33,7 @@ mcp = _Server(
         "the backend tier that starts business processes and checks their results and records "
         "without a browser. Read dsl() before writing a case; cases() and page_config() show what "
         "exists; validate(filter) lints without the environment; run(filter) executes and returns "
-        "the report; analyse(path, name) describes a live page into Configuration/pages. The tools "
+        "the report; analyse(path, name, project=...) describes a live page into the selected configuration. The tools "
         "read and run only: a case or a page file is written by the author, not through here."
     ),
 )
@@ -193,8 +192,15 @@ def process_config(name: str) -> str:
     return _find_config("processes", "ProcessCasesFolders", ["ProcessCases"], name)
 
 
-def _package_args(package: str, project: str) -> list[str]:
-    return (["--package", package] if package else []) + (["--project", project] if package and project else [])
+def _project_args(project: str) -> list[str]:
+    if not project:
+        return []
+    source = Path(project).resolve()
+    workspace = json.loads(source.read_text(encoding="utf-8-sig"))["package"]["workspace"]
+    if not isinstance(workspace, str) or not workspace.strip():
+        raise ValueError("project.json must contain package.workspace")
+    folder = (source.parent / workspace).resolve() / "tests" / ".config"
+    return ["--project", str(source), "--config", str(folder)]
 
 
 @mcp.tool()
@@ -202,7 +208,7 @@ def validate(filter: str = "", package: str = "", project: str = "") -> str:
     """Validates the cases without a browser or an environment: unknown codes, wrong operators, bad values. filter: part of a case name.
     A case with a `# framework: <text>` header is listed as `gap   <case>: <text>` (not runnable, not a problem).
     package / project: only the cases of <workspace>/tests/<package>/{integration,e2e} (as for run)."""
-    return _cli(["--validate-only"] + (["--filter", filter] if filter else []) + _package_args(package, project), timeout=300)
+    return _cli(["--validate-only"] + (["--filter", filter] if filter else []) + (["--package", package] if package else []) + _project_args(project), timeout=300)
 
 
 @mcp.tool()
@@ -216,10 +222,13 @@ def run(filter: str = "", verbose: bool = False, task_folder: str = "", task: st
     integration/ and e2e/ folders only; the report's head is `package:`, `unit: N passed, M failed` (or `no unit project`),
     `integration: ...`, `e2e: ...`, `not runnable: K (framework gaps)`. project: the project.json whose package.workspace holds
     tests/; empty: the env config's folders (written by project.py sync --project) name the package's folder.
-    HTTP calls use httpTimeoutSeconds from Configuration/run.config.json (default 180).
+    A filtered run requires package or project. HTTP calls use httpTimeoutSeconds from run.config.json
+    in the selected configuration folder (default 180).
     A `# framework:` case is never started; it is listed under `Not runnable (framework gaps):` and does not change the exit code."""
+    if filter and not (package or project):
+        return "name the package or the project"
     args = (["--filter", filter] if filter else []) + (["--verbose"] if verbose else []) + (["--package", package] if package else [])
-    args += (["--project", project] if project else []) + (["--env", env] if env else [])
+    args += _project_args(project) + (["--env", env] if env else [])
     args += (["--task-folder", task_folder] if task_folder else []) + (["--task", task] if task else [])
     out = _cli(args)
     # the answer begins with the site the run hit, ahead of a rebuild note (the env config is shared, gap 70)
@@ -228,14 +237,19 @@ def run(filter: str = "", verbose: bool = False, task_folder: str = "", task: st
 
 
 @mcp.tool()
-def analyse(page_path: str, name: str, include_hidden: bool = False, dry_run: bool = False) -> str:
-    """Describes a live page into Configuration/pages/<name>.json. page_path: '/0/Shell/#Card/<Schema>/edit/<recordId>'."""
+def analyse(page_path: str, name: str, include_hidden: bool = False, dry_run: bool = False,
+            project: str = "", force: bool = False) -> str:
+    """Describes a live page into the selected configuration's pages/<name>.json.
+    page_path: '/0/Shell/#Card/<Schema>/edit/<recordId>'. Pass project to use its configuration,
+    or force to allow overwriting a file when zero controls are found."""
     args = ["analyse", page_path, "--name", name, "--list"]
     if include_hidden:
         args.append("--include-hidden")
     if dry_run:
         args.append("--dry-run")
-    return _cli(args, timeout=600)
+    if force:
+        args.append("--force")
+    return _cli(args + _project_args(project), timeout=600)
 
 
 @mcp.tool()
@@ -249,7 +263,8 @@ def schemas(text: str = "", list_pages: bool = False, entity: str = "", classic:
 def last_report(console: bool = True, limit: int = 400) -> str:
     """The newest run report under Reports/, followed by the browser console logs of its cases
     (Reports/console/<stamp>-<case>.log: every message, page error, failed and 4xx / 5xx request) - the
-    file to read when a page misbehaves. `console=False` gives the report alone; `limit` is the most lines
+    file to read when a page misbehaves. The report includes the runner's provenance footer.
+    `console=False` gives the report alone; `limit` is the most lines
     of each log returned (0 = all), the tail kept since the failure is usually last."""
     reports = sorted((ROOT / "Reports").glob("run-*.txt")) if (ROOT / "Reports").is_dir() else []
     if not reports:

@@ -166,8 +166,8 @@ def check(packages: list[Path], cyrillic: bool) -> list[str]:
 
 
 def secrets(folder: Path) -> list[str]:
-    """`path:line: kind` for a credential shape in the packages folder (the kit's `.helpers/hooks/no_secrets.py`); nothing when the hook is not there."""
-    hook = KIT / ".helpers" / "hooks" / "no_secrets.py"
+    """`path:line: kind` for a credential shape in the packages folder (the kit's `config/hooks/no_secrets.py`); nothing when the hook is not there."""
+    hook = KIT / "config" / "hooks" / "no_secrets.py"
     if not hook.is_file():
         return []
     spec = importlib.util.spec_from_file_location("no_secrets", hook)

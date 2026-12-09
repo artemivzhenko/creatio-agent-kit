@@ -19,24 +19,44 @@ def test_status_and_gate(tmp: Path) -> None:
     shutil.copyfile(c.TOOLS / "process/proc.py", generator)
     build = c.project_build(None)
     record = {
-        "kind": "process", "build": build, "source_hash": c.source_hash("process", tools),
-        "installed": True, "semantic": "same",
+        "kind": "process", "build": build, "scenario": "create", "source_hash": c.source_hash("process", tools),
+        "installed": True, "semantic": "same", "evidence": {"runBy": c.RUN_BY, "sourceHashAt": "run"},
     }
     c.write_record(records, record)
-    assert c.cells(build, records, tools)["process"][0] == "certified"
+    assert c.cells(build, records, tools)["process", "create"][0] == "certified"
+    c.write_record(records, {k: v for k, v in record.items() if k != "evidence"})
+    assert c.cells(build, records, tools)["process", "create"][0] == "imported (not certified)"
+    try:
+        c.require_fresh(build, records, tools)
+    except AssertionError as exc:
+        assert "process/8.3.2/create: imported (not certified)" in str(exc)
+    else:
+        raise AssertionError("Expected an imported record to fail the gate")
+    c.write_record(records, record)
+    try:
+        c.require_fresh(build, records, tools)
+    except AssertionError as exc:
+        assert all(f"{kind}/8.3.2/complex: never" in str(exc) for kind in c.COMPLEX)
+    else:
+        raise AssertionError("Expected missing complex evidence to fail the gate")
+    for kind, shape in c.COMPLEX.items():
+        c.write_record(records, {**record, "kind": kind, "source_hash": c.source_hash(kind, tools),
+                                 "scenario": "complex", "shape": shape})
     c.require_fresh(build, records, tools)
+    assert c.cells(build, records, tools)["process", "create"][0] == "certified"
+    assert c.cells(build, records, tools)["process", "complex"][0] == "certified"
     source = generator.read_bytes()
     generator.write_bytes(bytes([source[0] ^ 1]) + source[1:])
-    status = c.cells(build, records, tools)["process"][0]
+    status = c.cells(build, records, tools)["process", "create"][0]
     assert status == "stale (generator changed)"
     print(f"Scratch process cell after one-byte edit: {status}")
     try:
         c.require_fresh(build, records, tools)
     except AssertionError as exc:
-        assert str(exc) == "process/8.3.2: stale (generator changed)"
+        assert "process/8.3.2/create: stale (generator changed)" in str(exc)
     else:
         raise AssertionError("Expected a stale cell to fail the gate")
-    assert c.cells("", records, tools)["process"][0] == "stale (build unknown)"
+    assert c.cells("", records, tools)["process", "create"][0] == "stale (build unknown)"
     project = tmp / "project.json"
     project.write_text(json.dumps({"environment": {"platformVersion": "8.3.3"}}), encoding="utf-8")
     assert {status for status, _ in c.cells(c.project_build(project), records, tools).values()} == {"never"}
@@ -50,14 +70,14 @@ def test_status_and_gate(tmp: Path) -> None:
     record["source_hash"] = c.source_hash("process", tools)
     record["installed"] = False
     c.write_record(records, record)
-    assert c.cells(build, records, tools)["process"][0] == "not certified"
+    assert c.cells(build, records, tools)["process", "create"][0] == "not certified"
     record["kind"] = "object"
     misplaced = records / "process" / f"{build}.json"
     misplaced.write_text(json.dumps(record), encoding="utf-8")
     try:
         c.cells(build, records, tools)
     except ValueError as exc:
-        assert "Wrong build or kind" in str(exc)
+        assert "Wrong build, kind or scenario" in str(exc)
     else:
         raise AssertionError("Expected a misplaced record to fail")
 
@@ -66,53 +86,57 @@ def test_render(tmp: Path) -> None:
     doc = tmp / "COMPATIBILITY.md"
     doc.write_text(f"Before\n{c.START}\nold\n{c.END}\nAfter\n", encoding="utf-8")
     matrix = {
-        "page-classic": ("certified", {"runtime": "none", "readback": "same | served"}),
-        "process": ("certified", {"scenario": "complex", "shape": "script-task"}),
+        ("page-classic", "create"): ("certified", {"runtime": "none", "readback": "same | served"}),
+        ("process", "create"): ("certified", {}),
+        ("process", "complex"): ("certified", {"shape": "script-task"}),
     }
     c.regenerate(doc, c.BASELINE, matrix)
     text = doc.read_text(encoding="utf-8")
     assert text.startswith(f"Before\n{c.START}\n") and text.endswith(f"{c.END}\nAfter\n")
     assert "same &#124; served | not proved" in text
-    assert "complex (script-task)" in text
+    assert "| process | certified | create |" in text
+    assert "| process | certified | complex (script-task) |" in text
     c.regenerate(doc, c.BASELINE, matrix)
     assert doc.read_text(encoding="utf-8") == text
 
 
 def test_record_run(tmp: Path) -> None:
-    sys.path.insert(0, str(c.KIT / "dev/measure"))
-    from roundtrip import build
-
-    sent = build(tmp / "sent")
+    sent = tmp / "sent" / "UsrRtPkg"
+    sent.mkdir(parents=True)
+    (sent / "descriptor.json").write_text(json.dumps({"Descriptor": {"UId": "1", "Name": sent.name, "DependsOn": []}}), encoding="utf-8")
+    (tmp / "body.sql").write_bytes(b"-- probe\r\nselect 1;\r\n")
+    c.tool("sqlscripts/sqlscripts.py", "new", sent, "UsrRtProbePostgreSql", "--file", tmp / "body.sql", "--engine", "postgresql")
     back = tmp / "back" / sent.name
     shutil.copytree(sent, back)
     records = tmp / "records"
     proof = {
-        "source_hash": c.source_hash("sql"), "scenario": "create",
+        "scenario": "create",
         "installed": True, "items": ["SqlScripts/UsrRtProbePostgreSql"], "readback": "same",
     }
-    evidence = {"site_fingerprint": "0" * 64, "cells": {"sql": proof}}
+    evidence = {"runBy": c.RUN_BY, "site_fingerprint": "0" * 64, "cells": {"sql": proof}}
     assert c.record_run(c.BASELINE, evidence, sent, back, records) == 1
-    status, record = c.cells(c.BASELINE, records)["sql"]
+    status, record = c.cells(c.BASELINE, records)["sql", "create"]
     assert status == "certified" and record["byte"] == "same" and record["semantic"] == "same", record
+    assert record["source_hash"] == c.source_hash("sql") and record["evidence"] == {"runBy": c.RUN_BY, "sourceHashAt": "run"}
 
     sql_folder = back / "SqlScripts/UsrRtProbePostgreSql"
     sql_file = next(sql_folder.glob("*.sql"))
     sql_file.write_bytes(sql_file.read_bytes().replace(b"select 1", b"select 2"))
     assert c.record_run(c.BASELINE, evidence, sent, back, records) == 1
-    status, record = c.cells(c.BASELINE, records)["sql"]
+    status, record = c.cells(c.BASELINE, records)["sql", "create"]
     assert status == "not certified" and record["semantic"].startswith("differs ("), record
 
     shutil.rmtree(back / "SqlScripts")
     assert c.record_run(c.BASELINE, evidence, sent, back, records) == 1
-    status, record = c.cells(c.BASELINE, records)["sql"]
+    status, record = c.cells(c.BASELINE, records)["sql", "create"]
     assert status == "not certified" and "missing artifact" in record["semantic"]
 
     invalid = [
         ({"site_fingerprint": "bad"}, "site_fingerprint"),
         ({"cells": {"unknown": proof}}, "Unknown generator"),
-        ({"cells": {"sql": {**proof, "source_hash": "bad"}}}, "Invalid source hash"),
+        ({"runBy": "hand"}, "evidence.runBy"),
         ({"cells": {"sql": {**proof, "scenario": "bad"}}}, "Unknown scenario"),
-        ({"cells": {"rule": proof}}, "requires the replacing-rule-patch"),
+        ({"cells": {"rule": {**proof, "scenario": "complex"}}}, "requires the replacing-rule-patch"),
         ({"cells": {"sql": {**proof, "items": ["../bad"]}}}, "Invalid artifact list"),
     ]
     for overrides, message in invalid:
@@ -134,7 +158,7 @@ if __name__ == "__main__":
     if os.environ.get("CERTIFY_STRICT"):
         c.require_fresh(c.BASELINE)
     else:
-        stale = [k for k, (status, _) in c.cells(c.BASELINE).items() if status.startswith("stale")]
+        stale = [k for (k, _), (status, _) in c.cells(c.BASELINE).items() if status.startswith("stale")]
         if stale:
             print("stale (re-certify before a release):", ", ".join(stale))
     print("ok")

@@ -2,6 +2,7 @@
 
 import base64
 import json
+from datetime import datetime, timezone
 import os
 import re
 import runpy
@@ -18,6 +19,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent))
 
+from creatio_schemas.testing import needs  # noqa: E402
 from creatio_schemas import Clio, ProcessSchema  # noqa: E402
 from creatio_schemas import push as push_module  # noqa: E402
 from creatio_schemas.push import NO_RESULT, compile_script, creatio_bin, push  # noqa: E402
@@ -101,6 +103,7 @@ def add_process(pkg):
     proc.save()
 
 
+@needs("git")
 def test_sequence_has_no_compile_configuration():
     with tempfile.TemporaryDirectory() as tmp:
         pkg = package(Path(tmp))
@@ -121,6 +124,7 @@ def test_sequence_has_no_compile_configuration():
         assert "script compile: ok (0 compiled, 1 not checked)" in logs
 
 
+@needs("git")
 def test_clear_isChanged_retries_once_on_a_web_timeout():
     class Busy(FakeClio):
         def __init__(self, failures):
@@ -147,6 +151,7 @@ def test_clear_isChanged_retries_once_on_a_web_timeout():
         assert logs[-1] == "push FAILED at clear IsChanged"
 
 
+@needs("git")
 def test_process_fixture_copy_ends_with_build_package():
     fixtures = HERE.parent.parent / "process" / "tests" / "fixtures"
     source = fixtures / "UsrPkg"
@@ -161,6 +166,7 @@ def test_process_fixture_copy_ends_with_build_package():
         assert json.loads(last[2]) == {"packageName": "UsrPkg"} and not any(a[0] == "compile-package" for a, _ in fake.calls)
 
 
+@needs("git")
 def test_compilation_failure_stops():
     with tempfile.TemporaryDirectory() as tmp:
         pkg = package(Path(tmp))
@@ -171,6 +177,7 @@ def test_compilation_failure_stops():
         assert any("FAILED" in line and "Errors: 2" in line for line in logs)
 
 
+@needs("git")
 def test_missing_summary_stops():
     with tempfile.TemporaryDirectory() as tmp:
         pkg = package(Path(tmp))
@@ -182,6 +189,7 @@ def test_missing_summary_stops():
         assert any("summary not found" in line for line in logs)
 
 
+@needs("git")
 def test_objects_timer_starts_and_script_tasks_push_without_compile_configuration():
     with tempfile.TemporaryDirectory() as tmp:  # P-2.26, P-2.27: a new object and a timer-only process are live without the compile
         pkg = package(Path(tmp))
@@ -202,6 +210,7 @@ def test_objects_timer_starts_and_script_tasks_push_without_compile_configuratio
         assert not any(a[0] == "compile-configuration" for a, _ in fake.calls) and not any(line.startswith("publish") for line in logs)
 
 
+@needs("git")
 def test_dry_run_and_non_process_metadata():
     with tempfile.TemporaryDirectory() as tmp:
         pkg = package(Path(tmp))
@@ -435,6 +444,7 @@ def test_sql_date_and_assembly_compile():
         assert any(args == ["compile-package", "UsrPkg", "-e", "dev", "--wait"] for args, _ in fake.calls)
 
 
+@needs("git")
 def test_baseline_accepts_old_errors_and_rejects_new():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -607,6 +617,7 @@ def test_git_status_renames_and_git_failures():
                 assert "permission denied" in str(exc)
 
 
+@needs("git")
 def test_compile_failure_and_unreadable_baseline_errors_stop():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -650,6 +661,7 @@ def test_future_sql_date_is_not_moved_backwards():
         assert descriptor.read_bytes() == before
 
 
+@needs("git")
 def test_bindings_that_would_overwrite_the_site_stop_the_push():
     data = HERE.parent.parent / "data" / "tests" / "fixtures" / "UsrPkg"
 
@@ -709,6 +721,7 @@ def test_bindings_that_would_overwrite_the_site_stop_the_push():
         assert "bindings: not needed" in logs
 
 
+@needs("git")
 def test_a_script_process_without_a_fresh_generated_source_stops_the_push():
     with tempfile.TemporaryDirectory() as tmp:
         pkg = package(Path(tmp))
@@ -730,6 +743,7 @@ def test_a_script_process_without_a_fresh_generated_source_stops_the_push():
         assert not any(args[0] == "sql-rows" and '"SysSchemaSource"' in args[1] for args, _ in fake.calls)
 
 
+@needs("git")
 def test_a_compiler_error_in_the_generated_source_stops_the_push_before_the_probes():
     def fake_compile(source, name, bin_dir, extra=()):
         assert bin_dir == Path("C:/bin") and source in (CLEAN, BROKEN)
@@ -803,6 +817,7 @@ def test_drift_on_a_clio_failure_is_not_checked_and_the_push_goes_on():
             assert push(pkg, "dev", stop, log=logs.append) == 1 and logs[-1] == "push FAILED at drift"
 
 
+@needs("git")
 def test_a_changed_process_gets_a_new_modified_on_with_its_bytes_kept():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -833,6 +848,7 @@ def test_a_changed_process_gets_a_new_modified_on_with_its_bytes_kept():
         assert push(pkg, "dev", FakeClio(), log=logs.append, dry_run=True) == 0 and "  update ModifiedOnUtc for changed processes" in logs
 
 
+@needs("git")
 def test_a_changed_binding_gets_a_new_modified_on_with_its_bytes_kept():
     data = HERE.parent.parent / "data" / "tests" / "fixtures" / "UsrPkg"
     with tempfile.TemporaryDirectory() as tmp:
@@ -1871,6 +1887,7 @@ def test_script_compile_references_every_managed_bin_dll_and_the_flag_wins_over_
             os.environ.pop("CREATIO_BIN", None)
 
 
+@needs("git")
 def test_a_failure_after_push_pkg_says_the_package_is_on_the_site():
     def fail(source, name, bin_dir, extra=()):
         return "failed", ["CS0234: no Linq"]
@@ -1940,6 +1957,7 @@ def test_ownership_modes_repo_designer_shared_and_the_drift_line():
         assert code == 1 and any("refresh it first" in line for line in logs), logs
 
 
+@needs("git")
 def test_a_pinned_clio_version_that_differs_is_a_warning_line_once():
     from creatio_schemas import environment
     with tempfile.TemporaryDirectory() as tmp:
@@ -2065,11 +2083,15 @@ def test_an_assembly_package_is_built_by_build_package_not_rebuild_package():
     """S67-T01: BuildPackage by default, RebuildPackage only on full_rebuild, nothing for Files/cs alone; a lost answer
     ends on the package's CompilationHistory row (no ODataEntities row, no restart waited for)."""
     class Site(FakeClio):
-        def __init__(self, answer=None, lost=False, history=()):
+        def __init__(self, answer=None, lost=False, history=(), failures=()):
             super().__init__()
             self.answer, self.lost, self.history = answer, lost, list(history)
+            self.failures = list(failures)
 
         def call_service(self, path, body, timeout_ms=None):
+            if self.failures:
+                self.calls.append((["call-service", path, json.dumps(body)], None))
+                raise RuntimeError(self.failures.pop(0))
             if self.lost:
                 self.calls.append((["call-service", path, json.dumps(body)], None))
                 raise RuntimeError("clio call-service wrote no response (environment 'dev'?): [ERR] - A task was canceled.")
@@ -2115,14 +2137,94 @@ def test_an_assembly_package_is_built_by_build_package_not_rebuild_package():
         fake, logs = Site(lost=True, history=[row]), []  # a lost answer: the package's row alone ends the poll
         with patch.object(push_module, "COMPILE_WAIT_S", 0):
             assert push(pkg, "dev", fake, log=logs.append, **quiet) == 0, logs
-        assert any(l.startswith("compile-package: ok (BuildPackage, answer lost, polled ") for l in logs), logs
+        assert "compile-package: built (reconciled)" in logs, logs
         query = next(a[1] for a, _ in fake.calls if a[0] == "sql-rows" and "CompilationHistory" in a[1])
-        assert "\"CreatedOn\" > (now() at time zone 'utc') - interval '" in query, query
+        assert re.search(r'''"CreatedOn" > '\d{4}-\d{2}-\d{2}T''', query), query
         assert [a[0] for a, _ in fake.calls].count("call-service") == 1  # never a second build
+        fresh = {**row, "at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")}  # S69-T09: push-pkg's own build row
+        fake, logs = Site(history=[fresh]), []
+        assert push(pkg, "dev", fake, log=logs.append, **quiet) == 0, logs
+        assert any(l.startswith("compile-package: built by push-pkg (CompilationHistory ") for l in logs), logs
+        assert [a[0] for a, _ in fake.calls].count("call-service") == 0  # no BuildPackage request at all
         fake, logs = Site(lost=True), []
         with patch.object(push_module, "COMPILE_WAIT_S", 0):
             assert push(pkg, "dev", fake, log=logs.append, **quiet) == 1
-        assert logs[-2].startswith("compile-package: FAILED no new CompilationHistory row") and UNKNOWN_TEXT in logs[-2], logs
+        assert logs[-2].startswith("compile-package: FAILED") and UNKNOWN_TEXT in logs[-2], logs
+        assert [a[0] for a, _ in fake.calls].count("call-service") == 2
+        for failure, rows, code, builds, decision in (
+            ("Service request failed", [], 0, 2, "no package row; retrying"),
+            ("Service request failed", [{**row, "ok": False}], 1, 1, "package build failed"),
+            ("Another compilation is in progress", [{**row, "project": push_module.COMPILE_END}],
+             0, 2, "Active compilation ended"),
+            ("Another compilation is in progress", [], 1, 1, "did not end within the wait limit"),
+        ):
+            fake, logs, details = Site(history=rows, failures=[failure]), [], Path(tmp) / "build.log"
+            with patch.object(push_module, "BUILD_BUSY_WAIT_S", 0):
+                assert push(pkg, "dev", fake, log=logs.append, details=details, **quiet) == code, logs
+            calls = [a[0] for a, _ in fake.calls]
+            assert calls.count("push-pkg") == 1 and calls.count("call-service") == builds, calls
+            assert decision in details.read_text(encoding="utf-8"), logs
+
+
+def test_files_cs_with_an_event_listener_and_no_schemas_gets_the_build_a_service_does_not():
+    """S69-T11 live: a listener in Files/cs of a package without schemas was not registered by push-pkg's dll reload (the
+    insert did not fire it) and was after BuildPackage; a service in the same place answers after the reload alone."""
+    service = "namespace Terrasoft.Configuration\n{\n    [ServiceContract]\n    public class UsrPingService : BaseService { }\n}\n"
+    listener = ('namespace Terrasoft.Configuration\n{\n    [EntityEventListener(SchemaName = "UsrOrder")]\n'
+                "    public class UsrOrderEventListener : BaseEntityEventListener { }\n}\n")
+    quiet = dict(skip_drift=True, skip_sql_dates=True, skip_stale_bin=True, skip_foreign_files=True)
+    with tempfile.TemporaryDirectory() as tmp, patch("creatio_schemas.push._git", return_value=None):
+        pkg = _assembly(Path(tmp))
+        (pkg / "Files" / "cs").mkdir(parents=True)
+        (pkg / "Files" / "cs" / "UsrPingService.cs").write_text(service)
+        fake, logs = FakeClio(), []
+        assert push(pkg, "dev", fake, log=logs.append, **quiet) == 0, logs
+        assert "compile-package: not needed (no schemas: push-pkg installs Files/Bin and reloads it)" in logs, logs
+        assert not any(a[0] == "call-service" for a, _ in fake.calls)
+        (pkg / "Files" / "cs" / "UsrOrderEventListener.cs").write_text(listener)
+        fake, logs = FakeClio(), []
+        assert push(pkg, "dev", fake, log=logs.append, **quiet) == 0, logs
+        assert any(l.startswith("  needed: Files/cs holds an event listener") for l in logs), logs
+        assert any(re.fullmatch(r"compile-package: ok \(BuildPackage, \d+ s\)", l) for l in logs), logs
+        assert any(a[0] == "call-service" and a[1] == push_module.BUILD_PACKAGE_PATH for a, _ in fake.calls)
+
+
+def test_push_pkg_refused_by_a_busy_compiler_waits_for_it_and_installs_once_more():
+    """S68-T02-F1 live: the second package of a pair failed inside push-pkg ("Compiling configuration dll ... another compilation
+    is in progress") while the first package's build still ran; push.py waits for the ODataEntities row, then installs again."""
+    busy = ("[ERR] - Package installation failed: InvalidOperationException: Cannot run compilation because another compilation "
+            "is in progress")
+
+    class Site(FakeClio):
+        def __init__(self, rows):
+            super().__init__()
+            self.history, self.refusals = rows, 1
+
+        def run(self, args, cwd=None):
+            if args[0] == "push-pkg" and self.refusals:
+                self.refusals -= 1
+                self.calls.append((args, cwd))
+                raise RuntimeError(busy)
+            return super().run(args, cwd)
+
+        def execute_sql_rows(self, sql):
+            if '"CompilationHistory"' in sql:
+                self.calls.append((["sql-rows", sql], None))
+                return self.history
+            return super().execute_sql_rows(sql)
+
+    quiet = dict(skip_drift=True, skip_sql_dates=True)
+    with tempfile.TemporaryDirectory() as tmp, patch("creatio_schemas.push._git", return_value=None), patch("creatio_schemas.push.time.sleep"):
+        pkg = package(Path(tmp))
+        end = {"project": push_module.COMPILE_END, "at": "2026-12-09 10:18:30", "ok": True}
+        fake, logs = Site([end]), []
+        assert push(pkg, "dev", fake, log=logs.append, **quiet) == 0, logs
+        assert any(l.startswith("push-pkg: refused, another compilation is in progress") for l in logs) and "push-pkg: ok" in logs, logs
+        assert [a[0] for a, _ in fake.calls].count("push-pkg") == 2
+        fake, logs = Site([]), []  # the build never ends within the wait: the refusal is the failure
+        with patch.object(push_module, "BUILD_BUSY_WAIT_S", 0):
+            assert push(pkg, "dev", fake, log=logs.append, **quiet) == 1, logs
+        assert [a[0] for a, _ in fake.calls].count("push-pkg") == 1 and any("another compilation is in progress" in l for l in logs), logs
 
 
 def _site_match_package(root):
@@ -2403,6 +2505,7 @@ def test_deps_preserves_existing_keys_and_uid():
         assert path.read_bytes() == data
 
 
+@needs("git")
 def test_zero_byte_binding_becomes_empty_before_install():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -2456,6 +2559,7 @@ def test_verify_reports_a_local_process_script_edit():
         assert after_uncommitted_push.startswith("differs locally (not pushed) (metadata:")
 
 
+@needs("git")
 def test_an_empty_replacing_entity_layer_needs_no_publish():
     with tempfile.TemporaryDirectory() as tmp:
         pkg = package(Path(tmp))
@@ -2499,8 +2603,33 @@ def test_verify_compares_the_metadata_of_a_schema_without_a_body():
         assert status.startswith("differs (metadata: site ") and "body" not in status, status
 
 
+def test_push_project_pushes_every_package_in_dependency_order():
+    """S69-T03: `push.py project <project.json>` pushes the workspace's packages lower level first, passes the options and
+    --project on, and stops at the first failure naming what was not pushed."""
+    cli = runpy.run_path(str(HERE.parent / "push.py"), run_name="push_cli")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "ws" / "packages"
+        for name, deps in (("UsrNoCode", ["UsrSourceCode", "UsrObjects"]), ("UsrObjects", ["CrtCoreBase"]), ("UsrSourceCode", ["UsrObjects"])):
+            (root / name).mkdir(parents=True)
+            (root / name / "descriptor.json").write_text(json.dumps({"Descriptor": {"Name": name, "DependsOn": [{"Name": d} for d in deps]}}), encoding="utf-8")
+        project = Path(tmp) / "project.json"
+        project.write_text('{"package": {"workspace": "ws"}}', encoding="utf-8")
+        assert [p.name for p in push_module.project_packages(project)] == ["UsrObjects", "UsrSourceCode", "UsrNoCode"]
+        calls = []
+        main = cli["main"]
+        cli["project_main"].__globals__["main"] = lambda argv: calls.append(argv) or int(Path(argv[0]).name == "UsrSourceCode")
+        try:
+            assert cli["project_main"]([str(project), "-e", "dev", "--build"]) == 1
+        finally:
+            cli["project_main"].__globals__["main"] = main
+        assert [Path(c[0]).name for c in calls] == ["UsrObjects", "UsrSourceCode"]
+        assert calls[0][1:] == ["-e", "dev", "--build", "--project", str(project)], calls[0]
+        assert cli["project_main"](["-e", "dev"]) == 2
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
             fn()
-            print("ok", name)
+            if not getattr(fn, "skipped", False):
+                print("ok", name)

@@ -43,7 +43,7 @@ public sealed class EvidenceWriter : IReportWriter
             var n = NextFree(folder, stem);
             var log = Path.Combine(folder, stem + "-report-" + n.ToString(CultureInfo.InvariantCulture) + ".txt");
 
-            await File.WriteAllTextAsync(log, Log(testCase), cancellationToken).ConfigureAwait(false);
+            await File.WriteAllTextAsync(log, Log(testCase, result.Provenance), cancellationToken).ConfigureAwait(false);
             await File.WriteAllTextAsync(Path.ChangeExtension(log, ".table.md"), Table(testCase, stem, Path.GetFileName(log)), cancellationToken)
                 .ConfigureAwait(false);
             Written.Add(log);
@@ -62,7 +62,7 @@ public sealed class EvidenceWriter : IReportWriter
             .Max();
     }
 
-    private string Log(TestCaseResult testCase)
+    private string Log(TestCaseResult testCase, RunProvenance? provenance)
     {
         var text = new StringBuilder();
         if (_taskId is not null)
@@ -119,6 +119,7 @@ public sealed class EvidenceWriter : IReportWriter
             }
         }
 
+        provenance?.Append(text, new[] { testCase }, RunProvenance.Result(testCase));
         return text.ToString();
     }
 

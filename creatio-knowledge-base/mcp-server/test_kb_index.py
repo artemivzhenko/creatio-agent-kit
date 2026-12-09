@@ -141,7 +141,7 @@ def test_every_tool_has_a_home():
     """S41-T01: an agent picks a tool by its name, so each creatio-kb tool is named in a skill or in the operator paragraph of the kit README."""
     import re
     here = Path(__file__).resolve().parent
-    names = re.findall(r"@mcp\.tool\(\)\s+def (\w+)\(", (here / "server.py").read_text(encoding="utf-8"))
+    names = re.findall(r"^(\w+) = mcp\.tool\(\)\(", (here / "server.py").read_text(encoding="utf-8"), re.M)  # the registration lines (S70-T05)
     skills = "\n".join(p.read_text(encoding="utf-8") for p in (here.parent / "skill").glob("*/SKILL.md"))
     readme = (here.parent.parent / "README.md").read_text(encoding="utf-8")
     at = readme.lower().find("the human's tools")

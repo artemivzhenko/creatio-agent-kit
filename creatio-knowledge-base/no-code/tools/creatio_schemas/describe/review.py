@@ -232,8 +232,8 @@ class NotGitTree(RuntimeError):
 
 
 def secrets_hook():
-    """The kit's `.helpers/hooks/no_secrets.py` as a module (S64-T03), None when the kit folder is not around it."""
-    path = Path(__file__).resolve().parents[5] / ".helpers" / "hooks" / "no_secrets.py"
+    """The kit's `config/hooks/no_secrets.py` as a module (S64-T03), None when the kit folder is not around it."""
+    path = Path(__file__).resolve().parents[5] / "config" / "hooks" / "no_secrets.py"
     if not path.is_file():
         return None
     spec = importlib.util.spec_from_file_location("no_secrets", path)

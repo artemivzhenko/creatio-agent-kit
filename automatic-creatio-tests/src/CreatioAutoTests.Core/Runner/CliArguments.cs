@@ -13,12 +13,12 @@ public sealed class CliArguments
     private static readonly HashSet<string> ValueOptions = new(StringComparer.Ordinal)
     {
         "--root", "--filter", "--static", "--package", "--project", "--task-folder", "--task",
-        "--name", "--user", "--path", "--entity", "--env",
+        "--name", "--user", "--path", "--entity", "--env", "--config",
     };
 
     private static readonly string[] GlobalOptions =
     {
-        "--root", "--static", "--no-color", "--verbose", "--trace", "--timings", "--help", "-h", "--env", "--project",
+        "--root", "--static", "--no-color", "--verbose", "--trace", "--timings", "--help", "-h", "--env", "--project", "--config",
     };
 
     private static readonly string[] SchemasOptions = { "--entity", "--filter", "--classic", "--list-pages" };

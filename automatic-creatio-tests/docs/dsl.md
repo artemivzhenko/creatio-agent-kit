@@ -50,7 +50,7 @@ The command table lists DSL syntax, targets, and examples.
 | clear | `clear <code>` | `IClearable` | `clear ComboBox_Contact` |
 | wait | `wait <number> second|minute` | none | `wait 2 second` |
 | end | `end [cancel-runs [grace <n> second]]` | none | `end cancel-runs grace 5 second` |
-| analyse | `analyse ["<page path>"] [<pageName>]` | none | `analyse "/0/Shell/#Card/Contacts_FormPage/edit/{id}" ContactForm` (the file lands in `<root>/Configuration/pages`, wherever the run was started) |
+| analyse | `analyse ["<page path>"] [<pageName>]` | none | `analyse "/0/Shell/#Card/Contacts_FormPage/edit/{id}" ContactForm` (the file lands in the selected configuration folder's `pages/` directory) |
 | add-record | `add-record <code> set Column=Value;Column=Value` | `IRecordAddable` | `add-record AddressList set Address type=Business;Full address=Main st. 1` |
 | edit-row | `edit-row <code> Column=Value;Column=Value set Column=Value;Column=Value [expect error "<text>"]` | `IRowEditable` (a Freedom UI `DataGrid` that edits in place) | `edit-row DataTable Account=UsrTest_A set Status=Active expect error "not allowed"` |
 | start | `start <process> [with Param=Value;Param=Value] [expect error "<text>"]` | none (a configured process) | `start UsrOrder_Process with Amount=10` |
@@ -452,7 +452,7 @@ them. Today the Classic `Detail` offers rows.
 button that opened another record or a link that was followed. Nothing is navigated: the open page
 is rebound, waited for, and the lines below resolve their codes against that page.
 
-`analyse` describes a page and writes `Configuration/pages/<pageName>.json`: every field, button,
+`analyse` describes a page and writes `pages/<pageName>.json` in the selected configuration folder: every field, button,
 tab and stage bar it can address, plus a list of controls that have no element type yet. Given an
 address it navigates there itself, so the page does not have to be configured first; given no
 argument it describes the page `open` left on screen.
@@ -1076,7 +1076,7 @@ are never rendered. Analysis uses the same size, so what it records and what a c
 }
 ```
 
-Every `.json` file under `Configuration/pages` is loaded, including subdirectories, so pages can be
+Every `.json` file under `pages/` in the selected configuration folder is loaded, including subdirectories, so pages can be
 grouped however suits the project. The file name is only a label; a page's identity is its `name`.
 
 ## Validation
@@ -1097,3 +1097,5 @@ To add a command, copy [ClickCommand.cs](../src/CreatioAutoTests.Core/Commands/C
 To add an element, copy [TextField.cs](../src/CreatioAutoTests.Core/Frontend/Fields/TextField.cs), choose a suitable base, apply `[UiElement]`, and provide an options class where needed. Reflection discovers the element; no registry, enum, or switch changes.
 
 To add a Classic element, copy [Classic/Fields/TextField.cs](../src/CreatioAutoTests.Core/Frontend/Classic/Fields/TextField.cs) instead: `Generation = UiGeneration.ClassicUI` and the `Controls` it renders as take the place of a host tag, and the same type name may already exist for Freedom UI.
+
+Text run summaries and per-case evidence end with a provenance block. It records the runner version, run ID, UTC start and end, relative case paths and SHA-256 hashes of the bytes read for validation, the configured platform version when available and a hash of the target host, and the result with step counts.

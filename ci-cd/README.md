@@ -28,6 +28,8 @@ dependencies first from each `descriptor.json`. Every stage exits non-zero on a 
 
 ## A new project
 
+The kit's own workflow, [.github/workflows/ci.yml](../.github/workflows/ci.yml) (Ubuntu and Windows, `python tests.py`), is the live example of a pipeline in this style.
+
 1. Copy the template into the package repository: [templates/github-actions.yml](templates/github-actions.yml) to
    `.github/workflows/creatio.yml`, [templates/gitlab-ci.yml](templates/gitlab-ci.yml) to `.gitlab-ci.yml`, or
    [templates/Jenkinsfile](templates/Jenkinsfile) to `Jenkinsfile`.

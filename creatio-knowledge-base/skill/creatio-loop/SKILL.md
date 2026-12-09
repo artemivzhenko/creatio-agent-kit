@@ -1,7 +1,7 @@
 ---
 name: creatio-loop
 description: The contract of the Creatio author/dev/tester loop - a task folder whose files are the protocol (task.md, questions.md, plan.md, schemas.json, report-N.md, success-report.md, failed.md), project.json with the environment and the package, the schema lock between tasks, the evidence rules and the proof tiers (unit, integration, probe, backend, process, rights, ui). Read it with creatio-author or creatio-tester; use for "task folder", "report round", "acceptance criteria", "project.json", "schemas.json".
-version: 3
+version: 5
 ---
 
 # The author / dev / tester loop: the contract
@@ -92,6 +92,11 @@ A new installation runs the first task before any real one: the template `templa
    `failed.md`.
 6. The author reads the report: the `fail` rows with evidence go to the dev (back to 4); a row that reveals what the
    plan did not think of is the author's plan change or the human's question; `blocked` is the human's decision.
+   A task built from a specification (`application.toon`, the TOON rows, the `.pages` scripts - S69) fixes a `fail` row in
+   the spec, never in the package file: edit the row, `spec.py apply <task>` (or the MCP family `spec("apply", ...)`,
+   `spec("validate")` first; read the printed diff: the file count and the `~` lines), one push, the tier again. A deletion is not an apply: `apply` prints `note ... not in the file`; run the
+   toolkit's remove verb (`objects.py column <pkg> <Object> remove <Name>`, `pages.py remove`, `rules.py remove`), then
+   remove the row. A package file edited by hand is a gap line (`report_gap`, kind framework): the spec lacked a verb.
 7. `success-report.md` closes the task; the author has the retrospective written and reports the outcome and its
    cost to the human. `failed.md` parks the task until the human deletes it (with the old reports, if a fresh count
    is wanted).

@@ -19,7 +19,7 @@ creatio-knowledge-base/mcp-server/.stats/
 # the package index (describe.py index / find_schema) and the base-object cache (objects.py)
 .creatio-index/
 .creatio-bases/
-# development helpers (hooks, scripts): local only, never content
+# kitchen scripts (the name checker carries the private names): local only; the hooks are tracked in config/hooks/
 .helpers/
 !creatio-knowledge-base/no-code/tools/objects/tests/fixtures/.creatio-bases/
 .dev/

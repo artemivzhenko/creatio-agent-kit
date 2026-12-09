@@ -864,8 +864,12 @@ def test_mutations_through_call_and_run_process_never_run_twice():
                                     "/0/odata/SysProcessLog")
     stub = type("ClioStub", (), {"env": "dev"})()
     pid = "5d2a1c3e-0000-4000-8000-000000000001"
+    owner = "5d2a1c3e-0000-4000-8000-000000000002"
+    other = "5d2a1c3e-0000-4000-8000-000000000003"
+    owner_path = "/0/odata/SysAdminUnit"
+    owner_route = {("GET", owner_path): (200, json.dumps({"value": [{"ContactId": owner}]}))}
     row = {"Id": pid, "Name": "UsrOrder_Process", "Status": {"Name": "Running"}, "SysSchema": {"Name": "UsrOrder_Process"},
-           "StartDate": "2026-12-06T10:00:00Z", "CompleteDate": None, "ErrorDescription": None, "OwnerId": None}
+           "StartDate": "2026-12-06T10:00:00Z", "CompleteDate": None, "ErrorDescription": None, "OwnerId": owner}
 
     def applied_then_lost(req):
         site.append(req.full_url)  # the fake site carries the request out, then the answer never arrives
@@ -885,13 +889,14 @@ def test_mutations_through_call_and_run_process_never_run_twice():
     )
     for case, answer, log_answer, state, reconciled, text in cases:
         site, lines = [], []
-        e, opener = env({("POST", run_path): answer, ("GET", log_path): log_answer})
+        e, opener = env({**owner_route, ("POST", run_path): answer, ("GET", log_path): log_answer})
         via = open_transport(stub, "direct", log=lines.append, environment=e)
         run = via.run_process("UsrOrder_Process", {"Qty": 3}, ["Total"])
         m = run["mutation"]
         assert (m.state, m.reconciled, m.via) == (state, reconciled, "direct"), (case, m)
         assert text in m.line and lines[-1] == "  " + m.line, (case, m.line, lines)
         assert [r["path"] for r in opener.requests].count(run_path) == 1, case
+        assert run["state"] == ("reconciled" if reconciled else "confirmed" if answer == engine_ok else "unknown"), run
         if case == "partial failure":
             assert run["success"] and run["results"] == {"Total": 42}
             raises(lambda: via.process_log(run["processId"]), RuntimeError, "SysProcessLog")
@@ -899,25 +904,50 @@ def test_mutations_through_call_and_run_process_never_run_twice():
             assert run["processId"] == pid and m.line.split()[3:5] == ["succeeded", "(reconciled)"], m.line
             query = urllib.parse.parse_qs(opener.requests[-1]["query"])["$filter"][0]
             assert query.startswith("SysSchema/Name eq 'UsrOrder_Process' and StartDate ge "), query
+            assert query.endswith(f" and Owner/Id eq {owner}"), query
+            assert e.current_contact_id() == owner
+            lookups = [r for r in opener.requests if r["path"] == owner_path]
+            assert len(lookups) == 1 and urllib.parse.parse_qs(lookups[0]["query"])["$filter"] == ["Name eq 'Supervisor'"]
         if state == "unknown":
             assert not run["success"] and not m.safe_to_retry
     e, opener = env({("POST", run_path): engine_ok}, login=(200, json.dumps({"Code": 1, "Message": "denied"})))
     m = open_transport(stub, "direct", environment=e).run_process("UsrOrder_Process")["mutation"]
     assert m.state == "not_started" and not any(r["path"] == run_path for r in opener.requests), m
-    e, opener = env({("POST", run_path): engine_ok, ("GET", log_path): (200, json.dumps({"value": [row, dict(row, Id="x")]}))})
+    e, opener = env({**owner_route, ("POST", run_path): engine_ok,
+                     ("GET", log_path): (200, json.dumps({"value": [row, dict(row, Id=other)]}))})
     opener.routes[("POST", run_path)] = applied_then_lost
-    m = open_transport(stub, "direct", environment=e).run_process("UsrOrder_Process")["mutation"]
+    run = open_transport(stub, "direct", environment=e).run_process("UsrOrder_Process")
+    m = run["mutation"]
     assert m.state == "unknown" and "2 runs" in m.line, m.line
+    assert run["state"] == "unknown" and not run["success"]
     from creatio_schemas import transport
     answers = iter([(200, '{"value": []}'), one_row])  # the row shows once the engine commits the run
-    e, opener = env({("POST", run_path): applied_then_lost, ("GET", log_path): lambda req: next(answers)})
+    e, opener = env({**owner_route, ("POST", run_path): applied_then_lost, ("GET", log_path): lambda req: next(answers)})
     with patch.object(transport.time, "sleep") as slept:
         m = open_transport(stub, "direct", environment=e).run_process("UsrOrder_Process")["mutation"]
     assert m.state == "succeeded" and m.reconciled and slept.call_count == 1, m.line
-    e, opener = env({("POST", run_path): applied_then_lost, ("GET", log_path): (200, '{"value": []}')})
+    def other_owners_log(req):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)["$filter"][0]
+        rows = [dict(row, OwnerId=other)]
+        matching = [r for r in rows if f"Owner/Id eq {r['OwnerId']}" in query or "Owner/Id eq " not in query]
+        return 200, json.dumps({"value": matching})
+
+    e, opener = env({**owner_route, ("POST", run_path): applied_then_lost, ("GET", log_path): other_owners_log})
     with patch.object(transport, "RECONCILE_WAIT_S", 0):
-        m = open_transport(stub, "direct", environment=e).run_process("UsrOrder_Process")["mutation"]
+        run = open_transport(stub, "direct", environment=e).run_process("UsrOrder_Process")
+    m = run["mutation"]
+    assert run["state"] == "unknown" and not run["success"] and not run["processId"]
     assert m.state == "unknown" and "postcondition not found" in m.line and [r["path"] for r in opener.requests].count(run_path) == 1
+
+    e, opener = env({("POST", run_path): applied_then_lost, ("GET", owner_path): (200, '{"value":[{}]}')})
+    run = open_transport(stub, "direct", environment=e).run_process("UsrOrder_Process")
+    assert run["state"] == "unknown" and "could not identify" in run["mutation"].line
+    assert not any(r["path"] == log_path for r in opener.requests)
+
+    for process_id in ("", "00000000-0000-0000-0000-000000000000"):
+        e, _ = env({("POST", run_path): (200, json.dumps({"success": True, "processId": process_id}))})
+        run = open_transport(stub, "direct", environment=e).run_process("UsrOrder_Process")
+        assert run["state"] == "unknown" and not run["success"]
 
     found = lambda: "UsrOrder o-1"  # noqa: E731 - the caller's postcondition: an OData read of what the service produced
     calls = (  # (case, answer, check, state, reconciled, journal text)

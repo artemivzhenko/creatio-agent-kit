@@ -14,6 +14,7 @@ sys.path.insert(0, str(HERE.parent.parent))
 sys.path.insert(0, str(HERE.parent))
 
 from classicui import main  # noqa: E402
+from creatio_schemas.testing import needs  # noqa: E402
 from creatio_schemas.classicui import ClassicSchema  # noqa: E402
 from creatio_schemas.diff import SchemaDiff  # noqa: E402
 from creatio_schemas.files import CRLF, write_text  # noqa: E402
@@ -82,7 +83,7 @@ def test_methods_survive_braces_in_strings_comments_and_regexes():
     names = [m["name"] for m in page.methods()]
     assert names == ["onEntityInitialized", "recalculateTotal", "isNumberValid", "setValidationConfig", "validateNumber", "onPrintClick",
                      "isPrintVisible", "getStatusCaption", "onUsrDiscountChange"]
-    assert page.method("isNumberValid").endswith('return /^ORD-\\d{4}["\']?$/.test(value || "");\r\n\t\t\t\t}')
+    assert page.method("isNumberValid").replace(CRLF, "\n").endswith('return /^ORD-\\d{4}["\']?$/.test(value || "");\n\t\t\t\t}')
     assert page.method("recalculateTotal").count("\n") == 5 and page.method("onUsrDiscountChange") == "onUsrDiscountChange: Terrasoft.emptyFn"
     assert page.methods()[0] == {"name": "onEntityInitialized", "line": 66, "size": 6}
     try:
@@ -191,7 +192,7 @@ def refused(fn, kind, text=""):
 RULE = "6e0f3b9a-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
 
 
-def test_body_writers_splice_only_their_span():
+def test_body_writers_splice_only_their_span_and_preserve_crlf():
     with workspace() as ws:
         s = ClassicSchema(ws / "UsrPkg", "UsrOrderPage")
         before, ops, methods = s.body, s.diff_operations(), [m["name"] for m in s.methods()]
@@ -205,7 +206,8 @@ def test_body_writers_splice_only_their_span():
         s.set_message("UsrOrderTotalChanged", "broadcast", "bidirectional")
         s.save()
         s = ClassicSchema(ws / "UsrPkg", "UsrOrderPage")
-        assert on_disk(s) and "\n" not in s.body.replace("\r\n", "")  # the body's CRLF everywhere
+        raw = s.body_path.read_bytes()
+        assert on_disk(s) and b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
         assert s.mixins() == {"UsrPrintMixin": "Terrasoft.UsrPrintMixin", "UsrXMixin": "Terrasoft.UsrXMixinV2"}
         assert s.dependencies.count("UsrXMixin") == 1
         assert [m["name"] for m in s.methods()] == methods + ["usrHello"] and "this.recalculateTotal();" in s.method("onUsrDiscountChange")
@@ -535,7 +537,7 @@ def test_new_schema_with_a_parent():
         refused(lambda: ClassicSchema.create_new(ws / "UsrPkg2", "UsrOrderPage", "BasePageV2"), FileExistsError)
 
 
-def test_diff_add_appends_one_operation():
+def test_diff_add_appends_one_operation_and_preserves_crlf():
     with workspace() as ws:
         s = ClassicSchema(ws / "UsrPkg", "UsrOrderPage")
         before, ops = s.body, s.diff_operations()
@@ -545,7 +547,8 @@ def test_diff_add_appends_one_operation():
         s.add_diff("move", "UsrStatus", "LeftContainer", index=0)
         s.save()
         s = ClassicSchema(ws / "UsrPkg", "UsrOrderPage")
-        assert on_disk(s) and "\n" not in s.body.replace("\r\n", "")  # CRLF kept
+        raw = s.body_path.read_bytes()
+        assert on_disk(s) and b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
         new = s.diff_operations()[len(ops):]
         assert [(o["operation"], o["name"], o["parentName"], o["index"]) for o in new] == [
             ("insert", "UsrTerms", "Header", "3"), ("remove", "UsrOldField", None, None), ("move", "UsrStatus", "LeftContainer", "0")]
@@ -816,6 +819,7 @@ def test_replace_stamps_the_exported_classic_schema_types():
         assert detail.schema_type == "GridDetailViewModelSchema"
 
 
+@needs("node")
 def test_run_method_cases_and_errors():
     fixture = HERE / "fixtures" / "UsrOrderPage.case.json"
     command = ["run-method", str(FIXTURES), "UsrOrderPage"]
@@ -986,4 +990,5 @@ def test_section_register_matches_export_and_reuses_registration():
 if __name__ == "__main__":
     for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         fn()
-        print("ok", fn.__name__)
+        if not getattr(fn, "skipped", False):
+            print("ok", fn.__name__)

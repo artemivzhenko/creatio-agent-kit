@@ -235,17 +235,22 @@ class DirectTransport:
     def run_process(self, name: str, params: dict | None = None, results: list[str] | None = None) -> dict:
         """The engine's answer (`Environment.run_process`) and its `mutation`; a lost answer is decided by the run's `SysProcessLog` row."""
         since = (datetime.now(timezone.utc) - timedelta(seconds=CLOCK_SKEW_S)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        run = {"process": name, "processId": "", "success": False, "error": None, "results": {}}
+        run = {"process": name, "processId": "", "state": "unknown", "success": False, "error": None, "results": {}}
 
         def send():
             run.update(self.environment.run_process(name, params, results))
+            if run["processId"] and run["processId"] != "00000000-0000-0000-0000-000000000000":
+                run["state"] = "confirmed"
             return f"processId {run['processId'] or '-'}"
 
         def started() -> str:
+            owner = self.environment.current_contact_id()
+            schema_name = name.replace("'", "''")
+            run_filter = f"SysSchema/Name eq '{schema_name}' and StartDate ge {since} and Owner/Id eq {owner}"
             deadline = time.monotonic() + RECONCILE_WAIT_S
             while True:
                 rows = self.fallback._read("SysProcessLog", lambda: self.environment.odata(
-                    "SysProcessLog", ("Id", "StartDate"), filter=f"SysSchema/Name eq '{name.replace(chr(39), chr(39) * 2)}' and StartDate ge {since}",
+                    "SysProcessLog", ("Id", "StartDate"), filter=run_filter, top=2,
                     expand="Status($select=Name)"))
                 if rows or time.monotonic() >= deadline:
                     break
@@ -254,11 +259,11 @@ class DirectTransport:
                 raise RuntimeError(f"{len(rows)} runs of {name} since {since}: which one is this start cannot be told")
             if not rows:
                 return ""
-            run.update(processId=rows[0]["Id"], success=True, error=None)
+            run.update(processId=rows[0]["Id"], state="reconciled", success=True, error=None)
             return f"SysProcessLog {rows[0]['Id']} {(rows[0].get('Status') or {}).get('Name') or ''}".rstrip()
 
         m = self._write("run-process", send)
-        if m.ok and not run["success"]:
+        if m.ok and (not run["success"] or run["state"] == "unknown"):
             m.state, m.output = "failed", run["error"] or "not started"
         m.postcondition = m.output if m.ok else ""
         self.fallback._settle(m, name, started, self.name)

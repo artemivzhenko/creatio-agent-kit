@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent))
 sys.path.insert(0, str(HERE.parent))
 
+from creatio_schemas.testing import needs  # noqa: E402
 from creatio_schemas.page import PageSchema  # noqa: E402
 from pages import main  # noqa: E402
 
@@ -164,11 +165,11 @@ def test_create_writes_what_clio_create_page_writes():
         new = PageSchema.create(pkg, "UsrOrderCopy_FormPage", "UsrOrder", "form", "Order form page")
         swap = lambda t: t.replace(orig.descriptor.data["UId"], new.descriptor.data["UId"]).replace("UsrOrder_FormPage", "UsrOrderCopy_FormPage")  # noqa: E731
         for a, b in (("UsrOrder_FormPage.js", "UsrOrderCopy_FormPage.js"), ("metadata.json", "metadata.json"), ("properties.json", "properties.json")):
-            assert swap(read(pkg / "Schemas" / "UsrOrder_FormPage" / a)) == read(pkg / "Schemas" / "UsrOrderCopy_FormPage" / b), a
+            assert swap((orig.dir / a).read_text(encoding="utf-8")) == (new.dir / b).read_text(encoding="utf-8"), a
         undate = lambda t: re.sub(r"Date\(\d+\)", "Date(0)", t)  # noqa: E731
-        assert undate(swap(orig.descriptor.text)) == undate(new.descriptor.text)
+        assert undate(swap(orig.descriptor.path.read_text(encoding="utf-8"))) == undate(new.descriptor.path.read_text(encoding="utf-8"))
         for f in (pkg / "Resources" / "UsrOrder_FormPage.ClientUnit").glob("*.xml"):  # the caption in each of the package's 28 cultures
-            assert read(f) == read(pkg / "Resources" / "UsrOrderCopy_FormPage.ClientUnit" / f.name), f.name
+            assert f.read_text(encoding="utf-8") == (pkg / "Resources" / "UsrOrderCopy_FormPage.ClientUnit" / f.name).read_text(encoding="utf-8"), f.name
         listing = PageSchema.create(pkg, "UsrOrder_ListPage", "UsrOrder", "list", "Orders", ["en-US"])
         assert listing.entity == "UsrOrder" and listing.descriptor.data["Parent"]["Name"] == "ListPageV2Template" and listing.validate() == []
         assert listing.diff() == "" and list(listing.resources.cultures) == ["en-US"]
@@ -190,7 +191,7 @@ EXPECTED = HERE / "fixtures" / "expected"  # what the UI test utility's analyse 
 def test_page_file_from_schema_equals_what_analyse_wrote():
     from creatio_schemas.page import compare_page_files
     data, notes = PageSchema(FIXTURES, "UsrTests_FormPage").page_file()
-    assert json.dumps(data, indent=2, ensure_ascii=False) + "\n" == read(EXPECTED / "UsrTestsForm.json")  # byte for byte
+    assert json.dumps(data, indent=2, ensure_ascii=False) + "\n" == (EXPECTED / "UsrTestsForm.json").read_text(encoding="utf-8")
     assert notes == ["not written (crt.Feed): Feed", "not written (crt.FileList): AttachmentList"]
     # the order page was analysed after the 17 fields and the grid were put on it with these tools
     pkg = copy()
@@ -285,7 +286,8 @@ def test_from_schema_command():
             assert main(["from-schema", str(pkg), "UsrOrder_FormPage", "--compare", str(EXPECTED / "UsrOrderForm.json")]) == 1
             assert main(["from-schema", str(pkg), "UsrTests_FormPage", "--name", "X"]) == 0
         text = out.getvalue()
-        assert read(out_file) == read(EXPECTED / "UsrTestsForm.json") and "wrote " in text and "# not written (crt.Feed): Feed" in text
+        assert out_file.read_text(encoding="utf-8") == (EXPECTED / "UsrTestsForm.json").read_text(encoding="utf-8")
+        assert "wrote " in text and "# not written (crt.Feed): Feed" in text
         assert "no difference from" in text and "only in the file: UsrAmount (Decimal)" in text and '"name": "X"' in text
     finally:
         shutil.rmtree(pkg.parent, ignore_errors=True)
@@ -1189,6 +1191,7 @@ def test_classic_fold_of_site_layers_around_the_fixture_layer():
     assert got["RelationshipTabContainer"]["conditional"] is True and got["UsrLaterTab"]["label"] == "Later"
 
 
+@needs("node")
 def test_run_handler_cases_and_errors():
     with tempfile.TemporaryDirectory() as tmp:
         pkg = Path(tmp) / "UsrPkg"
@@ -1858,6 +1861,7 @@ def _between(text: str, marker: str) -> str:
     return re.search(rf"/\*\*{marker}\*/(.*?)/\*\*{marker}\*/", text, re.S).group(1)
 
 
+@needs("node")
 def test_add_dep_and_add_handler_keep_every_other_byte():
     pkg = _list_copy()
     try:
@@ -1871,7 +1875,9 @@ def test_add_dep_and_add_handler_keep_every_other_byte():
         assert _quiet(["add-handler", str(pkg), name, "crt.HandleViewModelInitRequest", "--from", str(fn)])[0] == 0
         after = read(body)
         old_handlers, new_handlers = _between(before, "SCHEMA_HANDLERS"), _between(after, "SCHEMA_HANDLERS")
-        assert new_handlers.startswith(old_handlers[:old_handlers.rstrip().rfind("}") + 1] + ",\n\t\t\t{\n\t\t\t\trequest: \"crt.HandleViewModelInitRequest\",")  # the export is LF
+        newline = "\r\n" if "\r\n" in old_handlers else "\n"
+        appended = ',\n\t\t\t{\n\t\t\t\trequest: "crt.HandleViewModelInitRequest",'.replace("\n", newline)
+        assert new_handlers.startswith(old_handlers[:old_handlers.rstrip().rfind("}") + 1] + appended)
         assert after.replace(new_handlers, "") == before.replace(old_handlers, "")  # only the handlers section changed
         page = PageSchema(pkg, name)
         assert [r for r, _ in page.handlers()] == ["usr.RunRenewalCheckRequest", "crt.HandleViewModelInitRequest"]
@@ -1932,6 +1938,7 @@ def test_set_attribute_add_label_and_grid_column():
         shutil.rmtree(pkg.parent, ignore_errors=True)
 
 
+@needs("node")
 def test_add_button_with_a_service_runs_in_the_handler_harness():
     form = copy()
     try:
@@ -2017,7 +2024,74 @@ def test_audit_flags_money_arithmetic_in_a_handler():
         shutil.rmtree(form.parent, ignore_errors=True)
 
 
+def test_save_stamps_the_descriptor_only_when_a_file_changed():
+    from unittest.mock import patch
+    import creatio_schemas.schema as schema_module
+    form = copy()
+    try:
+        name = "UsrOrder_FormPage"
+        descriptor = form / "Schemas" / name / "descriptor.json"
+        before = read(descriptor)
+        with patch.object(schema_module, "wcf_now", lambda: r"\/Date(1)\/"):
+            PageSchema(form, name).save()  # nothing changed: the stamp stays
+            assert read(descriptor) == before
+            page = PageSchema(form, name)
+            page.add_field("UsrAmount")
+            page.save()
+        assert read(descriptor) != before and "/Date(1)" in read(descriptor)
+    finally:
+        shutil.rmtree(form.parent, ignore_errors=True)
+
+
+@needs("node")
+def test_call_module_writes_the_deps_the_handler_and_the_module_stub():
+    form = copy()
+    try:
+        name, base = "UsrOrder_FormPage", ["call-module", str(form), "UsrOrder_FormPage", "--module", "UsrOrderUtils"]
+        args = base + ["--handler", "crt.HandleViewModelAttributeChangeRequest", "--method", "onAmount", "--when", "UsrAmount",
+                       "--in", "UsrAmount:decimal", "--out", "UsrTotal:decimal"]
+        code, out = _quiet(args)
+        assert code == 0 and "module add, page add" in out, out
+        page = PageSchema(form, name)
+        text = read(form / "Schemas" / name / f"{name}.js")
+        assert '/**SCHEMA_DEPS*/["UsrOrderUtils"]/**SCHEMA_DEPS*/' in text and "/**SCHEMA_ARGS*/(UsrOrderUtils)/**SCHEMA_ARGS*/" in text
+        (req, src), = page.handlers()
+        assert req == "crt.HandleViewModelAttributeChangeRequest"
+        assert 'request.attributeName === "UsrAmount" ? UsrOrderUtils.onAmount(request, next) : next?.handle(request)' in src
+        js = read(form / "Schemas" / "UsrOrderUtils" / "UsrOrderUtils.js")
+        assert "onAmount: function(request, next)" in js and "in: UsrAmount:decimal" in js and "out: UsrTotal:decimal" in js
+        assert "return next.handle(request);" in js and jscheck_ok(js)
+        before = {p: read(p) for p in (form / "Schemas").rglob("*") if p.is_file()}
+        code, out = _quiet(args)
+        assert code == 0 and "module same, page same" in out, out  # idempotent
+        assert before == {p: read(p) for p in (form / "Schemas").rglob("*") if p.is_file()}
+        code, out = _quiet(base + ["--handler", "usr.OtherRequest", "--method", "onOther"])  # a second method joins the same module
+        assert code == 0 and "module add, page add" in out, out
+        js = read(form / "Schemas" / "UsrOrderUtils" / "UsrOrderUtils.js")
+        assert js.count("function(request, next)") == 2 and "},\n\t\t/**" in js and jscheck_ok(js)
+        assert [r for r, _ in PageSchema(form, name).handlers()] == ["crt.HandleViewModelAttributeChangeRequest", "usr.OtherRequest"]
+        assert _quiet(base + ["--handler", "usr.OtherRequest", "--method", "onElse"])[0] == 2  # the request has another handler
+        code, out = _quiet(base + ["--handler", "usr.DryRequest", "--method", "onDry", "--dry-run"])
+        assert code == 0 and "dry run" in out and "onDry" not in read(form / "Schemas" / "UsrOrderUtils" / "UsrOrderUtils.js")
+    finally:
+        shutil.rmtree(form.parent, ignore_errors=True)
+
+
+def jscheck_ok(source: str) -> bool:
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        return True
+    tmp = Path(tempfile.mkdtemp()) / "m.js"
+    tmp.write_text(source, encoding="utf-8")
+    try:
+        return subprocess.run([node, "--check", str(tmp)], capture_output=True).returncode == 0
+    finally:
+        shutil.rmtree(tmp.parent, ignore_errors=True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         fn()
-        print("ok", fn.__name__)
+        if not getattr(fn, "skipped", False):
+            print("ok", fn.__name__)

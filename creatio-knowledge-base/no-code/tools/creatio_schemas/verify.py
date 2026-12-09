@@ -17,7 +17,9 @@ the body and holds it unchanged.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -26,6 +28,106 @@ from .records import quote
 from .text import mask
 
 _DEFINE_RE = re.compile(r"define\(\s*'([^']*)'")
+
+
+def project_contracts(project: Path, package: str):
+    """Read this package's contracts from active tasks under project.json paths.tasks."""
+    from .spec import Manifest
+    from .tasks import active_tasks
+
+    data = json.loads(project.read_text(encoding="utf-8-sig"))
+    tasks = (data.get("paths") or {}).get("tasks")
+    if not tasks:
+        return []
+    return [contract for task in active_tasks(project.parent / tasks)
+            if (task / "application.toon").is_file()
+            for contract in Manifest(task / "application.toon").contracts if contract.package == package]
+
+
+def _installed_types(package: str, env) -> list[dict]:
+    """Read C# declarations from the installed package exported by clio."""
+    from .clio import Clio
+    from .csharp.source import CSharpSource
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        Clio(env.clio_name).run(["pull-pkg", package, "-e", env.clio_name, "--unzip", "true"], cwd=root)
+        return [declared for path in root.rglob("*.cs")
+                if path.parent.parent.name == "Schemas" or ("Files" in path.parts and "cs" in path.parts)
+                for declared in CSharpSource(root, path).types]
+
+
+def _module_gap(env, contract) -> str:
+    from .describe.body import copies, read
+    from .describe.merge import js_string_list
+    from .page.schema import PageSchema
+
+    if not any(row["manager"] == "ClientUnitSchemaManager" and row["package"] == contract.package
+               for row in copies(env, contract.endpoint)):
+        return f"module schema {contract.endpoint}"
+    for caller in contract.called_by:
+        rows = copies(env, caller)
+        pages = [row for row in rows if row["manager"] == "ClientUnitSchemaManager"]
+        if not pages:
+            if any(row["manager"] == "ProcessSchemaManager" for row in rows):
+                continue
+            return f"page {caller}"
+        modules = set()
+        for row in pages:
+            page = PageSchema.__new__(PageSchema)
+            page.body = read(env, row["id"])
+            modules.update(js_string_list(page.raw_sections().get("SCHEMA_DEPS") or "[]"))
+        if contract.endpoint not in modules:
+            return f"{contract.endpoint} in {caller} SCHEMA_DEPS"
+    return ""
+
+
+def _code_gap(contract, types: list[dict], probe) -> str:
+    from .spec import SERVICE_ENDPOINT
+
+    declared = [item for item in types if item["name"] == contract.name and item["kind"] == "class"]
+    if contract.kind == "listener":
+        target = contract.endpoint.partition(".")[0]
+        return "" if any(item["role"] == f"entity event listener of {target}" for item in declared) else f"listener attribute for {target}"
+    endpoint = SERVICE_ENDPOINT.fullmatch(contract.endpoint)
+    if not endpoint or endpoint[1] != contract.name:
+        return "service endpoint /rest/<Service>/<Method>"
+    service = [item for item in declared if "ServiceContract" in item["attributes"]]
+    if not service:
+        return "class with ServiceContract"
+    method = endpoint[2]
+    if not any(member["name"] == method and "OperationContract" in member["attributes"]
+               for item in service for member in item["members"]):
+        return f"operation {method} with OperationContract"
+    status = probe(contract.endpoint.removeprefix("/"))
+    return "" if status == "yes" else f"endpoint {contract.endpoint} ({status})"
+
+
+def verify_contracts(package: str, env, contracts, probe, script_lines: list[str]) -> list[str]:
+    """Check declarations in the exported package and resolve client dependencies on the site."""
+    types, export_error = None, ""
+    lines = []
+    for contract in contracts:
+        try:
+            if contract.kind in ("service", "listener"):
+                if types is None and not export_error:
+                    try:
+                        types = _installed_types(package, env)
+                    except (OSError, KeyError, ValueError, RuntimeError) as exc:
+                        export_error = f"installed source ({exc})"
+                gap = export_error or _code_gap(contract, types, probe)
+            elif contract.kind == "js-module":
+                gap = _module_gap(env, contract)
+            elif contract.kind == "sql-script":
+                prefix = f"script {contract.name}: "
+                gap = "" if any(line.startswith(prefix) and line != prefix + "not on site" for line in script_lines) else "installed SQL script"
+            else:
+                gap = f"known contract kind ({contract.kind})"
+        except (OSError, KeyError, ValueError, RuntimeError) as exc:
+            gap = f"verification evidence ({exc})"
+        gap = " ".join(gap.splitlines())
+        lines.append(f"contract {contract.name}: " + (f"missing {gap}" if gap else "same"))
+    return lines
 
 SITE_SQL = """select s."Name"::text "name", s."ManagerName"::text "manager", coalesce(md5(s."MetaData"), '')::text "meta",
   coalesce((select md5(sc."Content") from "SysSchemaContent" sc where sc."SysSchemaId" = s."Id"

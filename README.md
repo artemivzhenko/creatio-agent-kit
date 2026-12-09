@@ -13,6 +13,7 @@ agent as tools, and eight agent skills (Claude Code, Codex, Copilot) that turn t
 | [creatio-knowledge-base/](creatio-knowledge-base/README.md) | 194 code recipes (Classic UI, Freedom UI, C#, SQL), the clio reference, `no-code/tools/` (17 package toolkits, the describe layer, the environment layer), the `creatio-kb` MCP server (29 tools, 68 with `KB_TOOLS=flat`), the skills `creatio-kb`, `creatio-author`, `creatio-dev`, `creatio-tester`, `creatio-loop`, `creatio-merge`, `creatio-architecture`, `creatio-standards`, the platform facts register | its README |
 | [automatic-creatio-tests/](automatic-creatio-tests/README.md) | the test framework: `.act` cases in a small DSL over Playwright for Freedom UI and Classic UI pages, process cases and OData backend cases without a browser, the `creatio-tests` MCP server (11 tools) | its README, [docs/dsl.md](automatic-creatio-tests/docs/dsl.md) |
 | [ci-cd/](ci-cd/README.md) | the pipeline of a package repository: `pipeline.py` with the stages check (package rules, the descriptor-date rule against the merge base), build, register, backup, deploy from the built artifact (IsChanged cleared, push-pkg, compile, restart, Redis; a backup zip is the rollback), verify, unit tests inside Creatio, UI cases; templates for GitHub Actions, GitLab CI and Jenkins; `clio-ext.py`, the developer's commands around clio (push-all in dependency order, hierarchy, localization and process checks, OAuth service); the check, hierarchy, lint, build, deploy and push-all stages are also `ci_*` tools of the knowledge-base MCP server | its README |
+| [config/](config/README.md) | what the kit runs with: the three Claude Code hooks (describe first, no real names, no secrets) with their tests, the executor rulebook and the agent briefs with their headless runners, the hooks settings example, `switch_tools.py` | [config/README.md](config/README.md) |
 | [postman/](postman/) | a Postman collection for manual API checks against a site; a helper, not part of the pipeline | - |
 | [AGENTS.md](AGENTS.md) | the rules for any AI that changes this repository | - |
 
@@ -97,14 +98,30 @@ turns a tracker's CSV export into one task folder per key (`task.md`), skipping 
 
 ## Tests
 
+Clone normally so Git applies the checkout rules in `.gitattributes`.
+Creatio package writers use CRLF for new files and preserve existing line endings on edits where supported.
+If a test fails on line endings, check the fixture with `git ls-files --eol` and use a fresh checkout with the repository attributes.
+
 | What | Command |
 |---|---|
+| everything the CI runs: every suite, the hooks, `dotnet test` | `python tests.py` (`--list` names the jobs; a substring filters them) |
 | a package toolkit | `python creatio-knowledge-base/no-code/tools/<toolkit>/tests/test_<toolkit>_tools.py` (plain functions, no pytest; `describe/tests/test_describe.py`) |
 | the knowledge base index and the MCP tools | `creatio-knowledge-base/mcp-server/.venv/Scripts/python.exe creatio-knowledge-base/mcp-server/test_kb_index.py`, `... test_server_tools.py` |
 | the tool docs in sync | `python creatio-knowledge-base/no-code/tools/tests/test_sync_tool_docs.py` |
 | every CLI writes UTF-8; the record history and timer tools | `python creatio-knowledge-base/no-code/tools/tests/test_utf8_cli.py`, `python creatio-knowledge-base/no-code/tools/env/tests/test_env_history.py` |
 | the test framework | `dotnet test` in `automatic-creatio-tests/` |
 | the framework's MCP server | `automatic-creatio-tests/mcp-server/.venv/Scripts/python.exe automatic-creatio-tests/mcp-server/test_server.py` |
+
+The offline Python suites use fixtures and mocks for site operations. When a required
+tool is missing from `PATH`, each affected test prints the line below, with its function
+name in place of `<test_name>`.
+
+| Suites | Skip line |
+| --- | --- |
+| `test_architecture.py`, `test_describe.py`, `test_push_tools.py`, `test_server_tools.py` | `skipped <test_name>: needs git` |
+| `test_classicui_tools.py`, `test_pages_tools.py` | `skipped <test_name>: needs node` |
+
+The describe suite creates temporary Git repositories for its history and review tests.
 
 ## Licence
 
@@ -117,4 +134,5 @@ MIT. See [LICENSE](LICENSE).
 ## What is not in the repository
 
 Kept outside the repository: `project.json` files with credentials, the MCP servers' virtual environments, `.creatio-index/` stores written next to packages,
-and the framework's `Reports/` and `Configuration/creatio.env.config.json`.
+the framework's `Reports/` and `Configuration/creatio.env.config.json`, the private name list the names hook reads (`.private/real-names.txt` above the kit),
+and the maintainers' kitchen `dev/` (cards, queues, feedback, measurements) with its scripts in `.helpers/`.

@@ -8,6 +8,9 @@ from pathlib import Path
 import re
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from creatio_schemas.compare import byte_compare, tool  # noqa: E402
+
 TOOLS = Path(__file__).resolve().parents[1]
 KIT = TOOLS.parents[2]
 RECORDS = KIT / "dev/certification"
@@ -31,6 +34,7 @@ COMPLEX = {
     "page-freedom": "shared-cell",
     "process": "script-task",
 }
+RUN_BY = "roundtrip.py"
 SCENARIOS = ("create", "modify", "replace", "localise", "complex")
 
 
@@ -69,30 +73,44 @@ def cells(build: str, records: Path = RECORDS, tools: Path = TOOLS) -> dict:
     """Read each cell for the requested build and determine its freshness."""
     result = {}
     for kind in SOURCES:
-        path = records / kind / f"{build}.json"
-        if path.is_file():
-            record = json.loads(path.read_text(encoding="utf-8"))
-            if record["build"] != build or record["kind"] != kind:
-                raise ValueError(f"Wrong build or kind in {kind}/{build}.json")
-            if record["source_hash"] != source_hash(kind, tools):
-                status = "stale (generator changed)"
-            elif record["semantic"] != "same" or record["installed"] is not True:
-                status = "not certified"
-            else:
-                status = "certified"
-        else:
-            record = {}
-            status = "never"
-            if not build and any((records / kind).glob("*.json")):
-                status = "stale (build unknown)"
-        result[kind] = (status, record)
+        for scenario in SCENARIOS:
+            path = record_path(records, kind, build, scenario)
+            required = scenario == "create" or (scenario == "complex" and kind in COMPLEX)
+            if not required and not path.is_file():
+                continue
+            result[kind, scenario] = read_cell(path, kind, build, scenario, tools)
     return result
 
 
+def read_cell(path: Path, kind: str, build: str, scenario: str, tools: Path) -> tuple[str, dict]:
+    if path.is_file():
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if (record["build"], record["kind"], record["scenario"]) != (build, kind, scenario):
+            raise ValueError(f"Wrong build, kind or scenario in {kind}/{path.name}")
+        evidence = record.get("evidence") or {}
+        if evidence.get("runBy") != RUN_BY or evidence.get("sourceHashAt") != "run":
+            status = "imported (not certified)"
+        elif record["source_hash"] != source_hash(kind, tools):
+            status = "stale (generator changed)"
+        elif (record["semantic"] != "same" or record["installed"] is not True
+              or (scenario == "complex" and kind in COMPLEX and record.get("shape") != COMPLEX[kind])):
+            status = "not certified"
+        else:
+            status = "certified"
+    else:
+        record = {}
+        status = "never"
+        if not build and any(path.parent.glob("*.json")):
+            status = "stale (build unknown)"
+    return status, record
+
+
 def require_fresh(build: str, records: Path = RECORDS, tools: Path = TOOLS) -> None:
-    """Fail the verification check with the names of stale cells."""
-    stale = [f"{kind}/{build or 'unknown'}: {status}"
-             for kind, (status, _) in cells(build, records, tools).items() if status.startswith("stale")]
+    """Require fresh evidence and a certified complex row for each complex kind."""
+    stale = [f"{kind}/{build or 'unknown'}/{scenario}: {status}"
+             for (kind, scenario), (status, _) in cells(build, records, tools).items()
+             if status.startswith(("stale", "imported"))
+             or (kind in COMPLEX and scenario == "complex" and status != "certified")]
     if stale:
         raise AssertionError("\n".join(stale))
 
@@ -103,9 +121,8 @@ def render(build: str, matrix: dict) -> str:
         "| Build | Kind | Status | Scenario | Byte | Semantic | Install | Readback | Runtime | Date |",
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for kind, (status, record) in matrix.items():
+    for (kind, scenario), (status, record) in matrix.items():
         runtime = record.get("runtime", "none")
-        scenario = record.get("scenario", "-")
         if record.get("shape"):
             scenario += f" ({record['shape']})"
         values = (build or "unknown", kind, status, scenario,
@@ -126,18 +143,21 @@ def regenerate(path: Path, build: str, matrix: dict) -> None:
     path.write_text(f"{head}{START}\n{render(build, matrix)}\n{END}{tail}", encoding="utf-8", newline="\n")
 
 
+def record_path(records: Path, kind: str, build: str, scenario: str) -> Path:
+    return records / kind / (f"{build}.json" if scenario == "create" else f"{build}-{scenario}.json")
+
+
 def write_record(records: Path, record: dict) -> None:
-    """Write one build record for a generator."""
-    path = records / record["kind"] / f"{record['build']}.json"
+    """Write one record per generator, build and scenario."""
+    path = record_path(records, record["kind"], record["build"], record["scenario"])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def record_run(build: str, evidence: dict, sent: Path, back: Path, records: Path = RECORDS) -> int:
-    """Compare packages from a manual install and record the observed evidence."""
-    sys.path.insert(0, str(KIT / "dev/measure"))
-    from roundtrip import byte_compare, tool
-
+    """Record a round trip: compare the sent and read-back packages; the source hash is taken here, at the run."""
+    if evidence.get("runBy") != RUN_BY:
+        raise ValueError(f"evidence.runBy must be {RUN_BY}")
     fingerprint = evidence["site_fingerprint"]
     if not re.fullmatch(r"[a-f0-9]{64}", fingerprint):
         raise ValueError("site_fingerprint must be a SHA-256 digest")
@@ -145,12 +165,10 @@ def record_run(build: str, evidence: dict, sent: Path, back: Path, records: Path
     for kind, proof in evidence["cells"].items():
         if kind not in SOURCES:
             raise ValueError(f"Unknown generator: {kind}")
-        if not re.fullmatch(r"[a-f0-9]{64}", proof["source_hash"]):
-            raise ValueError(f"Invalid source hash for {kind}")
         scenario = proof["scenario"]
         if scenario not in SCENARIOS:
             raise ValueError(f"Unknown scenario for {kind}: {scenario}")
-        if kind in COMPLEX and (scenario != "complex" or proof.get("shape") != COMPLEX[kind]):
+        if kind in COMPLEX and scenario == "complex" and proof.get("shape") != COMPLEX[kind]:
             raise ValueError(f"{kind} requires the {COMPLEX[kind]} scenario")
         items = proof["items"]
         if not items or any(not re.fullmatch(r"(?:(?:Data|SqlScripts)/)?[A-Za-z0-9_]+", item) for item in items):
@@ -164,11 +182,12 @@ def record_run(build: str, evidence: dict, sent: Path, back: Path, records: Path
             same = "\n" not in diff and diff.startswith(f"{sent.name}: no differences against ")
             semantic = "same" if same else f"differs ({' '.join(diff.splitlines()[:-1])})"
         observed.append({
-            "kind": kind, "build": build, "source_hash": proof["source_hash"],
+            "kind": kind, "build": build, "source_hash": source_hash(kind),
             "scenario": scenario, "shape": proof.get("shape"),
             "byte": byte, "semantic": semantic, "installed": proof["installed"],
             "readback": proof["readback"], "runtime": proof.get("runtime", "none"),
             "date": date.today().isoformat(), "site_fingerprint": fingerprint,
+            "evidence": {"runBy": evidence["runBy"], "sourceHashAt": "run"},
         })
     for record in observed:
         write_record(records, record)
@@ -194,8 +213,8 @@ def main() -> int:
     elif args.command == "render":
         regenerate(KIT / "COMPATIBILITY.md", build, cells(build))
     else:
-        for kind, (status, _) in cells(build).items():
-            print(f"{build or 'unknown'} {kind}: {status}")
+        for (kind, scenario), (status, _) in cells(build).items():
+            print(f"{build or 'unknown'} {kind} {scenario}: {status}")
     return 0
 
 

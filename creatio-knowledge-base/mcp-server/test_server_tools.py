@@ -18,6 +18,7 @@ import server
 TOOLS = Path(__file__).resolve().parent.parent / "no-code" / "tools"
 sys.path.insert(0, str(TOOLS / "push" / "tests"))
 from test_push_tools import FakeClio, add_process  # noqa: E402
+from creatio_schemas.testing import needs  # noqa: E402
 
 push_module = importlib.import_module("creatio_schemas.push")
 
@@ -108,6 +109,37 @@ def test_push_package_with_a_page_saves_that_page_only():
         with patch.object(push_page_module, "push_page", side_effect=ValueError("UsrX is not a Freedom UI page")):
             out = server.push_package(str(pkg), "dev", dry_run=True, page="UsrX")
         assert out == "error: ValueError: UsrX is not a Freedom UI page\nexit code 2", out
+
+
+def test_push_package_star_pushes_every_package_of_the_project_in_order():
+    """S69-T03: package "*" pushes the project's packages in DependsOn order and stops at the first failure."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "ws" / "packages"
+        for name, deps in (("UsrNoCode", ["UsrObjects"]), ("UsrObjects", []), ("UsrBatch", ["UsrNoCode"])):
+            (root / name).mkdir(parents=True)
+            (root / name / "descriptor.json").write_text(json.dumps({"Descriptor": {"Name": name, "DependsOn": [{"Name": d} for d in deps]}}), encoding="utf-8")
+        project = Path(tmp) / "project.json"
+        project.write_text('{"package": {"workspace": "ws"}}', encoding="utf-8")
+        seen = []
+        with patch.object(push_module, "push", side_effect=lambda package, *a, **k: seen.append(package.name) or 0):
+            out = server.push_package("*", "dev", project=str(project), dry_run=True)
+        assert seen == ["UsrObjects", "UsrNoCode", "UsrBatch"] and out.endswith("project: 3 package(s) pushed\nexit code 0"), out
+        seen.clear()
+        with patch.object(push_module, "push", side_effect=lambda package, *a, **k: seen.append(package.name) or int(package.name == "UsrNoCode")):
+            out = server.push_package("*", "dev", project=str(project), dry_run=True)
+        assert seen == ["UsrObjects", "UsrNoCode"] and out.endswith("project: stopped at UsrNoCode; not pushed: UsrBatch"), out
+        assert server.push_package("*", "dev").startswith("error: package \"*\" needs a project.json")
+
+
+def test_spec_tools_answer_through_the_library():
+    """S69-T03: spec validate on the fixtures (ok and a lock finding), apply refuses before scaffold, the family dispatches."""
+    fixtures = TOOLS / "spec" / "tests" / "fixtures" / "tasks"
+    assert server.spec_validate(str(fixtures / "ok")) == "ok: 3 files, 2 schemas, 1 tests\nexit code 0"
+    assert server.spec_validate(str(fixtures / "lock")).endswith("lock UsrObjects/UsrLockedShipment is locked by task other\nexit code 1")
+    assert server.spec_apply(str(fixtures / "ok"), dry_run=True).startswith("stop: no package folder for UsrObjects")
+    assert server.spec_validate(str(fixtures / "none")).startswith("error: FileNotFoundError:")
+    family = server._family_tool("spec", server.FAMILIES["spec"])
+    assert family("validate", task=str(fixtures / "ok")).endswith("exit code 0")
 
 
 def test_push_package_passes_build_to_the_push():
@@ -383,6 +415,27 @@ def test_snapshot_tools_write_and_compare_evidence(tmp_path=None):
     assert server.snapshot_compare(before, str(folder / "none.txt")).startswith("error: ")
 
 
+def test_cases_from_package_dispatches_spec_and_bind():
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        pkg = tmp / "UsrPkg"
+        pkg.mkdir()
+        out = tmp / "tests"
+        pages = tmp / "pages"
+        pages.mkdir()
+        (tmp / "plan.md").write_text(
+            "| AC | Tier | Text | Page |\n| --- | --- | --- | --- |\n"
+            "| AC-01 | ui | set UsrName to `Order 1` | UsrOrder_FormPage |\n", encoding="utf-8")
+        (tmp / "order.pages").write_text("add-field UsrOrder_FormPage UsrName\n", encoding="utf-8")
+        (pages / "page.json").write_text(
+            '{"name":"UsrOrder_FormPage","elements":[{"code":"UsrName"}]}', encoding="utf-8")
+        assert server.cases_from_package(str(pkg), str(out), spec=folder) == (
+            "wrote UsrPkg/e2e/001-AC-01.act\nexit code 0")
+        assert server.cases_from_package("UsrPkg", str(out), bind=str(pages)) == (
+            "bound UsrPkg/e2e/001-AC-01.act\nexit code 0")
+        assert server.cases_from_package("UsrPkg", str(out), spec=folder, bind=str(pages)).startswith("error:")
+
+
 def test_cases_from_package_writes_cases_and_reports_stops():
     pages = TOOLS / "pages" / "tests" / "fixtures" / "UsrPkg"
     tmp = Path(tempfile.mkdtemp())
@@ -654,11 +707,16 @@ def test_process_tools_run_and_read_the_log():
     with patch.object(env_module.Environment, "from_clio", staticmethod(lambda name, **kw: fake)):
         answer = server.run_process("dev", "UsrOrder_Process", '{"OrderId": "o-1", "Qty": 3}', "Total")
         assert fake.started[-1] == ("UsrOrder_Process", {"OrderId": "o-1", "Qty": 3}, ["Total"])
-        assert answer.splitlines()[0] == f"UsrOrder_Process: ok  processId {run}" and "  Total = 42" in answer, answer
+        assert answer.splitlines()[0] == f"run_process UsrOrder_Process: confirmed processId {run}" and "  Total = 42" in answer, answer
         assert answer.splitlines()[1].endswith(f" run-process succeeded via direct UsrOrder_Process; processId {run}"), answer  # S64-T02
         assert "log: Error (failed)" in answer and "error: Expression expected" in answer and answer.endswith("exit code 1"), answer
         fake.answers['from "SysProcessLog" l'] = [dict(row, Status="Completed", ErrorDescription=None, CompleteDate="2026-11-11T08:00:09")]
         assert server.run_process("dev", "UsrOrder_Process").endswith("exit code 0")
+        with (patch.object(fake, "run_process", side_effect=RuntimeError("timed out")),
+              patch.object(fake, "current_contact_id", return_value="5d2a1c3e-0000-4000-8000-000000000002", create=True),
+              patch.object(fake, "odata", return_value=[{"Id": run, "Status": {"Name": "Completed"}}], create=True)):
+            answer = server.run_process("dev", "UsrOrder_Process")
+            assert answer.splitlines()[0] == f"run_process UsrOrder_Process: reconciled SysProcessLog {run} Completed", answer
         assert server.run_process("dev", "UsrOrder_Process", "[1]").startswith("error: params: params must be a JSON object")
         assert server.run_process("dev", "UsrOrder_Process", "{bad").startswith("error: params:")
         fake.answers['from "SysProcessLog" l'] = [row]
@@ -673,7 +731,7 @@ def test_process_tools_run_and_read_the_log():
     refused = ProcessEnv({}, success=False)
     with patch.object(env_module.Environment, "from_clio", staticmethod(lambda name, **kw: refused)):
         lines = server.run_process("dev", "UsrMissing").splitlines()
-        assert lines[0] == "UsrMissing: FAILED Schema not found" and lines[2] == "exit code 1" and len(lines) == 3, lines
+        assert lines[0] == "run_process UsrMissing: unknown FAILED Schema not found" and lines[2] == "exit code 1" and len(lines) == 3, lines
         assert lines[1].startswith("mutation ") and lines[1].endswith(" run-process failed via direct UsrMissing; effect unknown"), lines
 
 
@@ -864,6 +922,7 @@ def test_history_and_timer_tools_answer_refuse_and_write_only_on_a_dev_project()
     assert names is None or {server._call(n).split("(")[0] for n in ("record_history", "column_transitions", "process_timers", "fire_timer")} <= names
 
 
+@needs("git")
 def test_ci_tools_run_the_pipeline_in_process_and_capture_its_output():
     import json
     with tempfile.TemporaryDirectory() as tmp:
@@ -1069,10 +1128,10 @@ def test_two_lists_families_is_the_default_and_a_nonsense_value_falls_back():
     for value in (None, "families", " FAMILIES ", "nonsense"):
         out, err = _families_run(value, _NAMES)
         names = set(json.loads(out))
-        assert len(names) == 29 and set(FAMILIES) <= names and "run_tests" not in names and not FOLDED & names, (value, len(names))
+        assert len(names) == 30 and set(FAMILIES) <= names and "run_tests" not in names and not FOLDED & names, (value, len(names))
         assert ("unknown KB_TOOLS 'nonsense'" in err) == (value == "nonsense"), err
     out, err = _families_run("flat", _NAMES)
-    assert len(json.loads(out)) == 68 and not err.strip()
+    assert len(json.loads(out)) == 71 and not err.strip()
     # an answer that names a tool names it as the published list has it (gap 100)
     calls = "print(server._call('get_recipe', '<id>') + '|' + server._call('env_sql', 'e') + '|' + server._call('get_code_style'))"
     assert _families_run("families", calls)[0] == 'recipe("get", <id>)|env_sql(e)|code_style("get")'
@@ -1086,7 +1145,7 @@ def test_families_register_the_families_and_the_kept_tools_only():
     out, err = _families_run("families", "print(json.dumps({t.name: (t.input_schema['properties'].get('action') or {}) for t in asyncio.run(server.mcp.list_tools())}))")
     schemas = json.loads(out)
     names = set(schemas)
-    assert not err.strip() and names == set(FAMILIES) | kept(flat) and not FOLDED & names and len(names) == 29, names ^ (set(FAMILIES) | kept(flat))
+    assert not err.strip() and names == set(FAMILIES) | kept(flat) and not FOLDED & names and len(names) == 30, names ^ (set(FAMILIES) | kept(flat))
     assert FOLDED <= flat and len(kept(flat)) == 17 and {"fire_timer", "set_feature", "ci_deploy", "env_sql"} <= names
     for family, actions in FAMILIES.items():
         assert (schemas[family].get("enum") or [schemas[family]["const"]]) == list(actions), family
@@ -1117,7 +1176,7 @@ def test_every_family_action_reaches_its_member_and_an_unknown_action_is_one_lin
     with patch.object(server, "get_recipe", lambda *a, **kw: seen.append((a, kw)) or "ok"):
         assert recipe("get", "HowToX") == "ok" and seen[-1] == ((), {"recipe_id": "HowToX"})  # the action and the member's arguments, positionally
     doc = server._family_tool("process", FAMILIES["process"]).__doc__
-    assert " with the; runs: " in doc
+    assert "`confirmed`, `reconciled` or `unknown`; runs: " in doc
     assert all(f"; {a}: " in doc for a in ("runs", "timers", "error")) and doc.partition(". ")[2].startswith("process: run: "), doc  # cut at a space, never mid-word
     # a value at the dispatcher's default is not forwarded (the member's own default holds); another value is
     process = server._family_tool("process", FAMILIES["process"])  # built before the patch: the signatures come from the real functions
@@ -1135,6 +1194,10 @@ def test_fact_recipe_search_get_and_evidence():
     assert any(line.startswith("P-2.26 [verified]") for line in matches)
     assert len(recipe("facts", "").splitlines()) == 10
     assert "P-3.6 [verified]" in recipe("facts", "", object="contact")
+    by_id = recipe("facts", "P-A7")  # S68-T07: a title-only statement answers with its whole detail
+    assert "job user" in by_id and " ..." not in by_id, by_id
+    searched = recipe("facts", "timer-started process runs as")
+    assert any(line.startswith("P-A7 ") and "job user" in line for line in searched.splitlines()), searched
     assert recipe("facts", "P-2.26", version="8.2.3") == "No facts matched."
     assert recipe("facts", "P-2.26", object="Contact") == "No facts matched."
     assert recipe("facts", "P-2.26", kind="data") == "No facts matched."
@@ -1164,7 +1227,7 @@ def test_family_profiles_follow_the_members_and_the_kept_names():
         out, err = _families_run("families", _NAMES, role)
         assert set(json.loads(out)) == want and not err.strip(), (role, set(json.loads(out)) ^ want)
         line, _ = _families_run("families", "print(server.tool_stats(1).splitlines()[0])", role)
-        assert line == f"profile: {role} ({len(want)} of 29 tools)", line
+        assert line == f"profile: {role} ({len(want)} of 30 tools)", line
     assert "fire_timer" not in json.loads(_families_run("families", _NAMES, "dev")[0]) and "push_package" not in json.loads(_families_run("families", _NAMES, "tester")[0])
 
 
@@ -1191,6 +1254,7 @@ def test_a_tool_that_raises_answers_an_error_line_and_is_logged():
         shutil.rmtree(folder, ignore_errors=True)
 
 
+@needs("git")
 def test_precommit_check_outside_git_answers_one_line_and_the_push_log_follows_tasks():
     """S46-T08 items 1 and 3."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -1236,18 +1300,18 @@ def test_verify_pushed_ends_with_each_schemas_layer_line():
     rows = [{"package": "Base", "extendParent": "false", "sl": "0", "pl": "0", "body": "", "size": 10, "md5": "a" * 32},
             {"package": "UsrCustom", "extendParent": "true", "sl": "1", "pl": "1", "body": "", "size": 5, "md5": "b" * 32}]
     fake = FakeEnv()
-    fake.sql = lambda text, counts=None: rows
+    fake.sql = lambda text, counts=None: [{"ok": True, "at": "2026-12-09 00:00:00"}] if '"CompilationHistory"' in text else rows
     results = [("UsrOrder", "same"), ("UsrOrder_FormPage", "not on the site")]
     with patch.object(env_module, "open_environment", lambda env, *a, **kw: fake), patch("creatio_schemas.cli.resolve_package", lambda p, project=None: p), \
             patch("creatio_schemas.verify.verify", lambda *a, **kw: results):
         lines = server.verify_pushed("UsrPkg", "dev").splitlines()
-        assert lines[-1] == "1 same, 1 not" and lines[2:4] == ["UsrOrder: UsrCustom < Base", "UsrOrder_FormPage: UsrCustom < Base"], lines
+        assert lines[-1].endswith("; compiled ok, 0 of 0 types live") and lines[2:4] == ["UsrOrder: UsrCustom < Base", "UsrOrder_FormPage: UsrCustom < Base"], lines
 
         def failing(text, counts=None):
             raise RuntimeError("sql: [ERR] boom")
         fake.sql = failing
         lines = server.verify_pushed("UsrPkg", "dev").splitlines()
-        assert lines[0].endswith("same") and lines[2].startswith("layers: not read (") and lines[-1] == "1 same, 1 not", lines
+        assert lines[0].endswith("same") and lines[2].startswith("layers: not read (") and lines[-1].startswith("1 same, 1 not"), lines
 
 
 def test_verify_pushed_ends_with_the_scripts_indexes_and_rights_of_the_package():
@@ -1259,14 +1323,132 @@ def test_verify_pushed_ends_with_the_scripts_indexes_and_rights_of_the_package()
             patch("creatio_schemas.verify.verify", lambda *a, **kw: [("UsrOrder", "same")]), \
             patch("creatio_schemas.site_match.site_match", lambda package, rows_of: beyond):
         lines = server.verify_pushed("UsrPkg", "dev").splitlines()
-    assert lines[-4:-1] == beyond and lines[-1] == "1 same, 0 not; scripts 1/1, indexes 0/1, rights 1/1", lines
+    assert lines[-5:-2] == beyond and lines[-1] == "1 same, 0 not; scripts 1/1, indexes 0/1, rights 1/1; compiled never, 0 of 0 types live", lines
 
     def broken(package, rows_of):
         raise RuntimeError("sql: [ERR] boom")
     with patch.object(env_module, "open_environment", lambda env, *a, **kw: fake), patch("creatio_schemas.cli.resolve_package", lambda p, project=None: p), \
             patch("creatio_schemas.verify.verify", lambda *a, **kw: [("UsrOrder", "same")]), patch("creatio_schemas.site_match.site_match", broken):
         lines = server.verify_pushed("UsrPkg", "dev").splitlines()
-    assert lines[-2:] == ["scripts, indexes, rights: not read (sql: [ERR] boom)", "1 same, 0 not"], lines
+    assert lines[-3:] == ["scripts, indexes, rights: not read (sql: [ERR] boom)", "compiled: - never",
+                         "1 same, 0 not; compiled never, 0 of 0 types live"], lines
+
+
+def test_verify_pushed_reports_compilation_and_service_liveness():
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = Path(tmp) / "UsrPkg"
+        folder = pkg / "Schemas" / "UsrService"
+        folder.mkdir(parents=True)
+        (folder / "descriptor.json").write_text(
+            '{"Descriptor":{"ManagerName":"SourceCodeSchemaManager"}}', encoding="utf-8")
+        (folder / "UsrService.cs").write_text(
+            "[ServiceContract]\npublic class UsrService : BaseService {\n"
+            "    [OperationContract]\n    public void Read() {}\n}", encoding="utf-8")
+        files = pkg / "Files" / "cs"
+        files.mkdir(parents=True)
+        (files / "UsrListener.cs").write_text("public class UsrListener : BaseEntityEventListener {}", encoding="utf-8")
+        fake = FakeEnv()
+        for rows, answer, compiled, live, match in (
+            ([{"at": "2026-12-09 00:00:00", "ok": True}], "error: 405: Method Not Allowed",
+             "compiled: 2026-12-09 00:00:00 ok", "yes", "same"),
+            ([{"at": "2026-12-09 00:00:00", "ok": False}], "status: 200",
+             "compiled: 2026-12-09 00:00:00 errors", "yes", "same (not live)"),
+            ([], "error: 404: Not Found", "compiled: - never", "no", "same (not live)"),
+            ([], "error: 503: Service Unavailable", "compiled: - never", "unverified", "same (not live)"),
+        ):
+            fake.sql = lambda sql: rows if '"CompilationHistory"' in sql else []
+            with patch.object(server, "_site", return_value=fake), patch.object(server, "env_call", return_value=answer) as call, \
+                    patch("creatio_schemas.verify.verify", return_value=[("UsrService", "same")]):
+                lines = server.verify_pushed(str(pkg), "dev").splitlines()
+            assert lines[0].endswith(match) and compiled in lines, lines
+            listener = {"ok": "built 2026-12-09 00:00:00", "errors": "no (no successful package build since the last change)",
+                        "never": "no (no successful package build since the last change)"}[compiled.split()[-1] if rows else "never"]
+            assert f"live: UsrService {live}" in lines and f"live: UsrListener {listener}" in lines, lines  # S69-T11
+            assert lines[-1].endswith(f"{int(live == 'yes') + int(listener.startswith('built'))} of 2 types live"), lines
+            call.assert_called_once_with("dev", "GET", "rest/UsrService/Read")
+
+
+def test_verify_pushed_checks_contracts_from_active_manifests():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = root / "UsrPkg"
+        pkg.mkdir()
+        project = root / "project.json"
+        project.write_text('{"paths":{"tasks":"tasks"}}', encoding="utf-8")
+        task = root / "tasks" / "UsrTask"
+        task.mkdir(parents=True)
+        manifest = task / "application.toon"
+        rows = (
+            "contracts\n"
+            "service,UsrService,UsrPkg,/rest/UsrService/Read,id:Guid,result:string\n"
+            "listener,UsrListener,UsrPkg,UsrOrder.OnSaving\n"
+            "js-module,UsrClient,UsrPkg,UsrModule,,,,,UsrOrderPage UsrProcess\n"
+            "sql-script,UsrScript,UsrPkg\n"
+            "sql-script,UsrOtherScript,UsrOtherPkg\n"
+        )
+        manifest.write_text(rows, encoding="utf-8")
+        fake = FakeEnv()
+        fake.clio_name = "dev"
+        fake.sql = lambda sql: []
+
+        def pull(clio, args, cwd):
+            assert args == ["pull-pkg", "UsrPkg", "-e", "dev", "--unzip", "true"]
+            files = cwd / "UsrPkg" / "Files" / "cs"
+            files.mkdir(parents=True)
+            (files / "UsrService.cs").write_text(
+                '[ServiceContract]\npublic class UsrService {\n'
+                '    [OperationContract]\n    public string Read() { return ""; }\n}\n'
+                '[EntityEventListener(SchemaName = "UsrOrder")]\npublic class UsrListener {}\n', encoding="utf-8")
+
+        def copies(site, name):
+            assert site is fake
+            return [{"package": "UsrPkg", "id": name,
+                     "manager": "ProcessSchemaManager" if name == "UsrProcess" else "ClientUnitSchemaManager"}]
+
+        with patch.object(server, "_site", return_value=fake), \
+                patch("creatio_schemas.verify.verify", return_value=[]), \
+                patch("creatio_schemas.clio.Clio.run", autospec=True, side_effect=pull) as exported, \
+                patch("creatio_schemas.describe.body.copies", side_effect=copies) as schemas, \
+                patch("creatio_schemas.describe.body.read", return_value='/**SCHEMA_DEPS*/["UsrModule"]/**SCHEMA_DEPS*/') as body, \
+                patch("creatio_schemas.site_match.site_match", return_value=["script UsrScript: same"]) as site_match, \
+                patch.object(server, "env_call", return_value="error: 405: Method Not Allowed") as call:
+            def verify_contract_lines():
+                output = server.verify_pushed(str(pkg), "dev", project=str(project))
+                return [line for line in output.splitlines() if line.startswith("contract ")]
+
+            assert verify_contract_lines() == [f"contract {name}: same" for name in
+                                               ("UsrService", "UsrListener", "UsrClient", "UsrScript")]
+            call.assert_called_once_with("dev", "GET", "rest/UsrService/Read")
+            exported.assert_called_once()
+            manifest.write_text(rows.replace("/Read,", "/Missing,").replace("UsrOrder.OnSaving", "Contact.OnSaving"),
+                                encoding="utf-8")
+            body.return_value = '/**SCHEMA_DEPS*/["UsrOtherModule"]/**SCHEMA_DEPS*/'
+            site_match.return_value = ["script UsrScript: not on site"]
+            assert verify_contract_lines() == [
+                "contract UsrService: missing operation Missing with OperationContract",
+                "contract UsrListener: missing listener attribute for Contact",
+                "contract UsrClient: missing UsrModule in UsrOrderPage SCHEMA_DEPS",
+                "contract UsrScript: missing installed SQL script",
+            ]
+            call.assert_called_once()
+
+            manifest.write_text(rows, encoding="utf-8")
+            call.return_value = "error: 404: Not Found"
+            schemas.side_effect = lambda site, name: [] if name == "UsrModule" else copies(site, name)
+            assert verify_contract_lines()[:3] == [
+                "contract UsrService: missing endpoint /rest/UsrService/Read (no)",
+                "contract UsrListener: same",
+                "contract UsrClient: missing module schema UsrModule",
+            ]
+            exported.side_effect = RuntimeError("export failed")
+            schemas.side_effect = lambda site, name: [] if name == "UsrOrderPage" else copies(site, name)
+            assert verify_contract_lines()[:3] == [
+                "contract UsrService: missing installed source (export failed)",
+                "contract UsrListener: missing installed source (export failed)",
+                "contract UsrClient: missing page UsrOrderPage",
+            ]
+            (task / "success-report.md").touch()
+            assert verify_contract_lines() == []
 
 
 def test_site_takes_a_clio_name_or_a_project_path():
@@ -1294,7 +1476,7 @@ def test_verify_pushed_resolves_a_name_through_a_project_env():
         seen = []
         with patch.object(env_module, "open_environment", lambda env=None, project=None, **kw: FakeEnv()), \
                 patch("creatio_schemas.verify.verify", lambda package, *a, **kw: seen.append(package) or [("UsrOrder", "same")]):
-            assert server.verify_pushed("UsrPkg", str(project)).endswith("1 same, 0 not")
+            assert "1 same, 0 not" in server.verify_pushed("UsrPkg", str(project))
             missing = server.verify_pushed("UsrNone", str(project))
         assert seen == [pkg], seen
         assert missing.startswith("error: no package folder named UsrNone: looked under ") and str(Path(tmp) / "ws" / "packages") in missing \
@@ -1513,6 +1695,7 @@ def test_process_error_details():
 def test_verify_pushed_details():
     def call(full):
         with patch.object(server, "_site"), patch("creatio_schemas.cli.resolve_package"), \
+                patch.object(server, "_push_liveness", return_value=([], "unverified", {})), \
                 patch("creatio_schemas.verify.verify", return_value=[]), \
                 patch("creatio_schemas.verify.render", return_value=full + "1 same, 0 not"):
             return server.verify_pushed("UsrPkg", "dev")
@@ -1561,6 +1744,7 @@ def test_push_and_index_answers_start_with_the_site_line(tmp_path=None):
     shutil.rmtree(root)
 
 
+@needs("git")
 def test_ci_check_runs_the_architecture_gate():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "packages"
@@ -1573,6 +1757,7 @@ def test_ci_check_runs_the_architecture_gate():
         assert server.ci_check(str(root)).endswith("exit code 0")
 
 
+@needs("git")
 def test_ci_check_json_answers_the_architecture_report():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "packages"
@@ -1663,6 +1848,7 @@ def test_detail_lifts_the_cap_of_the_site_answers_and_a_cut_names_its_file():
         with patch("creatio_schemas.describe.layers.schema_layers"), patch("creatio_schemas.describe.layers.render", return_value=full):
             assert server.schema_layers("dev", "UsrOrder", detail=True) == full
         with patch("creatio_schemas.cli.resolve_package"), patch("creatio_schemas.verify.verify", return_value=[]), \
+                patch.object(server, "_push_liveness", return_value=([], "unverified", {})), \
                 patch("creatio_schemas.verify.render", return_value=full + "1 same, 0 not"):
             assert server.verify_pushed("UsrPkg", "dev", detail=True).startswith(full)
         lines = [f"wrote integration/UsrOrder{n}.act" for n in range(600)]
@@ -1721,4 +1907,5 @@ if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
             fn()
-            print("ok", name)
+            if not getattr(fn, "skipped", False):
+                print("ok", name)

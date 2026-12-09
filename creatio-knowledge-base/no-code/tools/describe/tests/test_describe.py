@@ -11,6 +11,7 @@ TOOLS = HERE.parent.parent
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(HERE.parent))
 
+from creatio_schemas.testing import needs  # noqa: E402
 from creatio_schemas.describe import PackageIndex, QueryError, describe_item, describe_package, describe_schema, find_schema, index_workspace, parse_query  # noqa: E402
 from creatio_schemas.describe.index import INDEX_FORMAT, located  # noqa: E402
 from describe import main  # noqa: E402
@@ -1119,6 +1120,7 @@ def test_cli():
 
 
 
+@needs("git")
 def test_schema_diff_names_the_added_column_against_head_and_a_folder():
     import shutil
     import subprocess
@@ -1284,7 +1286,8 @@ def test_graph_score_counts_found_candidates_paths_stops_and_misses():
         text, code = graph_score(pkg.parent.parent, truth)
         rows = {l.split()[0]: l.split() for l in text.splitlines() if l[:1].isalpha() and not l.startswith(("index", "class"))}
         assert code == 1 and rows["ESQ"][1:6] == ["1", "1", "0", "0", "0"], text  # planted, found, candidate, unknown, miss
-        assert rows["SQL"][2:8] == ["1", "0", "1", "0", "0", "0.67"] and rows["transitive"][1:4] == ["2", "1", "1"], text  # UsrDyn.cs -> UsrPkg is no truth row
+        assert rows["SQL"][2:10] == ["1", "0", "1", "0", "0", "0.67", "0.00", "1.00"] and rows["transitive"][1:4] == ["2", "1", "1"], text  # UsrDyn.cs -> UsrPkg is no truth row
+        assert rows["ESQ"][7:9] == ["1.00", "1.00"] and rows["transitive"][7:9] == ["0.50", "1.00"] and rows["all"][-2:] == ["0.29", "0.57"], text
         assert rows["column"][2:8] == ["2", "0", "0", "0", "2", "0.00"], text  # UsrOrder -> UsrOrderStatus is no truth row
         assert "stop: Files/cs/UsrDyn.cs -> UsrLater (dynamic string): not covered: dynamic strings in C#" in text
         assert "MISS: UsrOrder -> UsrNothing (column reference): critical, nothing says it" in text
@@ -1422,6 +1425,7 @@ def _repo(root: Path, package_src: Path) -> Path:
     return pkg
 
 
+@needs("git")
 def test_review_sorts_a_pulled_package_and_restores_what_is_not_kept():
     import json
     import shutil
@@ -1465,6 +1469,7 @@ def test_review_sorts_a_pulled_package_and_restores_what_is_not_kept():
         shutil.rmtree(root, ignore_errors=True)
 
 
+@needs("git")
 def test_precommit_refuses_archives_binaries_large_and_stray_files():
     import shutil
     import subprocess
@@ -1509,6 +1514,7 @@ def _binding(pkg: Path, name: str, schema: str, columns: list[str], rows: list[l
     (folder / "data.json").write_text("﻿" + json.dumps(data), encoding="utf-8")
 
 
+@needs("git")
 def test_precommit_stops_a_system_setting_value_binding_unless_the_project_allows_the_code():
     import json
     import shutil
@@ -2417,6 +2423,7 @@ def test_merge_package_pairs_bindings_and_preflights_stops():
         assert len(merged.rows()) == 3 and merged.rows("en-US")[1]["Description"] == "Child"
 
 
+@needs("git")
 def test_merge_package_merges_layers_moves_the_rest_and_redirects_dependencies():
     import json
     import shutil
@@ -3336,6 +3343,7 @@ def test_index_env_stores_the_site_columns_and_schemas_beyond_the_workspace():
         _rm_tree(root)
 
 
+@needs("git")
 def test_precommit_stops_a_staged_column_or_object_the_site_already_has():
     import shutil
     import subprocess
@@ -6390,4 +6398,5 @@ def test_merge_package_folds_rules_into_the_definition_and_checks_fold_order_by_
 if __name__ == "__main__":
     for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         fn()
-        print("ok", fn.__name__)
+        if not getattr(fn, "skipped", False):
+            print("ok", fn.__name__)

@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"$CLAUDE_PROJECT_DIR/config/hooks/describe_first.py\"",
+            "timeout": 20,
+            "statusMessage": "describe first?"
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"$CLAUDE_PROJECT_DIR/config/hooks/no_real_names.py\"",
+            "timeout": 20,
+            "statusMessage": "no real names?"
+          }
+        ]
+      }
+    ]
+  }
+}

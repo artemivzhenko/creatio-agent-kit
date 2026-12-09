@@ -1,4 +1,4 @@
-"""Score the knowledge base against dev/benchmark/kb-questions.md through the tool functions an agent calls."""
+"""Retrieval score of the knowledge base: per question kind (F/V/C/R), are the expected ids returned by the tool functions an agent calls (dev/benchmark/kb-questions.md)."""
 
 import os
 import re
@@ -67,9 +67,9 @@ def main(argv: list[str]) -> int:
     answerable = sum(1 for q in questions if q[1] != "R")
     refuse = len(questions) - answerable
     sizes = sorted(t for t, _ in tokens)
-    print(f"tools={server.TOOLS} questions={len(questions)}")
-    print(f"accuracy {counts['right']}/{answerable} (wrong {counts['wrong']}, false refusals {counts['false_refusal']})")
-    print(f"refusals {counts['refusal']}/{refuse}, made-up {counts['made_up']}")
+    print(f"retrieval score: tools={server.TOOLS} questions={len(questions)}")
+    print(f"accuracy {counts['right']}/{answerable} expected ids returned (weak-hit proxy: two distinctive question words in a hit; wrong {counts['wrong']}, false refusals {counts['false_refusal']})")
+    print(f"refusals {counts['refusal']}/{refuse}, made-up (weak-hit proxy) {counts['made_up']}")
     print(f"provenance (status tag on the right fact) {provenance}/{counts['right']}")
     print(f"conflicts showing both versions in the answer {versioned}/{sum(q[1] == 'C' for q in questions)}")
     print(f"tokens per question: median {int(statistics.median(sizes))}, ten largest {sizes[-10:][::-1]}")

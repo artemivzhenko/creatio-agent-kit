@@ -78,8 +78,8 @@ def test_run_forwards_the_task_folder_without_running():
     from unittest.mock import patch
 
     with patch.object(server, "_cli", side_effect=lambda args, timeout=0: " ".join(args)) as cli:
-        out = server.run("contact", task_folder="C:/tasks/012", task="012")
-    assert out == "--filter contact --task-folder C:/tasks/012 --task 012", out
+        out = server.run("contact", task_folder="C:/tasks/012", task="012", package="UsrPkg")
+    assert out == "--filter contact --package UsrPkg --task-folder C:/tasks/012 --task 012", out
     assert cli.call_count == 1
     with patch.object(server, "_cli", return_value="rebuilt the stale exe: ok\n\nsite: https://dev.example.com (clio dev)\nrunning\n\nexit code 0"):
         out = server.run()
@@ -91,10 +91,28 @@ def test_run_and_validate_forward_the_package():  # S51-T01
 
     with patch.object(server, "_cli", side_effect=lambda args, timeout=0: " ".join(args)):
         assert server.run(package="UsrOrder") == "--package UsrOrder"
-        assert server.run(package="UsrOrder", project="C:/dev/project.json") == "--package UsrOrder --project C:/dev/project.json"
-        assert server.run(project="C:/dev/project.json") == "--project C:/dev/project.json"  # its environment is the site (S62-T06)
-        assert server.run(project="C:/dev/project.json", env="dev") == "--project C:/dev/project.json --env dev"  # the CLI lets --env win
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp).resolve() / "project.json"
+            source.write_text(json.dumps({"package": {"workspace": "ws"}}), encoding="utf-8")
+            project = str(source)
+            folder = source.parent / "ws" / "tests" / ".config"
+            args = f"--project {project} --config {folder}"
+            assert server.run(package="UsrOrder", project=project) == f"--package UsrOrder {args}"
+            assert server.run(filter="UsrOrder", project=project) == f"--filter UsrOrder {args}"
+            assert server.run(project=project, env="dev") == f"{args} --env dev"
+            assert server.validate(project=project) == f"--validate-only {args}"
+            assert server.analyse("#Card/UsrOrderPage", "UsrOrderPage", project=project, force=True) == (
+                f"analyse #Card/UsrOrderPage --name UsrOrderPage --list --force {args}")
         assert server.validate(package="UsrOrder") == "--validate-only --package UsrOrder"
+
+
+def test_run_refuses_an_unscoped_filter():
+    from unittest.mock import patch
+
+    with patch.object(server, "_cli") as cli:
+        assert server.run(filter="UsrOrder", env="dev") == "name the package or the project"
+        cli.assert_not_called()
 
 
 def test_page_and_process_config_read_the_project_folders():  # S51-T01

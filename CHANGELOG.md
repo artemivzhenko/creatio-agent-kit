@@ -3,6 +3,72 @@
 The kit has no numbered releases before 1.0.0; `alpha-kit` (2026-11-21) is the first tag. Versions follow semver loosely:
 a minor version is a round of stories, a patch is a fix. Each entry names the stories under `dev/tasks/done/`.
 
+## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone)
+
+### A clean clone (S70)
+- `.gitattributes` (`text=auto`, CRLF only for the Classic UI fixtures compared byte for byte, binaries marked) and the
+  toolkit tests freed of their CRLF assumptions: the suites are green on an LF clone (S70-T01).
+- `certify.py` moved from the kitchen into `no-code/tools/certify/`; the byte comparison of two package folders is
+  `creatio_schemas/compare.py`, shared with the round-trip script; nothing shipped imports from `dev/` (S70-T02).
+- Environment-dependent tests skip and say why: `creatio_schemas/testing.py` `needs("git" | "node" | ...)` prints
+  `skipped <test>: needs <tool>`; the six suites that need Git or Node.js carry the guard, and the README lists them
+  (S70-T03).
+- CI for the kit itself: `.github/workflows/ci.yml` (Ubuntu and Windows, Python 3.12, .NET 8, the hash-pinned lock) runs
+  the one root runner `python tests.py`, which a human runs the same way; `ci-cd/README.md` points at it as the live example
+  (S70-T04).
+- The knowledge base MCP server split by families: `server.py` 2375 -> 602 lines (the registrations), the tool bodies in
+  `mcp-server/kb_tools/<family>.py`; the published tool list is byte-identical in every mode and profile (S70-T05).
+- One rights rule in the standards skill (v5), its source document and the two SQL recipes: object and record rights never
+  by SQL; column rights and default record rules are the one exception, as the per-object package scripts, idempotent, run
+  by the deploy step (S70-T06). The loop skill (v5) names the `spec` MCP family.
+- `config/` (tracked): the three Claude Code hooks with their tests (from the gitignored `.helpers/hooks/`), the executor
+  rulebook `config/agents/EXECUTOR.md`, the agent briefs and headless runners (from the kitchen), the hooks settings example
+  and `switch_tools.py`. The kitchen `dev/` stays out of the repository whole; `tests.py` and the CI run the hooks' tests
+  and the hooks over the tree (the names hook is a skip without the private list).
+- `Schema.save` stamps the descriptor's `ModifiedOnUtc` only when a file differs from disk: a command that changes
+  nothing (`pages.py call-module` run twice) leaves the schema byte-identical; found by the first full run of `tests.py`
+  as a one-in-five failure of the call-module idempotency test (S70, closing).
+
+### Measurement and provenance
+- The one-agent default is being re-measured with a seeded suite (S68-T01); the test runner writes a provenance block (site
+  build, package hashes, runner version) that `evidence.py` reads (S68-T03).
+- Generator certification: every record is written by `roundtrip.py` at run time with the source hash of that moment; an
+  imported record reads `imported (not certified)`; the complex shapes (shared-cell page, script-task process, replacing-rule
+  patch) are back in the round trip (S68-T02, S68-T02-F1).
+- `run_process` answers `confirmed`, `reconciled` or `unknown` and filters the run by its owner (S68-T04); the graph score
+  reports `recall` beside `recall+cand` (S68-T05); the KB score is the retrieval score (S68-T06); the answer score (forty
+  questions, a judge) is measured beside it (S68-T07); the facts tool prints a fact's detail, not its title alone.
+
+### Push and verification
+- The `compile-package` step first trusts `push-pkg`'s own `CompilationHistory` row (`built by push-pkg`), then `BuildPackage`
+  with one retry decided by the history; `push-pkg` refused by a busy compiler waits for it and installs once more (S69-T09,
+  S68-T02-F1). Facts P-3.25, P-3.26, P-3.27.
+- `verify_pushed` says `compiled: <when> ok | errors | never` and `live: <Type> yes | no | unverified` per source type, and
+  `same (not live)` when the files match but the code is not compiled (S69-T09).
+
+### The specification-first loop (S69)
+- `application.toon`: one manifest for a new project (packages per level, the application, the spec rows, the contracts);
+  `spec.py validate` runs every row in a scratch copy and reports the layer, lock, coverage and ownership findings before
+  any file is written; `scaffold` writes the five layers, the workspace (`clio create-workspace --empty`) and the
+  application descriptor; `apply` is a diff (a `spec-applied.json` ledger), never a repeat (S69-T03, T08).
+- `push.py project <project.json>` pushes every package of a workspace, lowest dependency first, in one call (S69-T03).
+- A `Files/cs` event listener in a schema-less package is registered by the package build, not by push-pkg's dll
+  reload: `push.py` builds such a package (`needed: Files/cs holds an event listener`), `verify_pushed` prints
+  `live: <Listener> built <when>`; facts P-2.35, P-2.36 (S69-T11).
+- Contracts for hard code (`service`, `listener`, `js-module`, `sql-script`) validated by `spec validate` and checked
+  live by `verify_pushed` (`contract <Name>: same | missing ...`) (S69-T04, T05).
+- `pages.py call-module`: the domain JS module `Usr<Domain>Utils`, its method stub and the page's one-line handler;
+  the standards skill names the rule (S69-T05).
+- `uitests cases-from-package --spec <task>` drafts a UI case per acceptance row before the install, `--bind <pages>`
+  checks it against the analysed page (S69-T06).
+- Measured: the loop cut the site interactions of one task from 13 reads / 6 writes / 8 test runs to 4 / 2 / 3
+  (`dev/measure/site_calls.py`, S69-T01, T02).
+
+### The test framework
+- The configuration is per project (`<workspace>/tests/.config/`); `project.py sync` never writes the repository's
+  `Configuration/creatio.env.config.json`; a `run` without a package or a project refuses; `analyse` keeps a page file over
+  one with zero controls (S69-T10).
+
 ## 1.1.0 - 2026-12-08 (the closing round)
 
 Stories S64, S65, S67 and the tails of S53-S57 closed; S32, S53 T03-T05, S56 T06 §3 and S66 T02-T07 moved to

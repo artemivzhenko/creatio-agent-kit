@@ -25,7 +25,7 @@ sys.path.insert(0, str(HERE))
 # tools that are not a kind of the registry: name -> CLI file (env has one file per command)
 TOOLS: dict[str, str] = {
     "describe": "describe/describe.py", "push": "push/push.py", "resources": "resources/resources.py",
-    "scaffold": "scaffold/scaffold.py", "project": "project.py", "uitests": "uitests/uitests.py",
+    "scaffold": "scaffold/scaffold.py", "project": "project.py", "uitests": "uitests/uitests.py", "spec": "spec/spec.py",
     "env sql": "env/sql.py", "env call": "env/call.py", "env proc-run": "env/proc-run.py", "env unit": "env/unit.py", "env api": "env/api.py",
     "env record": "env/record.py", "env file": "env/file.py", "env data": "env/data.py", "env shell": "env/shell.py", "env roles": "env/roles.py", "env setting": "env/setting.py", "env proc-runs": "env/proc-runs.py", "env site": "env/site.py",
 }
