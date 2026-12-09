@@ -26,7 +26,7 @@ setup = load("agent_setup", ROOT.parent / "agent_setup.py")  # the kit root, abo
 
 def test_sync_example_and_preserves_unmanaged_settings():
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()  # sync prints resolved paths; a runner's temp folder may be an 8.3 short name
         source = root / "project.json"
         example = json.loads((ROOT / "skill" / "creatio-loop" / "templates" / "project.example.json").read_text(encoding="utf-8"))
         example["package"]["workspace"] = "ws"
@@ -182,7 +182,7 @@ def test_launcher_falls_back_to_py_and_check_is_read_only():
         return subprocess.CompletedProcess(cmd, 0, "3.12.1\n", "")
     with patch.object(setup.subprocess, "run", side_effect=run), \
          patch.object(setup, "register", side_effect=AssertionError("check must not register")), \
-         patch.object(setup, "ARGS", ["--check"]), \
+         patch.object(setup, "ARGS", ["--check"]), patch.object(setup, "WIN", True), \
          contextlib.redirect_stdout(io.StringIO()) as out:
         setup.main()
     assert "Selected Python launcher: py -3" in out.getvalue()

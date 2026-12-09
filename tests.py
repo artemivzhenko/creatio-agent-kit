@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -53,7 +54,10 @@ def hook(script: str) -> tuple[int, str]:
 
 
 def execute(cmd: list[str], cwd: Path) -> tuple[int, str]:
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    # the temp folder in its long form: a hosted Windows runner's TEMP is an 8.3 short name (RUNNER~1), and the tests compare
+    # paths the tools resolved against paths built from tempfile
+    temp = str(Path(tempfile.gettempdir()).resolve())
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", TMP=temp, TEMP=temp, TMPDIR=temp)
     done = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     return done.returncode, (done.stdout or "") + (done.stderr or "")
 
@@ -80,7 +84,7 @@ def main(argv: list[str]) -> int:
             continue
         code, out = hook(cmd[0]) if cmd[0] in HOOK_SCRIPTS else execute(cmd, cwd)
         took = f"{time.time() - start:.0f}s"
-        if name.endswith("no_real_names.py") and code == 2:  # no private list: the hook says so and cannot check
+        if cmd[0] == "no_real_names.py" and code == 2:  # no private list: the hook says so and cannot check
             skip += 1
             print(f"skip  {name}: needs the private name list ({took})", flush=True)
         elif code == 0:
@@ -90,7 +94,9 @@ def main(argv: list[str]) -> int:
             print(f"ok    {name} ({took}{f', {n} tests skipped' if n else ''})", flush=True)
         else:
             fail += 1
-            print(f"FAIL  {name} (exit {code}, {took})\n" + "\n".join("      " + l for l in out.strip().splitlines()[-25:]), flush=True)
+            lines = out.strip().splitlines()
+            named = [l for l in lines if re.match(r"\s*Failed \S", l)]  # dotnet names each failed test long before its summary
+            print(f"FAIL  {name} (exit {code}, {took})\n" + "\n".join("      " + l for l in named[:40] + lines[-25:]), flush=True)
     print(f"ok {ok}, fail {fail}, skip {skip}" + (f" ({skipped_tests} tests skipped inside suites)" if skipped_tests else ""))
     return 1 if fail else 0
 

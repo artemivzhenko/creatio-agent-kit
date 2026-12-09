@@ -25,6 +25,10 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
   rulebook `config/agents/EXECUTOR.md`, the agent briefs and headless runners (from the kitchen), the hooks settings example
   and `switch_tools.py`. The kitchen `dev/` stays out of the repository whole; `tests.py` and the CI run the hooks' tests
   and the hooks over the tree (the names hook is a skip without the private list).
+- After the first CI run: `tests.py` hands the suites the temp folder in its long form (a hosted Windows runner's TEMP is an
+  8.3 short name and the tests compare resolved paths), names the hook skip by its command, and prints the failed .NET test
+  names; three tests no longer assume Windows (the `py -3` fallback, the .NET Framework reference assemblies, clio's settings
+  file).
 - `Schema.save` stamps the descriptor's `ModifiedOnUtc` only when a file differs from disk: a command that changes
   nothing (`pages.py call-module` run twice) leaves the schema byte-identical; found by the first full run of `tests.py`
   as a one-in-five failure of the call-module idempotency test (S70, closing).

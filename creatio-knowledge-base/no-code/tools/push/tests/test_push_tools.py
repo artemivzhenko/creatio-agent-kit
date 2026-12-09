@@ -106,7 +106,7 @@ def add_process(pkg):
 @needs("git")
 def test_sequence_has_no_compile_configuration():
     with tempfile.TemporaryDirectory() as tmp:
-        pkg = package(Path(tmp))
+        pkg = package(Path(tmp).resolve())  # the push runs clio in the resolved parent
         add_process(pkg)
         fake, logs = FakeClio(), []
         assert push(pkg, "dev", fake, log=logs.append) == 0
@@ -778,10 +778,13 @@ def test_compile_script_reads_csc_errors_of_the_process_source_only():
         assert creatio_bin(Path(tmp) / "packages" / "UsrPkg") == Path("C:\\x\\bin")
         assert creatio_bin(Path(tmp) / "packages" / "UsrPkg", "D:/bin") == Path("D:/bin")
         (Path(tmp) / "Terrasoft.Core.dll").write_bytes(b"")
+        refs = Path(tmp) / "ref" / "v4.8"  # the .NET Framework reference assemblies exist only on Windows
+        refs.mkdir(parents=True)
+        (refs / "mscorlib.dll").write_bytes(b"")
         out = ("C:\\t\\UsrProcess.cs(9,4): error CS0103: The name 'UsrMissingHelper' does not exist in the current context\n"
                "C:\\t\\UsrHelper.cs(3,1): error CS0246: The type or namespace name 'Other' could not be found\n")
         done = subprocess.CompletedProcess([], 1, out, "")
-        with patch.object(push_module, "_csc", return_value=Path("csc.dll")), \
+        with patch.object(push_module, "_csc", return_value=Path("csc.dll")), patch.object(push_module, "REFERENCE_ROOT", refs.parent), \
                 patch.object(push_module.subprocess, "run", return_value=done):
             assert compile_script(BROKEN, "UsrProcess", Path(tmp)) == (
                 "failed", ["CS0103: The name 'UsrMissingHelper' does not exist in the current context"])

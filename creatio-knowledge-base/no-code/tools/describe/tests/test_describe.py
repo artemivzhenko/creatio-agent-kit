@@ -4455,11 +4455,11 @@ def test_columns_check_uses_the_nearest_lower_classic_entity():
 
 def test_descriptor_touch_keeps_the_date_form_the_file_has():
     from creatio_schemas.schema import Descriptor
-    for old in ('\/Date(1)\/', "/Date(1)/"):
+    for old in (r'\/Date(1)\/', "/Date(1)/"):
         d = Descriptor(Path("x"), '{"Descriptor": {"ModifiedOnUtc": "' + old + '"}}')
         d.touch()
         new = d.text.split('"ModifiedOnUtc": "')[1].split('"')[0]
-        assert new != old and new.startswith("\/" if old.startswith("\\") else "/") and new.endswith(")\/" if old.startswith("\\") else ")/"), (old, new)
+        assert new != old and new.startswith(r"\/" if old.startswith("\\") else "/") and new.endswith(r")\/" if old.startswith("\\") else ")/"), (old, new)
 
 
 def test_platform_version_comes_from_the_project():
@@ -4469,7 +4469,7 @@ def test_platform_version_comes_from_the_project():
     from unittest.mock import patch
     from creatio_schemas.platform_version import platform_version, stamp
 
-    tmp = Path(tempfile.mkdtemp())
+    tmp = Path(tempfile.mkdtemp()).resolve()  # platform_version resolves the bin path; a runner's temp may be an 8.3 name
     try:
         def project(**data):
             (tmp / "project.json").write_text(json.dumps(data), encoding="utf-8")

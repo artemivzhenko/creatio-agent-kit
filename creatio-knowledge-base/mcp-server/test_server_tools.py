@@ -47,7 +47,7 @@ def test_dry_run_uses_the_library_without_starting_processes():
 
 def test_a_package_name_is_found_through_the_project_workspace():
     with tempfile.TemporaryDirectory() as tmp:
-        pkg = Path(tmp) / "ws" / "packages" / "UsrPkg"
+        pkg = Path(tmp).resolve() / "ws" / "packages" / "UsrPkg"  # the workspace is resolved from project.json
         pkg.mkdir(parents=True)
         (pkg / "descriptor.json").write_text("{}", encoding="utf-8")
         project = Path(tmp) / "project.json"
@@ -740,7 +740,10 @@ def test_merge_run_is_a_registered_rehearsal_that_names_an_unknown_environment()
 
     assert server._call("merge_run").split("(")[0] in {t.name for t in server.mcp._tool_manager.list_tools()}  # merge_run, or the family merge
     with tempfile.TemporaryDirectory() as tmp:  # the run log names every clio environment: never in the repo
-        out = server.merge_run(".", "UsrChild", "UsrBase", "nosuchenv", str(Path(tmp) / "evidence"))
+        settings = Path(tmp) / "appsettings.json"  # clio may be absent (CI): an empty environment list stands in for its file
+        settings.write_text('{"Environments": {}}', encoding="utf-8")
+        with patch.object(env_module, "clio_settings_path", lambda: settings):
+            out = server.merge_run(".", "UsrChild", "UsrBase", "nosuchenv", str(Path(tmp) / "evidence"))
     assert out.startswith("stop: clio has no environment") and "nosuchenv" in out and out.endswith("exit code 1"), out  # S59-T09: every failure is a stop line in run.log
 
 
