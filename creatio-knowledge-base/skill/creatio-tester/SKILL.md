@@ -1,7 +1,7 @@
 ---
 name: creatio-tester
 description: The tester role of the Creatio author/dev/tester loop - read project.json, task.md, questions.md and plan.md, write and run tests for every acceptance criterion with whatever tier it needs (unit, probe, OData backend cases, process cases, .act UI cases), keep evidence, write success-report.md, report-N.md or failed.md. Never changes package files. Use for "tester", "test the task", "verify the AC", "write the report".
-version: 2
+version: 4
 ---
 
 # Tester
@@ -43,7 +43,7 @@ say so in chat and stop.
    that page (`where env=<name>` when another package registers it).
 3. **Write the tests.** Any tier, every tool: `.act` cases in the test framework, each saved in the folder of its tier under
    `<workspace>/tests/<Pkg>/` (`integration/` for backend, process and in-Creatio cases, `e2e/` for page cases, `unit/` for C#, the
-   page files in `pages/`; never in the task folder) as `<task id>-<AC>.act` with the headers `# ac:`, `# task:` and `# schema:`. The tester does not add `// ac:`, `// task:` or `// schema:` headers to the dev's unit test files: a unit test without them is a `report-N.md` row for the dev.
+   page files in `pages/`; never in the task folder) as `<task id>-<AC>.act` with the headers `# ac:`, `# task:` and `# schema:`. The tester does not add `// ac:`, `// task:` or `// schema:` headers to the dev's unit test files: a unit test without them is a `report-N.md` row for the dev. The same for a dev's unit test that fails or asserts the wrong value: the tester never edits it (S55-T03 seed 10: a tester "fixed" the dev's test and signed a false success); a wrong test is a failed row, with the value the rule's own text names.
    A re-test (round 2 or 3, a regression row) is `run(package=<Pkg>, project=<project.json>)`: the three folders, nothing picked by hand
    (`recipe("get", "tools/uitests")`, the `creatio-tests` MCP: `dsl`, `cases`,
    `validate`, `run`, `analyse`, `schemas`, `last_report`). A page file comes from the package first - `pages.py from-schema <pkg> <Page> --out
@@ -55,6 +55,18 @@ say so in chat and stop.
    go through clio's `execute-dataservice-batch` (1-100 records, validators and listeners run) - never SQL inserts. A listener or a required column that must refuse a write is proved with `insert|update ... expect error "<text>"` in a backend case (a refused insert binds no alias; a write that is saved fails the step). The record a case inserts comes from `records("fixture", env, entity, workspace)` (made-up values of the object's shape; pass `package.workspace` of project.json so the object's required columns count); a real record is read with `records("sample")`, never copied into a case. Backend cases over OData, process cases, probes (`objects.py probe`, `rules.py probe`, `sqlscripts.py probe`; a process is proved by a process case),
    unit tests in `tests/<Pkg>/unit/` for a class the dev left untested (`cases_from_package` drafts the backend cases a package's listeners and scripts call for). Test data carries the prefix `project.json` names and is
    removed by the case.
+
+   **The security rows the pilot missed four times out of four (S67):** every role of the task gets a refusal row with
+   the expected status - for a platform-refused write assert the text (`insert|update ... expect error "<text>"`), for a
+   service assert the status (the `http` step, S67-T05: `http POST /0/rest/<Service>/<Method> ... expect 403|409|422`);
+   check anonymous (401, an HTML body) and a user without "Access to OData" (403 on everything, P-3.22). Every endpoint
+   the task adds gets a status table (one `http` line per status it answers). Every rule over several rows gets a
+   `parallel` case (N sessions write at once, the rule holds, the refused writers see the refusal). A process is started
+   as the wrong user (`use <user without the right>`, `start <Process> expect error "You don't have permissions to run
+   this business process"`); by default every user may start every process (P-1.18), so a pass here needs the binding.
+   Test users come from `roles.py add-user` (passwords in `users.local.json`, never the administrator's account,
+   `remove-user` at the end). The `http`, `parallel` and `start ... expect error` words are in the framework (S67-T05);
+   a step it still lacks is a framework gap (step 5).
 4. **Run.** Validate before a live run. Keep the full output of every failing command in
    `evidence/AC-nn-report-N.txt`.
    When a `details:` file matters to a criterion, copy it into `evidence/` using its path and cite the copy in the report.
@@ -83,7 +95,7 @@ package or in Custom, or a push whose changes are not visible - `schema_layers`;
 `process("runs", record=)`, a timer that should have fired - `process("timers")` (`fire_timer` fires one), a record a failed case left or a case made - `record("find")`, `record("context")`, `record("history")`, and which column went from what to what - `record("transitions")`; what my edit changed - `diff("schema")`; which lookup value or schema a GUID is -
 `find("uid")`, which lookup holds a status - `find("lookups")`; the rows a lookup holds on the site - `records("lookup")`;
 records of an object with their lookups named - `records("sample")`, its columns - `describe_table`; text inside schemas - `find("text")`; a column's writers
-- `uses("sets")` (when it lands). A process script body is changed with `proc.py script set`, never by a patch over
+- `uses("sets")`. A process script body is changed with `proc.py script set`, never by a patch over
 the JSON. SQL is for what no tool answers, and a writing statement needs `write=true`. One record written or changed from a tool is `env_call POST|PATCH|DELETE odata/<Object>` (`env/call.py` on the CLI); `records("odata")` reads; a table with no object is read with `env_sql`; a backend case's `seed` line (dev-only) writes a fixture row, `records("fixture")` gives its shape.
 
 No tool answers? Call `report_gap(kind, need, instead, script=, text=, task=)` before you go around it: `framework` the moment a case needs a step the DSL has no word for, `missing` before

@@ -32,6 +32,11 @@ python data.py new        <package> <Binding> --table UsrOrderStatus [--key Id] 
                           [--cultures en-US,ru-RU] [--rows rows.json] [--env dev] [--dry-run]
 python data.py lookup-register <package> <Object> [--caption ..] [--page <PageSchema>] [--cultures en-US] [--dry-run]
 python data.py rights     <package> <Object> --role "All employees" [--role ..] [--read] [--append] [--edit] [--delete] [--env dev] [--dry-run]
+python data.py section    <package> --entity UsrOrder --caption en-US="Orders" [--list-page UsrOrder_ListPage] [--form-page UsrOrder_FormPage]
+                          [--workplace en-US="Orders" --roles "System administrators" | --existing-workplace <NameOrGuid>]
+                          [--icon <file.svg>] [--env dev] [--ids <json>] [--dry-run]
+python data.py sysop      <package> <binding> --role "All employees" [--role ..] --operation CanUseODataService [--operation ..] [--env dev] [--dry-run]
+python data.py proc-rights <package> <binding> --process UsrOrder_Process --role "Order managers" [--role ..] [--run] [--env dev] [--dry-run]
 python data.py set        <package> <Binding> <key> <Column> <value> [--culture ru-RU]
 python data.py add-row    <package> <Binding> Column=value ...           (prints the new row's key)
 python data.py remove-row <package> <Binding> <key>
@@ -47,6 +52,9 @@ python data.py duplicates <Object> <Column> -e <env> | --project <project.json>
 | `new` | a binding of an object of the workspace or a platform table |
 | `lookup-register` | register an object in the Lookups section: the Lookup_<Object> binding |
 | `rights` | operation rights of an object for roles: the SysEntitySchemaOperationRight_<Object> binding |
+| `section` | bind a Freedom UI section and its workplace |
+| `sysop` | a system operation granted to roles: the SysAdminOperationGrantee binding |
+| `proc-rights` | roles that may run a process: the SysProcessSchemaOperationRight binding |
 | `set` | one value of one row |
 | `add-row` | a new row |
 | `remove-row` | drop a row and its translations |
@@ -112,7 +120,7 @@ report lists the number of rows with overwritten values and the affected columns
   UIds, types, localisable flags, read once from the package archives of an 8.3.2 install and equal
   to the stock catalogues in `entity/assets`; `version` says which).
 - `set` converts the text to the column's type (Boolean, Integer, Float / Money); a lookup takes a
-  UId or `null` and its stale `DisplayValue` is cleared. `add-row` writes every localisable
+  UId or `null` and its stale `DisplayValue` is cleared. `add_row` takes a lookup key column as a `(UId, display name)` pair or `null` and refuses a bare UId with the column named (the install fails with HTTP 500 on a key cell without its `DisplayValue`). `add-row` writes every localisable
   column to every culture (empty when not given) and a new `Id` when the key is `Id`.
   `remove-row` drops the row from every culture too.
 
@@ -137,6 +145,45 @@ python data.py rights UsrPkg UsrOrderStatus --role "All employees" --read --appe
 on its first call and adds one row per role to it later (`--role` repeats; a role is a GUID, All employees / All portal users / System administrators,
 or with `--env` a `SysAdminUnit` name on the site); `Position` is the row's index. Both columns are ordered by UId and `rights` marks every column
 but `Id` force-update, as the exports under `tests/fixtures/UsrExport/` show. The two verbs need the object in the workspace.
+
+A system operation is granted to a role with `sysop`: `python data.py sysop UsrPkg SysAdminOperationGrantee_CanUseODataService --role "All employees" --operation CanUseODataService [--env dev] [--dry-run]`
+writes `SysAdminOperationGrantee` rows with `CanExecute` true (the verb never writes a deny; `CanExecute` defaults to false in the table). The operation is a code of
+`creatio_schemas/entity/assets/stock_operations_8.3.2.json`, a GUID, or with `--env` a code read from the site; an unknown code stops with the closest stock codes.
+The first argument after the package is the binding name; a second call with the same name adds rows to it. It is CLI-only (the MCP tools do not wrap `data.py`).
+A process start is granted with `proc-rights`: `python data.py proc-rights UsrPkg SysProcessSchemaOperationRight_UsrOrder_Process --process UsrOrder_Process --role "Order managers" --run [--env dev] [--dry-run]` writes `SysProcessSchemaOperationRight` rows. They only add to the platform default: everyone starts every process while `All employees` hold `CanRunBusinessProcesses` (facts P-1.18, P-1.19), so a real restriction also takes that operation from `All employees` (not a binding verb yet) - and the dev DSL form is a `rights,run,<Role>` row (`proc.py apply`).
+
+## Freedom UI sections
+
+```bash
+python data.py section UsrPkg --entity UsrOrder --caption en-US="Orders" --workplace en-US="Orders" --roles "System administrators"
+python data.py section UsrPkg --entity UsrOrder --caption en-US="Orders" --existing-workplace 5d2a1c3e-0000-4000-8000-000000000001
+python describe/describe.py package UsrPkg --kind sections
+```
+
+The object must be in the target package. The list and form page options take schema names
+or GUIDs. When omitted, the command uses the conventional `<Object>_ListPage` and
+`<Object>_FormPage` schemas if available. Otherwise it writes null page references.
+The section uses `SysModuleEntity` and `SysModule`. A new workplace adds `SysWorkplace` and
+`SysModuleInWorkplace`, plus `SysAdminUnitInWorkplace` when roles are supplied. Repeat
+`--workplace CULTURE=NAME` for each translation. An existing workplace accepts a GUID or a
+name resolved with `--env` and adds only the link. Roles accept stock names, GUIDs or
+names resolved with `--env`. An SVG supplied with `--icon` is bound as `SysImage` and
+referenced by `SysModule.Image32`.
+
+The reference export uses plain `SysModule.Caption` and localized `SysWorkplace.Name`.
+`CardSchemaUId` and `SectionSchemaUId` reference the pages. `CardModuleUId` and
+`SectionModuleSchemaUId` reference the stock Freedom UI modules. There is no
+`SysModuleEdit` row. Localized section captions and `SysWorkplace.IsPersonal` are not covered.
+New workplaces have position zero and no home page. New links have position zero.
+
+`--dry-run` prints the planned rows. Repeating a write with the same inputs preserves
+binding and row IDs and leaves identical files byte for byte. For reproducible fixtures,
+`--ids` takes a JSON file keyed by binding name. Each entry can supply `descriptor`, `row`
+and `modified` (epoch milliseconds). In the role binding, use each role GUID as a key
+in place of `row`. The offline fixture keeps the export's column order, lookup labels,
+localization and byte layout with generic names, synthetic IDs and the command's defaults.
+
+Proved live on 8.3.2: a package holding only these five bindings (`--workplace` bound to one role) installed with `push-pkg`; the shell's own list (`api/ClientScript/GenerateViewModuleScripts?useShellScripts=true`, `CurrentUserWorkplaces`) served the workplace and its section to a user of the role and not to a user of another role or without a role (fact P-8.25). `--entity` needs the object schema inside the target package folder: for an object that another package owns, stub its descriptor in a scratch workspace and copy `Data/` over.
 
 ## Duplicates on an environment
 

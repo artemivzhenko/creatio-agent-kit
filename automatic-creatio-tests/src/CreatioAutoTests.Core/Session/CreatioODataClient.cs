@@ -28,6 +28,9 @@ public sealed class CreatioODataClient : IDisposable
     private string? _username;
     private bool _authenticated;
     private string? _csrf;
+    private LoginRetry _retry = new();
+    private bool _anonymous;
+    private bool _relogged;
 
     /// <summary>Creates a client for the configured instance.</summary>
     /// <param name="environment">Instance address and the users that may sign in to it.</param>
@@ -71,6 +74,9 @@ public sealed class CreatioODataClient : IDisposable
             UseCookies = true,
             UseDefaultCredentials = false,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+
+            // The IIS login redirect after a restart must be seen as the 302 it is, not as the login page it leads to (LoginRetry).
+            AllowAutoRedirect = false,
         };
 
         _client = new HttpClient(_handler)
@@ -94,12 +100,27 @@ public sealed class CreatioODataClient : IDisposable
         {
             if (!_byUser.TryGetValue(username, out var client))
             {
-                _byUser[username] = client = new CreatioODataClient(_environment, _site, _logger, _injected, _settings) { _username = username };
+                _byUser[username] = client = new CreatioODataClient(_environment, _site, _logger, _injected, _settings) { _username = username, _retry = _retry };
             }
 
             return client;
         }
     }
+
+    /// <summary>A new client signed in as the user (null: the first configured one) with cookies of its own: one session per thread of a <c>parallel</c> line. The caller disposes it.</summary>
+    /// <param name="username">A configured user, or null.</param>
+    public CreatioODataClient NewSession(string? username) =>
+        new(_environment, _site, _logger, _injected, _settings) { _username = username, _retry = _retry };
+
+    /// <summary>A new client that never signs in and sends no cookie: the anonymous caller of an <c>http</c> step. The caller disposes it.</summary>
+    public CreatioODataClient Anonymous() =>
+        new(_environment, _site, _logger, _injected, _settings) { _anonymous = true, _retry = _retry };
+
+    /// <summary>The login retry this client and its per-user clients share.</summary>
+    internal LoginRetry Retry => _retry;
+
+    /// <summary>The login retries noted since the last call (one line per user and run); the runner adds them to the case.</summary>
+    public IReadOnlyList<string> TakeRetryNotes() => _retry.Take();
 
     /// <summary>
     /// Signs in, once per client. Creatio answers 200 even for a rejected login, so the verdict is
@@ -133,11 +154,28 @@ public sealed class CreatioODataClient : IDisposable
             UserPassword = credentials.Password,
         });
 
-        using var content = new StringContent(payload, System.Text.Encoding.UTF8, "application/json");
-        using var response = await _client
-            .PostAsync(BuildAuthUri(), content, cancellationToken)
-            .ConfigureAwait(false);
+        HttpResponseMessage response;
+        string body;
+        for (var attempt = 0; ; attempt++)
+        {
+            using var content = new StringContent(payload, System.Text.Encoding.UTF8, "application/json");
+            response = await _client.PostAsync(BuildAuthUri(), content, cancellationToken).ConfigureAwait(false);
+            body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            if (attempt == LoginRetry.Attempts || !LoginRetry.IsLoginRedirect(response.StatusCode, body, anyUnauthorized: true))
+            {
+                if (attempt > 0)
+                {
+                    NoteRetry(credentials.Username, "the login answered the IIS redirect " + attempt + " time(s)");
+                }
 
+                break;
+            }
+
+            response.Dispose();
+            await Task.Delay(_retry.Pause, cancellationToken).ConfigureAwait(false);
+        }
+
+        using var answered = response;
         response.EnsureSuccessStatusCode();
 
         // A handler without a cookie container still sees the header; the CSRF value is what every write echoes.
@@ -147,7 +185,6 @@ public sealed class CreatioODataClient : IDisposable
                 .Select(c => c["BPMCSRF=".Length..]).LastOrDefault() ?? _csrf;
         }
 
-        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         using var parsed = JsonDocument.Parse(body);
 
         if (!parsed.RootElement.TryGetProperty("Code", out var code) || code.GetInt32() != 0)
@@ -158,6 +195,14 @@ public sealed class CreatioODataClient : IDisposable
 
         _authenticated = true;
         _logger.LogDebug("Authenticated {User} for OData.", credentials.Username);
+    }
+
+    private void NoteRetry(string user, string what)
+    {
+        if (_retry.Note(user, what))
+        {
+            _logger.LogWarning("Login retried for {User}: {What}.", user, what);
+        }
     }
 
     /// <summary>
@@ -200,20 +245,7 @@ public sealed class CreatioODataClient : IDisposable
             path += "?" + string.Join("&", query);
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, BaseUrl + path);
-        request.Headers.Add("Accept", "application/json");
-
-        using var response = await _client.SendAsync(request, cancellationToken).ConfigureAwait(false);
-
-        if (!response.IsSuccessStatusCode)
-        {
-            var error = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            throw new InvalidOperationException(
-                "OData request for '" + entity + "' failed with " + (int)response.StatusCode + ": " +
-                error[..Math.Min(error.Length, 400)]);
-        }
-
-        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        var body = await SendAsync(HttpMethod.Get, path, null, "OData request for '" + entity + "'", cancellationToken).ConfigureAwait(false);
         using var document = JsonDocument.Parse(body);
 
         if (!document.RootElement.TryGetProperty("value", out var rows))
@@ -309,9 +341,7 @@ public sealed class CreatioODataClient : IDisposable
     public async Task PutDataAsync(string entity, Guid id, byte[] content, CancellationToken cancellationToken = default)
     {
         await AuthenticateAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-        var body = new ByteArrayContent(content);
-        body.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
-        await SendContentAsync(HttpMethod.Put, EntityPath(entity) + "(" + id + ")/Data", body, "upload of the content of '" + entity + "' " + id, cancellationToken)
+        await SendContentAsync(HttpMethod.Put, EntityPath(entity) + "(" + id + ")/Data", content, "application/octet-stream", "upload of the content of '" + entity + "' " + id, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -368,30 +398,77 @@ public sealed class CreatioODataClient : IDisposable
     /// about a refused write.
     /// </summary>
     private Task<string> SendAsync(HttpMethod method, string path, string? json, string what, CancellationToken cancellationToken) =>
-        SendContentAsync(method, path, json is null ? null : new StringContent(json, System.Text.Encoding.UTF8, "application/json"), what, cancellationToken);
+        SendContentAsync(method, path, json is null ? null : System.Text.Encoding.UTF8.GetBytes(json), "application/json", what, cancellationToken);
 
-    private async Task<string> SendContentAsync(HttpMethod method, string path, HttpContent? content, string what, CancellationToken cancellationToken)
+    private async Task<string> SendContentAsync(HttpMethod method, string path, byte[]? content, string contentType, string what, CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(method, BaseUrl + path);
-        request.Headers.Add("Accept", "application/json");
-        request.Headers.Add("ForceUseSession", "true");
-        request.Content = content;
-
-        var csrf = _cookies.GetCookies(new Uri(BaseUrl))["BPMCSRF"]?.Value ?? _csrf;
-        if (!string.IsNullOrEmpty(csrf))
+        var (status, body) = await ExchangeAsync(method, path, content, contentType, raw: false, cancellationToken).ConfigureAwait(false);
+        if ((int)status is < 200 or > 299)
         {
-            request.Headers.Add("BPMCSRF", csrf);
-        }
-
-        using var response = await _client.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new InvalidOperationException(what + " failed with " + (int)response.StatusCode + ": " + body[..Math.Min(body.Length, 400)]);
+            throw new InvalidOperationException(what + " failed with " + (int)status + ": " + body[..Math.Min(body.Length, 400)]);
         }
 
         return body;
+    }
+
+    /// <summary>
+    /// One request of an <c>http</c> step: <paramref name="path"/> relative to the application root (<c>0/rest/...</c>), JSON in, the answer
+    /// whatever its status. Signs in first unless the client is anonymous; the CSRF value goes as the <c>BPMCSRF</c> header.
+    /// </summary>
+    /// <param name="method">GET, POST, PATCH or DELETE.</param>
+    /// <param name="path">The path under the application root, with its query.</param>
+    /// <param name="json">The body, or null.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    public async Task<HttpAnswer> SendRawAsync(string method, string path, string? json, CancellationToken cancellationToken = default)
+    {
+        var request = method + " " + path + (_anonymous ? " anonymous" : " as " + (_username ?? _environment.Users.FirstOrDefault()?.Username));
+        if (!_anonymous)
+        {
+            await AuthenticateAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+
+        var (status, body) = await ExchangeAsync(new HttpMethod(method), "/" + path.TrimStart('/'), json is null ? null : System.Text.Encoding.UTF8.GetBytes(json),
+            "application/json", raw: true, cancellationToken).ConfigureAwait(false);
+        return new HttpAnswer((int)status, body, request);
+    }
+
+    /// <summary>
+    /// Sends one request with <c>ForceUseSession</c> and the CSRF value, and returns the status and the body. A signed-in client whose request
+    /// meets the IIS login redirect (a session from before an application restart) signs in again once and repeats the request (LoginRetry).
+    /// </summary>
+    private async Task<(HttpStatusCode Status, string Body)> ExchangeAsync(
+        HttpMethod method, string path, byte[]? content, string contentType, bool raw, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            using var request = new HttpRequestMessage(method, BaseUrl + path);
+            request.Headers.Add("Accept", "application/json");
+            request.Headers.Add("ForceUseSession", "true");
+            if (content is not null)
+            {
+                request.Content = new ByteArrayContent(content);
+                request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(contentType);
+            }
+
+            var csrf = _cookies.GetCookies(new Uri(BaseUrl))["BPMCSRF"]?.Value ?? _csrf;
+            if (!string.IsNullOrEmpty(csrf))
+            {
+                request.Headers.Add("BPMCSRF", csrf);
+            }
+
+            using var response = await _client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            if (_anonymous || _relogged || !_authenticated || !LoginRetry.IsLoginRedirect(response.StatusCode, body, anyUnauthorized: !raw))
+            {
+                return (response.StatusCode, body);
+            }
+
+            _relogged = true;
+            _authenticated = false;
+            await AuthenticateAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+            NoteRetry(_username ?? _environment.Users.FirstOrDefault()?.Username ?? "(first configured)",
+                method.Method + " " + path + " answered " + (int)response.StatusCode + "; signed in again");
+        }
     }
 
     private Uri BuildAuthUri()

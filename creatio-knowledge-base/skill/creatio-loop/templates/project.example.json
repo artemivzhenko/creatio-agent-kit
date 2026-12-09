@@ -9,7 +9,8 @@
     "clioVersion": "8.1.0.158",
     "database": "PostgreSQL",
     "mayBreak": true,
-    "customLayer": "Custom"
+    "customLayer": "Custom",
+    "transport": {"default": "clio", "SysPackage": "direct", "SysSchema": "direct", "CompilationHistory": "direct", "SysProcessLog": "direct", "compilation-log": "direct", "restart": "clio"}
   },
   "package": {
     "name": "UsrPkg",

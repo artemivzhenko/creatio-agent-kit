@@ -1,0 +1,114 @@
+= MetaData.Schema.UId "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9"
+= MetaData.Schema.A2 "UsrContract"
+= MetaData.Schema.A5 "5d2a1c3e-0000-4000-8000-000000000081"
+= MetaData.Schema.B6 "5d2a1c3e-0000-4000-8000-000000000081"
+= MetaData.Schema.B8 "8.2.3.1351"
+= MetaData.Schema.EG1.UId "31ccf711-4b63-4acc-ba86-91ad3cf998c4"
+= MetaData.Schema.EG1.A2 "Entity_31ccf71EventsProcess"
+= MetaData.Schema.EG1.A5 "5d2a1c3e-0000-4000-8000-000000000081"
++ MetaData.Schema.EG1.B8 "8.2.3.1351"
+= MetaData.Schema.EG1.BK8 "7bb7d6a5-e7a3-4837-83bc-7f785d688165"
+= MetaData.Schema.EG1.BK37.A3 "bb4d6607-026b-4b27-b640-8f5c77c1e89d"
+= MetaData.Schema.EG1.BK37.A4 "bb4d6607-026b-4b27-b640-8f5c77c1e89d"
+= MetaData.Schema.EG1.BK4.["08594d74-60b0-45ce-bf17-bac1a8b127f7"].CK2.["496d4a3c-b644-4a65-b0ed-2534d9236da5"].BL7 "53818048-7868-48f6-ada0-0ebaa65af628"
+= MetaData.Schema.EG1.BK4.["90027ac8-c9c3-4d21-a4f9-da1cde752cd1"].CK2.["d8b8410f-5c8a-4ddc-8fc2-353483452aed"].BL7 "53818048-7868-48f6-ada0-0ebaa65af628"
+= MetaData.Schema.EG1.BK4.["5f3bfbbe-1820-44ca-92f1-6f993169b2dd"].CK2.["d7c806b7-a29b-4ce5-9167-b3319472e772"].BL7 "53818048-7868-48f6-ada0-0ebaa65af628"
+= MetaData.Schema.EG1.BK4.["dbf48103-dcf6-4f53-a052-d727a95ea0b4"].CK2.["933bf2fc-d052-40c8-a3e0-bf60049da5d8"].BL7 "53818048-7868-48f6-ada0-0ebaa65af628"
+= MetaData.Schema.EG1.BK4.["f0646c74-f291-474f-9a10-143ee868f1c9"].CK2.["b3d5b61f-7afe-48b5-a8cc-40317ea9c428"].BL7 "53818048-7868-48f6-ada0-0ebaa65af628"
+= MetaData.Schema.EG1.BK4.["8140d7e7-fb91-4999-8347-543345440efb"].CK2.["c803a450-c8dc-47a4-b704-7125c23db317"].BL7 "53818048-7868-48f6-ada0-0ebaa65af628"
+= MetaData.Schema.EG1.JC1 []
+= MetaData.Schema.D8 "1bab9dcf-17d5-49f8-9536-8e0064f1dce0"
++ MetaData.Schema.D2 {
+  "UId": "1882c4f9-d4f7-4fcd-a21f-18cb2f3ce01e",
+  "A2": "UsrNumber",
+  "A3": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A4": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A5": "5d2a1c3e-0000-4000-8000-000000000081",
+  "S2": "325a73b8-0f47-44a0-8412-7606f78003ac"
+}
++ MetaData.Schema.D2 {
+  "UId": "776db1d0-5122-4bdb-a5cc-05e1021f2b3d",
+  "A2": "UsrAccount",
+  "A3": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A4": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A5": "5d2a1c3e-0000-4000-8000-000000000081",
+  "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2",
+  "S4": "25d7c1ab-1de0-4501-b402-02e0e5a72d6e",
+  "E6": true,
+  "E20": true,
+  "E17": "UsrAccountId",
+  "E18": "UsrAccountName"
+}
++ MetaData.Schema.D2 {
+  "UId": "86b16512-3084-4308-9513-b4f16dbf3fb6",
+  "A2": "UsrStatus",
+  "A3": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A4": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A5": "5d2a1c3e-0000-4000-8000-000000000081",
+  "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2",
+  "S4": "4388381f-d773-4d5b-b5f7-17ff496ecab0",
+  "E6": true,
+  "E20": true,
+  "E17": "UsrStatusId",
+  "E18": "UsrStatusName"
+}
++ MetaData.Schema.D2 {
+  "UId": "b13004c7-6f64-4b97-968d-3bf00ecb721c",
+  "A2": "UsrStartDate",
+  "A3": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A4": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A5": "5d2a1c3e-0000-4000-8000-000000000081",
+  "S2": "603d4960-a1a2-45e9-b232-206a54421b01"
+}
++ MetaData.Schema.D2 {
+  "UId": "5921b059-44ba-484f-9373-392d6755889d",
+  "A2": "UsrEndDate",
+  "A3": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A4": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A5": "5d2a1c3e-0000-4000-8000-000000000081",
+  "S2": "603d4960-a1a2-45e9-b232-206a54421b01"
+}
++ MetaData.Schema.D2 {
+  "UId": "131bf3b7-b98a-4c85-b7af-1999cc524262",
+  "A2": "UsrTotalAmount",
+  "A3": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A4": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A5": "5d2a1c3e-0000-4000-8000-000000000081",
+  "S2": "969093e2-2b4e-463b-883a-3d3b8c61f0cd"
+}
++ MetaData.Schema.D2 {
+  "UId": "2f3fb8d5-3127-41c7-b906-825cf876fe63",
+  "A2": "UsrOwner",
+  "A3": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A4": "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9",
+  "A5": "5d2a1c3e-0000-4000-8000-000000000081",
+  "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2",
+  "S4": "16be3651-8fe2-4159-8dd0-a803d4683dd3",
+  "E6": true,
+  "E20": true,
+  "E17": "UsrOwnerId",
+  "E18": "UsrOwnerName"
+}
+~ MetaData.Schema.D2 ["ae0e45ca-c495-4fe7-a39d-3ab7278e1617","e80190a5-03b2-4095-90f7-a193a960adee","ebf6bb93-8aa6-4a01-900d-c6ea67affe21","9928edec-4272-425a-93bb-48743fee4b04","3015559e-cbc6-406a-88af-07f7930be832","3fabd836-6a53-4d8d-9069-6df88d9dae1e","1882c4f9-d4f7-4fcd-a21f-18cb2f3ce01e","776db1d0-5122-4bdb-a5cc-05e1021f2b3d","86b16512-3084-4308-9513-b4f16dbf3fb6","b13004c7-6f64-4b97-968d-3bf00ecb721c","5921b059-44ba-484f-9373-392d6755889d","131bf3b7-b98a-4c85-b7af-1999cc524262","2f3fb8d5-3127-41c7-b906-825cf876fe63"]
+= MetaData.Schema.D20.A2 "UsrContractEvents"
+= MetaData.Schema.D36.A3 "7dc7e4f9-e400-4987-8364-8c77c3fa5fb9"
+= MetaData.Schema.D36.BS1 false
+- MetaData.Schema.EG1.B6
+- MetaData.Schema.EG1.BK29
+- MetaData.Schema.EG1.BK30
+- MetaData.Schema.D1
+- MetaData.Schema.D20.A5
+- MetaData.Schema.D20.FA4
+- MetaData.Schema.D20.FA5
+- MetaData.Schema.D20.FA6
+- MetaData.Schema.D20.FA7
+- MetaData.Schema.D20.FA11
+- MetaData.Schema.D20.FA12
+- MetaData.Schema.D20.FA15
++ MetaData.Schema.B7 false
++ MetaData.Schema.D2.["ae0e45ca-c495-4fe7-a39d-3ab7278e1617"].E16 false
++ MetaData.Schema.D2.["e80190a5-03b2-4095-90f7-a193a960adee"].E16 false
++ MetaData.Schema.D2.["ebf6bb93-8aa6-4a01-900d-c6ea67affe21"].E16 false
++ MetaData.Schema.D2.["9928edec-4272-425a-93bb-48743fee4b04"].E16 false
++ MetaData.Schema.D2.["3015559e-cbc6-406a-88af-07f7930be832"].E16 false
++ MetaData.Schema.D2.["3fabd836-6a53-4d8d-9069-6df88d9dae1e"].E16 false

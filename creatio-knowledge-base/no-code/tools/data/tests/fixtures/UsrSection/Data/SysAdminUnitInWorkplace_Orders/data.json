@@ -1,0 +1,58 @@
+﻿{
+  "PackageData": [
+    {
+      "Row": [
+        {
+          "SchemaColumnUId": "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+          "Value": "5d2a1c3e-0000-4000-8000-000000000005"
+        },
+        {
+          "SchemaColumnUId": "b96bb4ca-a133-44f1-aa7d-24495d89e278",
+          "Value": "83a43ebc-f36b-1410-298d-001e8c82bcad",
+          "DisplayValue": "System administrators"
+        },
+        {
+          "SchemaColumnUId": "d5cfaf4a-0900-4ef9-aee8-2ede7f9d97fb",
+          "Value": "5d2a1c3e-0000-4000-8000-000000000003",
+          "DisplayValue": "Orders"
+        }
+      ]
+    },
+    {
+      "Row": [
+        {
+          "SchemaColumnUId": "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+          "Value": "5d2a1c3e-0000-4000-8000-000000000006"
+        },
+        {
+          "SchemaColumnUId": "b96bb4ca-a133-44f1-aa7d-24495d89e278",
+          "Value": "5d2a1c3e-0000-4000-8000-000000000017",
+          "DisplayValue": "5d2a1c3e-0000-4000-8000-000000000017"
+        },
+        {
+          "SchemaColumnUId": "d5cfaf4a-0900-4ef9-aee8-2ede7f9d97fb",
+          "Value": "5d2a1c3e-0000-4000-8000-000000000003",
+          "DisplayValue": "Orders"
+        }
+      ]
+    },
+    {
+      "Row": [
+        {
+          "SchemaColumnUId": "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+          "Value": "5d2a1c3e-0000-4000-8000-000000000007"
+        },
+        {
+          "SchemaColumnUId": "b96bb4ca-a133-44f1-aa7d-24495d89e278",
+          "Value": "5d2a1c3e-0000-4000-8000-000000000018",
+          "DisplayValue": "5d2a1c3e-0000-4000-8000-000000000018"
+        },
+        {
+          "SchemaColumnUId": "d5cfaf4a-0900-4ef9-aee8-2ede7f9d97fb",
+          "Value": "5d2a1c3e-0000-4000-8000-000000000003",
+          "DisplayValue": "Orders"
+        }
+      ]
+    }
+  ]
+}

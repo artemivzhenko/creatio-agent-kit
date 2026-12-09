@@ -75,6 +75,23 @@ public sealed class FakeExecutionSession : IExecutionSession
         return Task.CompletedTask;
     }
     public IPage? Page { get; init; }
+
+    /// <summary>Answers the 'http' requests: (method, path, user or "anonymous", parallel, body) -> answer; every call is kept in <see cref="HttpCalls"/>.</summary>
+    public Func<(string Method, string Path, string User, bool Parallel, string? Body), CreatioAutoTests.Session.HttpAnswer>? Http { get; set; }
+    public List<(string Method, string Path, string User, bool Parallel, string? Body)> HttpCalls { get; } = new();
+    public Task<CreatioAutoTests.Session.HttpAnswer> SendHttpAsync(string method, string path, string? user, bool anonymous, string? body,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(Answer((method, path, anonymous ? "anonymous" : user ?? "(case user)", false, body)));
+    public Task<IReadOnlyList<CreatioAutoTests.Session.HttpAnswer>> SendParallelAsync(string method, IReadOnlyList<(string Path, string? Body)> requests,
+        string? user, bool anonymous, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<CreatioAutoTests.Session.HttpAnswer>>(
+            requests.Select(r => Answer((method, r.Path, anonymous ? "anonymous" : user ?? "(case user)", true, r.Body))).ToArray());
+    private CreatioAutoTests.Session.HttpAnswer Answer((string Method, string Path, string User, bool Parallel, string? Body) call)
+    {
+        HttpCalls.Add(call);
+        return Http?.Invoke(call) ?? new CreatioAutoTests.Session.HttpAnswer(200, "{}", call.Method + " " + call.Path);
+    }
+    public IList<CreatioAutoTests.Session.HttpAnswer> ParallelAnswers { get; } = new List<CreatioAutoTests.Session.HttpAnswer>();
     public IPage RequirePage() => Page ?? throw new InvalidOperationException("No browser is available in unit tests.");
     public IUiElement Materialize(ResolvedTarget target)
     {

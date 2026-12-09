@@ -23,7 +23,7 @@ selectors, Playwright, or C#.
 
 ```bash
 dotnet build                                                      # 0 warnings is the bar
-dotnet test                                                       # 291 tests, no browser needed
+dotnet test                                                       # 756 tests, no browser needed
 dotnet run --project src/CreatioAutoTests.Cli -- --validate-only  # lint the suite, no browser
 dotnet run --project src/CreatioAutoTests.Cli --                  # run the cases live
 ```
@@ -171,7 +171,7 @@ file. Comment *why*, not what — the notes above are the kind that earn their p
 `Assert.*` never appears in `src/`. A failed assertion throws `CommandFailedException`, which is the
 only failure the runner reports as a failed test rather than a broken run.
 
-`copilot/CONVENTIONS.md` has the full list.
+`../dev/framework-local/copilot/CONVENTIONS.md` has the full list.
 
 ## Where things live
 

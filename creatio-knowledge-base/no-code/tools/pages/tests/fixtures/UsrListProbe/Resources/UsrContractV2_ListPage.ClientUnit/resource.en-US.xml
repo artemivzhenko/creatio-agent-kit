@@ -1,0 +1,17 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Resources Culture="en-US">
+	<Group Type="String">
+		<Items>
+			<Item Name="Caption" Value="Contracts" />
+			<Item Name="LocalizableStrings.AccountQuickFilter_config_caption.Value" Value="Account" />
+			<Item Name="LocalizableStrings.PDS_UsrAccount.Value" Value="Account" />
+			<Item Name="LocalizableStrings.PDS_UsrEndDate.Value" Value="End date" />
+			<Item Name="LocalizableStrings.PDS_UsrNumber.Value" Value="Number" />
+			<Item Name="LocalizableStrings.PDS_UsrOwner.Value" Value="Owner" />
+			<Item Name="LocalizableStrings.PDS_UsrStartDate.Value" Value="Start date" />
+			<Item Name="LocalizableStrings.PDS_UsrStatus.Value" Value="Status" />
+			<Item Name="LocalizableStrings.PDS_UsrTotalAmount.Value" Value="Total amount" />
+			<Item Name="LocalizableStrings.StatusQuickFilter_config_caption.Value" Value="Status" />
+		</Items>
+	</Group>
+</Resources>

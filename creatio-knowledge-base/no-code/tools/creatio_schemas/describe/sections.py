@@ -22,7 +22,7 @@ def _value(v):
     return None if v in (None, "", "null") else str(v).lower() if isinstance(v, str) else v
 
 
-def _rows(root: Path, schema: str) -> list[dict]:
+def _rows(root: Path, schema: str, display_column: str = "") -> list[dict]:
     """Every row of every readable binding of `schema` in the workspace, localised columns as {culture: text}."""
     from ..data import DataBinding
 
@@ -31,7 +31,12 @@ def _rows(root: Path, schema: str) -> list[dict]:
         try:
             if json.loads(read_text(ddir / "descriptor.json")[0])["Descriptor"]["Schema"]["Name"] != schema:
                 continue
-            out += DataBinding(ddir.parent.parent, ddir.name).rows()
+            binding = DataBinding(ddir.parent.parent, ddir.name)
+            rows = binding.rows()
+            if display_column:
+                for row in rows:
+                    row["display"] = binding.display_values(binding.key_of(row)).get(display_column)
+            out += rows
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return out
@@ -158,6 +163,40 @@ def schema_lines(item) -> list[str]:
         line = pages_of(item.package, item.name)
         return ([line] if line else []) + summary_line(index_path(item.package), item.name)  # S31-T10: the site's extra columns
     return []
+
+
+def package_sections(package: Path) -> list[str]:
+    """Summarize section registrations and workplace membership installed by the package."""
+    from ..data import DataBinding
+
+    root = package.parent
+    ws = Workspace(package)
+    bindings = [b for b in DataBinding.all(package) if b.schema_name in ("SysModule", "SysWorkplace")]
+    entities = {r["Id"]: r["SysEntitySchemaUId"] for r in _rows(root, "SysModuleEntity")}
+    workplaces = {r["Id"]: _text(r.get("Name"), "en-US") for r in _rows(root, "SysWorkplace")}
+    links = _rows(root, "SysModuleInWorkplace", "SysWorkplace")
+    workplace_labels = {link["SysWorkplace"]: link["display"] for link in links}
+    members = {}
+    for row in _rows(root, "SysAdminUnitInWorkplace", "SysAdminUnit"):
+        members.setdefault(row["SysWorkplace"], []).append(row["display"] or row["SysAdminUnit"])
+
+    def schema(uid):
+        return ws.name_of(_value(uid)) or _value(uid) or "-"
+
+    lines = []
+    for binding in bindings:
+        for row in binding.rows():
+            uid = row["Id"]
+            if binding.schema_name == "SysWorkplace":
+                lines.append(f"  workplace {workplaces.get(uid) or uid}  roles {', '.join(members.get(uid, [])) or '-'}")
+                continue
+            places = list(dict.fromkeys(link["SysWorkplace"] for link in links if link["SysModule"] == uid))
+            names = [workplaces.get(place) or workplace_labels.get(place) or place for place in places]
+            grants = list(dict.fromkeys(role for place in places for role in members.get(place, [])))
+            lines.append(f"  section {row.get('Code', uid)}  entity {schema(entities.get(row.get('SysModuleEntity')))}"
+                         f"  list {schema(row.get('SectionSchemaUId'))}  form {schema(row.get('CardSchemaUId'))}"
+                         f"  workplace {', '.join(names) or '-'}  roles {', '.join(grants) or '-'}")
+    return lines or ["  (no sections or workplaces)"]
 
 
 def shown_on(package: Path, detail: str) -> list[str]:

@@ -45,6 +45,18 @@ TEMPLATE_ELEMENTS: dict[str, list[dict]] = {
     ],
 }
 
+# The list page templates (8.2.3 clio pages: V2; the 8.3.2 designer: V3) and the names of their own elements a page may `merge`
+# or `remove` (S67-T08): the grid, its collection, the filter bar and its registered filters. Read off the pilot pages built on
+# both templates (their merges of AddButton / DataImportButton / DataTable / MenuItem_ImportFromExcel / FolderTree / Dashboards).
+LIST_TEMPLATES = ("ListPageV2Template", "ListPageV3Template")
+LIST_ELEMENTS = ("DataTable", "AddButton", "DataImportButton", "MenuItem_ImportFromExcel", "ActionButtonsContainer",
+                 "LeftFilterContainerInner", "FolderTree", "SearchFilter", "LookupQuickFilterByTag", "Dashboards")
+# the filter attributes the list templates register on `Items`: a page's `filterAttributes` merge replaces the array, so it repeats them
+LIST_FILTERS = ("FolderTree_active_folder_filter", "Items_PredefinedFilter", "LookupQuickFilterByTag_Items", "SearchFilter_Items")
+# template -> the element names `set-value` and `remove` address with a merge / remove op of the page's own (the list templates
+# only: an own form page's `set-value` of a template button stays refused, as the form tests require)
+TEMPLATE_NAMES: dict[str, tuple[str, ...]] = {t: LIST_ELEMENTS for t in LIST_TEMPLATES}
+
 # UIds of base Freedom pages (SysSchema, ExtendParent false): the same row on every site; `pages.py replace` reads them when the
 # workspace has no copy. Read on 8.3.2 (S48-T07); a page not listed is looked up on the site (--env).
 BASE_PAGES: dict[str, str] = {

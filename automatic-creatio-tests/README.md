@@ -121,7 +121,7 @@ absent key gives the default `Cases` / `ProcessCases`. The kit's own `Cases/` an
 | Execution | Parsing, plans, and command execution |
 | Runner | CLI and NUnit-facing orchestration |
 | Analysis | Reads a live page - Freedom UI or Classic UI, the address picks the analyser - and writes its per-page configuration |
-| Backend cases | The backend tier, no page: process cases (`start`, `check-result`) and cases that write (`insert` / `update` / `delete` with cleanup, `check-record ... has`, `check-count`) over the process engine service and OData |
+| Backend cases | The backend tier, no page: process cases (`start`, `check-result`) and cases that write (`insert` / `update` / `delete` with cleanup, `check-record ... has`, `check-count`) over the process engine service and OData; `http` (the status and JSON fields of any endpoint, as a user or anonymous) and `parallel` / `check-parallel` (N sessions sending at once) |
 
 The first pass parses and validates a complete case. Only a valid plan reaches the second pass, which drives Playwright. When analysis is selected, analysis scripts run first and the catalog is reloaded before cases start. See [docs/dsl.md](docs/dsl.md) for the language reference. Use the optional `within <n>ms` clause
 on `start`, `insert`, `update`, `open`, and `click` to fail a step that exceeds its elapsed-time
@@ -154,9 +154,8 @@ it binds; a section's list (grid or tiles) is addressed by cells, by `first` / `
 ## Backend Tests
 
 Listeners, SQL scripts and business processes are tested without a page. A case that writes inserts and
-updates records over OData and asserts what the backend did - `ProcessCases/ia-order-backend.act` proves an
-entity event listener (a default on insert, a log row on update) and a SQL script's seeded row in about two
-seconds. Business processes: a case under [ProcessCases](ProcessCases)
+updates records over OData and asserts what the backend did - `ProcessCases/bench-003-ac0*.act` prove an
+entity event listener (no log row on insert, a log row when the amount changes) in about two seconds each. Business processes: a case under [ProcessCases](ProcessCases)
 starts a process, reads its result parameters and checks the records it touched.
 
 ```act
@@ -216,6 +215,13 @@ To add a command, copy [src/CreatioAutoTests.Core/Commands/ClickCommand.cs](src/
 
 To add an element type, copy [src/CreatioAutoTests.Core/Frontend/Fields/TextField.cs](src/CreatioAutoTests.Core/Frontend/Fields/TextField.cs), choose its base class, add `[UiElement]`, and add an options class when it accepts extra JSON members. No registry, enum, or switch is edited.
 
+## Local test user passwords
+
+Set a user's `Password` to `"@file"` to load the password by `Username` from a local JSON file. Each entry can be a string or an object with a `password` property. The framework uses `CREATIO_TESTS_USERS_FILE` if set. Otherwise it uses `UsersFile`, which defaults to `users.local.json` beside the environment configuration file.
+
+Provisioning defaults to `users.local.json` beside the project file. Point `CREATIO_TESTS_USERS_FILE` at that file to share credentials between the two tools.
+
 ## Licence
 
 MIT, the whole kit. See [LICENSE](../LICENSE).
+

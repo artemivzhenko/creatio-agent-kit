@@ -9,7 +9,7 @@ recipes, that is a different job — see [skill/creatio-kb/SKILL.md](skill/creat
 
 **Python launcher.** The commands in these pages say `python`. On Windows write `py -3` instead (a bare `python` there may be the Microsoft Store stub and answer `Permission denied`); on Linux and macOS `python3`. Every command line of the toolkits writes UTF-8 to stdout and stderr by itself, so `PYTHONIOENCODING` is not needed for a Cyrillic caption. The MCP server is registered with the interpreter of its own venv (`mcp-server/.venv`), never with `python`.
 
-A knowledge base of 177 Creatio development recipes, a Python MCP server that makes them
+A knowledge base of 192 Creatio development recipes, a Python MCP server that makes them
 searchable, and - under `no-code/tools/` - the package toolkits, the describe layer and the
 environment layer the same server exposes as tools. See [README.md](README.md) for the full picture.
 
@@ -121,7 +121,7 @@ developer gets wrong, not what the API is called:
 
 Code conventions, taken from the existing files:
 
-- **`.js` — tabs.** All 92 nested recipes use them, without exception.
+- **`.js` — tabs.** All 102 nested recipes use them, without exception.
 - **`.cs` — 4 spaces**, `using` directives at the top, above the summary.
 - Use placeholder names — never a schema, column or module name lifted from a real
   project, and never a prefix other than `Usr` (`Su*`, `QS*`, `Dn*` are leaked artifacts):

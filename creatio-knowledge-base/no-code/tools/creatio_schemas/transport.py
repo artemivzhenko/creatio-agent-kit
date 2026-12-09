@@ -27,6 +27,7 @@ from typing import Any, Protocol
 
 STATES = ("succeeded", "failed", "not_started", "unknown")
 KINDS = ("clio", "direct")
+OPERATIONS = ("SysPackage", "SysSchema", "CompilationHistory", "SysProcessLog", "compilation-log", "restart")  # the per-operation map's keys
 # no answer: the request may have been carried out on the site
 LOST = re.compile(r"timed? ?out|timeout|task was cancell?ed|connection (?:was )?(?:reset|closed|aborted)|forcibly closed|did not answer", re.I)
 # an explicit refusal before any write: P-9.9's busy compiler, an option this clio does not know
@@ -73,7 +74,7 @@ class Transport(Protocol):
     def compilation_log(self) -> str: ...
     def pull_package(self, name: str, into: Path) -> Mutation: ...
     def sql(self, text: str, write: bool = False) -> list[dict] | Mutation: ...
-    def call(self, method: str, path: str, body: Any = None, check=None) -> Any: ...  # a GET's Response, else a Mutation
+    def call(self, method: str, path: str, body: Any = None, check=None, timeout_s: int | None = None) -> Any: ...  # a GET's Response, else a Mutation
     def run_process(self, name: str, params: dict | None = None, results: list[str] | None = None) -> dict: ...  # with "mutation"
     def restart(self) -> Mutation: ...
     def manage_user(self, args: list[str]) -> Mutation: ...
@@ -158,10 +159,11 @@ class ClioTransport:
             return self._mutate("sql", lambda: self.clio.execute_sql(text))
         return self._read("sql", lambda: self.clio.execute_sql_rows(text))
 
-    def call(self, method: str, path: str, body: Any = None, check=None) -> Mutation:
+    def call(self, method: str, path: str, body: Any = None, check=None, timeout_s: int | None = None) -> Mutation:
         if method.upper() != "POST":
             raise NotImplementedError("clio call-service posts only: --transport direct for another method")
-        m = self._mutate("call", lambda: json.dumps(self.clio.call_service(path, {} if body is None else body)))
+        extra = {"timeout_ms": timeout_s * 1000} if timeout_s else {}  # clio's own limit is 60 s
+        m = self._mutate("call", lambda: json.dumps(self.clio.call_service(path, {} if body is None else body, **extra)))
         m.postcondition = "answered" if m.ok else ""
         return self._settle(m, f"POST {path}", check)
 
@@ -183,8 +185,9 @@ class DirectTransport:
 
     name = "direct"
 
-    def __init__(self, environment, fallback: ClioTransport):
+    def __init__(self, environment, fallback: ClioTransport, operations=OPERATIONS):
         self._environment, self.fallback = environment, fallback  # an Environment, or a callable that opens one when first used
+        self.operations = frozenset(operations)  # the operations of the per-operation map that run direct; the others go to clio
 
     @property
     def environment(self):
@@ -208,7 +211,7 @@ class DirectTransport:
 
         return self.fallback._mutate(operation, guarded)
 
-    def call(self, method: str, path: str, body: Any = None, check=None) -> Any:
+    def call(self, method: str, path: str, body: Any = None, check=None, timeout_s: int | None = None) -> Any:
         """A GET's Response; any other method a Mutation (`output` the answer text) that `check()` reconciles when the answer is lost."""
         method = method.upper()
         if method == "GET":
@@ -216,7 +219,12 @@ class DirectTransport:
         status = []
 
         def send():
-            r = self.environment.request(method, path, body)
+            limit = self.environment.timeout
+            self.environment.timeout = max(limit, timeout_s or 0)
+            try:
+                r = self.environment.request(method, path, body)
+            finally:
+                self.environment.timeout = limit
             status.append(r.status)
             return self.environment._need(r, f"{method} {path}").text
 
@@ -291,6 +299,9 @@ class DirectTransport:
                      "Process": (row.get("SysSchema") or {}).get("Name")}, zone)
 
     def compilation_log(self) -> str:
+        if "compilation-log" not in self.operations:
+            return self.fallback.compilation_log()
+
         def read():
             env = self.environment
             result = env._need(env.get("api/ConfigurationStatus/GetLastCompilationResult"), "compilation log").json()
@@ -306,6 +317,8 @@ class DirectTransport:
         return self.fallback._read("last-compilation-log", read)
 
     def restart(self, wait: int = 120, sleep=time.sleep, clock=time.monotonic, log=None) -> Mutation:
+        if "restart" not in self.operations:
+            return self.fallback.restart()
         env = self.environment
         original_timeout = env.timeout
         start = clock()
@@ -335,20 +348,34 @@ class DirectTransport:
             env.timeout = original_timeout
 
 
+def transport_map(project: Path | str | None = None, given: str | None = None) -> dict[str, str]:
+    """The transport of each operation: `given` (one kind for all), else project.json `environment.transport` - a kind, or
+    `{"default": <kind>, "<operation>": <kind>, ...}` - else clio."""
+    setting = given or ((json.loads(Path(project).read_text(encoding="utf-8-sig")).get("environment") or {}).get("transport") if project else None) or "clio"
+    table = setting if isinstance(setting, dict) else {"default": setting}
+    unknown = [k for k in table if k != "default" and k not in OPERATIONS]
+    if unknown:
+        raise ValueError(f"transport map: unknown operation {unknown[0]!r}: one of {', '.join(OPERATIONS)}")
+    default = table.get("default", "clio")
+    result = {op: table.get(op, default) for op in OPERATIONS}
+    for kind in {default, *result.values()}:
+        if kind not in KINDS:
+            raise ValueError(f"transport {kind!r}: one of {', '.join(KINDS)}")
+    return result
+
+
 def transport_kind(project: Path | str | None = None, given: str | None = None) -> str:
-    """`given`, else project.json `environment.transport`, else `clio`."""
-    kind = given or ((json.loads(Path(project).read_text(encoding="utf-8-sig")).get("environment") or {}).get("transport") if project else None) or "clio"
-    if kind not in KINDS:
-        raise ValueError(f"transport {kind!r}: one of {', '.join(KINDS)}")
-    return kind
+    """`direct` when any operation of the map is direct, else `clio`."""
+    return "direct" if "direct" in transport_map(project, given).values() else "clio"
 
 
 def open_transport(clio, kind: str | None = None, project: Path | str | None = None, log=None, environment=None):
     """The adapter for a clio environment; `environment` (an Environment) is for tests, else it is opened when first needed."""
     side = ClioTransport(clio, log)
-    if transport_kind(project, kind) == "clio":
+    direct = [op for op, k in transport_map(project, kind).items() if k == "direct"]
+    if not direct:
         return side
     if environment is None:
         from .environment import open_environment
-        return DirectTransport(lambda: open_environment(clio.env, str(project) if project else None), side)
-    return DirectTransport(environment, side)
+        return DirectTransport(lambda: open_environment(clio.env, str(project) if project else None), side, direct)
+    return DirectTransport(environment, side, direct)

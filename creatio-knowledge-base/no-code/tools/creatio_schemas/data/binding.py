@@ -291,8 +291,17 @@ class DataBinding(PackageItem):
         cells.append({"SchemaColumnUId": col["uid"], "Value": value} | ({"DisplayValue": ""} if col["type"] in LOOKUP_TYPES else {}))
 
     def add_row(self, values: dict) -> str:
-        """A new row {column: value}; a localised value is {culture: text} or one text for every culture. Returns its key."""
+        """A new row {column: value}; a localised value is {culture: text} or one text for every culture, a lookup value
+        is (UId, display name); a lookup KEY column needs the pair or null (S67-T14: a key cell without its
+        DisplayValue makes the install fail with HTTP 500; a non-key lookup cell gets the export's empty one). Returns its key."""
         values = dict(values)
+        displays = {}
+        for n, v in values.items():
+            if self._column(n)["type"] in LOOKUP_TYPES:
+                if isinstance(v, (tuple, list)):
+                    values[n], displays[n] = v
+                elif v != NULL and n in self.key_columns:
+                    raise ValueError(f"{n}: a lookup value needs its DisplayValue (the row's display name on the site)")
         for k in self.key_columns:
             if k not in values:
                 if k != "Id":
@@ -307,7 +316,8 @@ class DataBinding(PackageItem):
         loc = set(self.localized) | {n for n in self.columns if known.get(n, {}).get("E21")} | {n for n, v in values.items() if isinstance(v, dict)}
         for n in loc:
             values.setdefault(n, "")  # the designer writes every localised column of a row, empty when not translated
-        cells = [{"SchemaColumnUId": self.columns[k]["uid"], "Value": coerce(self.columns[k]["type"], values[k])} for k in self.key_columns]
+        cells = [{"SchemaColumnUId": self.columns[k]["uid"], "Value": coerce(self.columns[k]["type"], values[k])}
+                 | ({"DisplayValue": displays[k]} if k in displays else {}) for k in self.key_columns]
         key = self._key_of_cells(cells)
         if any(self._key_of_cells(r["Row"]) == key for r in self.data.obj["PackageData"]):
             raise ValueError(f"{self.name} already has a row {key}")
@@ -319,6 +329,10 @@ class DataBinding(PackageItem):
             texts = values[n] if isinstance(values[n], dict) else {c: values[n] for c in self.cultures}
             for culture, text in texts.items():
                 self.set_value(key, n, text, culture)
+        for cell in self._data_row(key)["Row"]:
+            for n, display in displays.items():
+                if cell["SchemaColumnUId"].lower() == self.columns[n]["uid"]:
+                    cell["DisplayValue"] = display
         return key
 
     def remove_row(self, key: str) -> None:

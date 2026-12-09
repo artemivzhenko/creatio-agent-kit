@@ -263,3 +263,20 @@ public interface IRecordAddable : IUiElement
         IReadOnlyList<Execution.RecordAssignment> assignments,
         CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// The element has rows whose cells can be edited in place and saved with the element's own save action (an editable list or detail
+/// grid of Freedom UI): <c>edit-row X Column=Value set Column=Value [expect error "text"]</c> (S67-T07).
+/// </summary>
+public interface IRowEditable : IUiElement
+{
+    /// <summary>
+    /// Enters the values into the cells of the row the cells name and saves the changes. Returns what the page showed as a refusal
+    /// (empty when the save went through); with <paramref name="expectedRefusal"/> it waits for that text and discards the changes it refused.
+    /// </summary>
+    Task<string> EditRowAsync(
+        IReadOnlyList<Execution.RecordAssignment> cells,
+        IReadOnlyList<Execution.RecordAssignment> values,
+        string? expectedRefusal,
+        CancellationToken cancellationToken = default);
+}

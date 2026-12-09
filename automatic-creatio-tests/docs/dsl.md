@@ -25,7 +25,7 @@ For a percentile instead of one observation write `within <ms> over <n> [warm <k
 `q`-th percentile (nearest rank, default `p95`, `n >= 1`, `q` 1-100) of the `n` timings with the budget. The report line shows
 `over <n> warm <k> concurrency 1 p<q>: min, median, p<q>, max, errors, budget`; a run that fails fails the line. The command repeats as
 is, with its side effects, so `over` is refused on `insert`. The plain `within <n>ms` is one observation, labelled `single observation`
-in the report. There is no `parallel` form: every run is sequential (concurrency 1).
+in the report. `within ... over` has no parallel form: its runs are sequential (concurrency 1); concurrency is the `parallel` command.
 
 Use a non-negative whole number and attach `ms` directly to it. The budget measures elapsed time
 while the command runs. When the call completes beyond its budget, the step fails and the report
@@ -50,10 +50,10 @@ The command table lists DSL syntax, targets, and examples.
 | clear | `clear <code>` | `IClearable` | `clear ComboBox_Contact` |
 | wait | `wait <number> second|minute` | none | `wait 2 second` |
 | end | `end [cancel-runs [grace <n> second]]` | none | `end cancel-runs grace 5 second` |
-| analyse | `analyse ["<page path>"] [<pageName>]` | none | `analyse "/0/Shell/#Card/Contacts_FormPage/edit/<id>" ContactForm` |
 | analyse | `analyse ["<page path>"] [<pageName>]` | none | `analyse "/0/Shell/#Card/Contacts_FormPage/edit/{id}" ContactForm` (the file lands in `<root>/Configuration/pages`, wherever the run was started) |
 | add-record | `add-record <code> set Column=Value;Column=Value` | `IRecordAddable` | `add-record AddressList set Address type=Business;Full address=Main st. 1` |
-| start | `start <process> [with Param=Value;Param=Value]` | none (a configured process) | `start UsrOrder_Process with Amount=10` |
+| edit-row | `edit-row <code> Column=Value;Column=Value set Column=Value;Column=Value [expect error "<text>"]` | `IRowEditable` (a Freedom UI `DataGrid` that edits in place) | `edit-row DataTable Account=UsrTest_A set Status=Active expect error "not allowed"` |
+| start | `start <process> [with Param=Value;Param=Value] [expect error "<text>"]` | none (a configured process) | `start UsrOrder_Process with Amount=10` |
 | check-result | `check-result <parameter> eq|ne|gt|ge|lt|le|contains|startswith|endswith <value>` \| `check-result <parameter> exists` | none (an output of the last started process) | `check-result Verdict eq "big"` |
 | check-record | `check-record <object> Column=Value;Column=Value [not] exists` \| `check-record <object> <filter> has <column> <op> <value>` | none (read over OData) | `check-record UsrOrder UsrName=Order 1 exists` |
 | insert | `insert <object> as <alias> [keep] set Column=Value;...[;file=<path under TestData>] [expect error "<text>"]` | none (OData) | `insert UsrOrder as Order set UsrName=Bed;UsrAmount=500` |
@@ -64,6 +64,9 @@ The command table lists DSL syntax, targets, and examples.
 | remember-record | `remember-record <object> Column=Value;... as $name` | none (OData, exactly one record) | `remember-record UsrOrder UsrName=Bed as $order` |
 | check-count | `check-count <object> Column=Value;... eq\|ne\|gt\|ge\|lt\|le <number>\|$name` | none (OData) | `check-count UsrOrderLog UsrOrder/Id=$Order eq 1` |
 | check-distinct | `check-distinct <object> <column> where Column=Value;...` | none (OData) | `check-distinct UsrOrder UsrNumber where UsrName=Bed` |
+| http | `http GET\|POST\|PATCH\|DELETE <path> [as <user>\|anonymous] [body <json>] expect <status> [json <field>=<value> ...] [remember <field> as $name]` | none (any endpoint of the application) | `http GET 0/rest/UsrOrderService/GetOrder?number=1 anonymous expect 401` |
+| parallel | `parallel <N> http <request as in http, expect optional>` | none (N sessions, one per thread) | `parallel 20 http POST 0/odata/UsrOrder body {"UsrName":"UsrTest {i}"} expect 201` |
+| check-parallel | `check-parallel distinct <field>` \| `matches <field> "<regex>"` \| `count <status> eq\|ne\|gt\|ge\|lt\|le <n>` | none (the answers of the last `parallel`) | `check-parallel distinct UsrNumber` |
 | check-row | `check-row <code> Column=Value;Column=Value [not] exists` \| `check-row <code> Column=Value;... has style "<property>: <value>"` \| `check-row <code> count <op> <n>`, each with an optional `within <n> second\|minute` | `IRowed`; `has style`: `IRowStyled` (a Classic `Detail`) | `check-row Files Name=a.pdf;State="Rejected" has style "text-decoration: line-through" within 10 second` |
 | select-row | `select-row <code> Column=Value;Column=Value` | `IRowed` | `select-row Products Product=Pump` |
 | open-row | `open-row <code> Column=Value;Column=Value` or `open-row <code> first` / `row <n>` | `IRowed` (position: `IRowPositioned`, Classic) | `open-row Orders Name=14004` then `on OrderClassic` |
@@ -316,7 +319,7 @@ it like any Classic page; its save button is `SaveEdit` with `isSave` (`Cases/cl
 
 A section's list page (`#Section/<Object>_ListPage`) analyses like a form: `analyse "/0/Shell/#Section/UsrOrder_ListPage" UsrOrderList` writes its buttons (`AddButton`, the custom ones), the grid (`DataGrid`, with the columns it shows) and each lookup quick filter chip (`QuickFilter`); the search box, the folder tree, the summaries strip and the page title have no element type and are listed as such. Two things to know: a grid with no columns configured renders "No columns added" and has no rows to check, and a `New` button opens the form only when the object has a page to open (the button carries `entityName` / `entityPageName`, or the object's related-page binding names one).
 
-- `set QuickFilterByContact "Supervisor"` opens the chip, ticks exactly the listed values (several with `;`: `"A; B"`) and unticks the rest, closes it and waits for the page to go idle; a value the chip does not list fails the step with the first 20 it shows. `check-value QuickFilterByContact eq "Supervisor"` reads the ticked ones.
+- `set QuickFilterByContact "Supervisor"` opens the chip, ticks exactly the listed values (several with `;`: `"A; B"`) and unticks the rest, closes it and waits for the page to go idle; a value the chip does not list fails the step with the first 20 it shows. `check-value QuickFilterByContact eq "Supervisor"` reads the ticked ones. `set QuickFilterByContact ""` unticks every value (the filter is cleared). The panel is read in both Material generations (8.2 `.mat-autocomplete-panel`, 8.3 `.mat-mdc-autocomplete-panel`) and the ticked state from each option's checkbox input, so the step is the same on 8.2.3 and 8.3.2; a chip whose panel opens no option within the element timeout fails with `did not open its list of values`.
 - `check-row DataTable Name=A exists` / `not exists`, `select-row` and `open-row` address a grid row by the rendered text of its cells (Column=Value). A row that is not there is reported with the rows the grid showed (the first 20). `delete-row` is not supported on a Freedom UI grid: delete the record over OData (`delete`, `delete-record`).
 - `click AddButton`, then `on UsrOrderForm`, is the way to the add form; there is no `create` command.
 
@@ -326,7 +329,8 @@ A section's list page (`#Section/<Object>_ListPage`) analyses like a form: `anal
 
 A Freedom UI `DataGrid` (list page or detail) answers four forms of `check`; rows are counted from 1 in the order the grid renders them.
 
-- `check DataGrid rows are "a" "b" "c"` - the visible rows, in this order and no others (a comma after a quoted text is allowed). A row's text is its first non-empty cell after the row-number / toolbar cell (a row with every cell empty is not counted); `column <caption>` at the end takes that column's cell instead (the rendered caption, as in `check-row`).
+- `check DataGrid rows are "a" "b" "c"` - the visible rows, in this order and no others (a comma after a quoted text is allowed). A row's text is its first non-empty cell after the row-number / toolbar cell (a row with every cell empty is not counted, nor is the table's footer row: the "New" add-row of an editable grid on 8.3.2); `column <caption>` at the end takes that column's cell instead (the rendered caption, as in `check-row`).
+- `check DataGrid rows are "a" "b" in any order [column Name]` - the same rows however the grid sorts them (a list sorted by a date or by nothing in particular); the texts are compared as a set of the same rows, a missing or extra one fails with the rows shown.
 - `check DataGrid row 2 is "b" [column Name]` - one row's text.
 - `check DataGrid row 2 has class bold` / `has not class bold` - the class list of the row element (the `[role=row]` node). The classes are the grid's own (8.3.2: `mat-mdc-row mdc-data-table__row cdk-row`, plus `crt-data-table-row-active` on the row `select-row` clicked); read them once with a failing `has class` (the message lists them); a style the page sets from a column value (bold, grey) shows as a class only when the page puts one there. Computed style is not read.
 - `check DataGrid active row is 2` - the row that carries a class `active` / `selected` or ending in `-active` / `-selected` (`crt-data-table-row-active`: the row clicked or opened for editing; before a click none is marked); none marked fails with "has no active row".
@@ -414,6 +418,27 @@ written with `set` does -- `add-record` saves nothing on its own. Note that Crea
 Close button with Save and Cancel as soon as the page has unsaved changes, so those two buttons are
 only addressable after something has changed.
 
+`edit-row <code> Column=Value;Column=Value set Column=Value;Column=Value [expect error "<text>"]` edits cells of an existing row of a grid that edits in
+place and saves them with the grid's own `Save all`: the cells before `set` name the row (as `check-row` does, by the rendered text), the cells after it are
+the new values, entered the way `add-record` enters them (a lookup column takes the text of an offered option). The line then presses `Save all` and
+waits for the answer. Without `expect error` a refusal fails the line (`'DataTable' refused the change: <what the page showed>`). With `expect error "<text>"` the
+refusal is the pass: its text is read from the error toast, a dialog and the messages under the controls (case-blind), a change that was saved or another text fails with
+`expected the refusal "<text>", the page showed: ...`, and the grid's changes are discarded (`Discard`) so the next line starts from the saved state and
+the row reads what the database holds. A toast of an earlier refusal is waited out first. A column that is read-only in the list fails with `did not open for editing`.
+
+```
+edit-row DataTable Account=UsrTest_A set Status=Active expect error "requires at least one line"
+check-row DataTable Account=UsrTest_A;Status=Draft exists
+edit-row DataTable Account=UsrTest_B set Status=Active
+check-row DataTable Account=UsrTest_B;Status=Active exists within 10 second
+```
+
+Adding a line to the grid of a form on 8.3.2 is `add-record` as before, followed by the form's own Save (`click SaveButton`): the grid's `Save all` bar floats over
+the cells of the row being edited, so the framework clicks through it while it fills the cells (the bar stays clickable for the save), types the values key by key
+(a number editor of 8.3.2 ignores a value that arrives as one input event), and commits a lookup cell with Enter. A number reads back as the grid renders it
+(`Quantity=2.00`); the form's total is written by the server, so it reads the new sum after the form is opened again (case `s67-add-line`, with `s67-inline-edit`
+and `s67-quick-filter` it is the set of the three S67-T07 cases on the 8.3.2 test site).
+
 `check-row`, `select-row`, `open-row` and `delete-row` address one row of an element that lists
 records by the values in its cells, named by the column captions as `check-record` names them for
 OData. A Classic list can also be addressed by position (`first`, `row <n>`). Write a value that holds a space in double quotes (`State="Old version"`): it
@@ -473,6 +498,18 @@ below; a process name declared in two files is an error naming both. Values afte
 parameter cannot be passed in, and a bare value may name a static value. The engine's answer
 decides the line: a process that did not start (unknown, unpublished, an exception) fails with
 the engine's message.
+
+`start <process> [with ...] expect error "<text>"` passes when the start is refused: the engine answers HTTP 200 with `success: false`
+and a reason that contains the text, case-blind (a user without the right to run the process reads "You don't have permissions to run this
+business process", P-1.20), or the call itself fails with it. A process that started fails the line with its run id; another reason fails
+naming it; `expect error` alone takes any refusal. It is the proof that a process start is guarded, the rights tier of the process cases:
+
+```
+use UsrTestViewer
+start UsrOrder_Process expect error "You don't have permissions to run this business process"
+use UsrTestManager
+start UsrOrder_Process
+```
 
 `check-result` reads an output or variable parameter of the process the script last started,
 with the operators and typing of `check-value`: numbers compare as numbers, dates as dates, the
@@ -599,6 +636,72 @@ delete UsrOrder $Order
 
 A process case and a page case can both write; the examples are `ProcessCases/order-writes.act.exp`
 and `Cases/order-page-writes.act.exp`.
+
+## HTTP status and parallel requests
+
+A service's contract is its status table: who gets 200 with which fields, who 401, 403, 404, 409. `http` calls any endpoint of the
+application and asserts the answer; `parallel` sends one request from many sessions at once and `check-parallel` asserts over what
+came back. Both are backend lines: no page, no browser.
+
+```
+use UsrTestManager
+insert UsrOrder as O set UsrName=UsrTest_S67;UsrDue=today+30
+http GET 0/rest/UsrOrderService/GetOrder?number=UsrTest_S67 anonymous expect 401
+http GET 0/rest/UsrOrderService/GetOrder?number=none as UsrTestManager expect 404 json "error=Order not found."
+http GET 0/rest/UsrOrderService/GetOrder?number=UsrTest_S67 expect 200 json status=Open lineCount=0 dueDate=today+30
+http PATCH 0/odata/UsrOrder($O) body {"UsrNote": "seen"} expect 204
+delete UsrOrder $O
+```
+
+- **The request.** `http GET|POST|PATCH|DELETE <path>`: the path is relative to the application root (`0/rest/...`, `0/odata/...`,
+  `ServiceModel/...`) and is sent as written (encode a space in a query as `%20`); an address with a scheme is a validation error.
+  `as <user>` sends it in that configured user's session of the run (signed in once, the `BPMCSRF` cookie echoed as the header,
+  `ForceUseSession` set); without it, the case's `use` user; `anonymous` sends no cookie at all. `body <json>` is the rest of the line up to
+  `expect`: JSON, checked at validation (`$name` and `{i}` stand in for values there). A redirect is not followed: the status is the one the
+  server sent.
+- **The asserts.** `expect <status>` is required. `json <field>=<value> ...` reads a dotted path into the answer's JSON (`error`,
+  `value.0.UsrName`, a number is an array index; a name is matched case-blind when no exact match exists) and compares it with the value:
+  two numbers as numbers (`2` and `2.00`), anything else as exact text; quote a pair whose value holds a space (`"error=Order not found."`).
+  A failure shows the status, the first 300 characters of the body and the request: `expected 200, got 404: {"error":"Order not found."}
+  (GET 0/rest/UsrOrderService/GetOrder?number=none as UsrTestManager)`.
+- **Keeping a field.** `remember <field> as $name` at the end of an `http` line keeps the field of the answer in a case variable for the lines
+  after it, as `remember-record` keeps an Id: `http GET 0/odata/UsrOrder($O) expect 200 remember UsrNumber as $num`, then
+  `http GET 0/rest/UsrOrderService/GetOrder?number=$num ...`. An answer without the field fails the line. Not on a `parallel` line.
+- **Values.** `$name` is substituted in the path, in the body (inside its strings too: the body is one text) and in an unquoted expected value.
+  A relative date works there as in a `Column=Value` list (see "Values"); in a body it is a JSON string that is exactly `"today+30"`.
+
+**Parallel.** `parallel <N> http <request>` (N from 1 to 100) opens N sessions of the user, one per thread, each signed in on its own, waits
+until all are signed in, then sends the N requests at once; `{i}` in the path, the body and the expected values is the thread's number, 1 to
+N. The line is one request per thread, not a block of steps: one line stays one validated command, and the race a rule must survive is one
+write against another. The answers are kept, in thread order, for the `check-parallel` lines after it. `expect` is optional here; with it
+(and with `json`) every thread must meet it, and the line fails listing the threads that did not (`2 of 20 thread(s) failed: thread 7:
+expected 201, got 500: ...`). The report carries one line per `parallel`: `note: parallel: line 4: 20 thread(s), 201 x18, 500 x2, 840 ms`.
+
+```
+use UsrTestManager
+parallel 20 http POST 0/odata/UsrOrderLine as UsrTestManager body {"UsrOrderId": "$order", "UsrAmount": 60, "UsrName": "UsrTest {i}"}
+check-parallel count 201 le 10                 # the ceiling held: at most 600 of 1000 was let in
+check-parallel count 500 ge 10                 # the rest refused, with the reason (the first such answer is quoted on failure)
+check-parallel distinct UsrNumber              # every saved line got its own number
+check-parallel matches UsrNumber "^L-\d+$"
+delete-record UsrOrderLine UsrName starts with UsrTest
+```
+
+- `check-parallel count <status> <op> <n>` counts the answers with that status; on failure it lists the statuses and quotes the first answer
+  of another status.
+- `check-parallel distinct <field>` and `matches <field> "<regex>"` read the field of every 2xx answer (an OData insert answers 201 with the
+  saved record, the columns a listener set included); a 2xx answer without the field fails, and so does a run with no 2xx answer at all.
+  The regex is compiled at validation.
+- A refusal a unique index makes on PostgreSQL reads `23505: <text in the database server's locale> "<index name>"` (P-4.7): match the
+  index name or `23505`, never the words, wherever a refusal text is asserted (`expect error`, `json`). The race itself is why the guard is
+  needed: an OData insert runs in no transaction (P-4.6), so a read-check-insert listener lets parallel writers past a ceiling.
+- The records a `parallel` insert made have no alias: remove them with `delete-record` (which the case still runs after a failure).
+
+**The login retry.** For a few seconds after an application restart IIS answers a login, and the first request of a session signed in
+before the restart, with its redirect to the login page ("Object moved", 302) or 401.1 (both pilots met it; an install alone did not provoke it, P-6.8). A login that meets it is tried again up to 3
+times, 2 s apart; a signed-in session whose request meets it signs in again once and repeats the request. An `http` step's own 401 with a
+service's JSON is an answer, never retried. The run logs one line the first time per user, the case's report lists
+`note: login retried: <user>: ...`, and a case that passed reads `PASS (login retried)` instead of `PASS`.
 
 ## Element Types
 
@@ -850,6 +953,15 @@ Values cross command layers as text. Dates accept `yyyy-MM-ddTHH:mm:ss`, `yyyy-M
 | Stage | Text, Lookup, Stage |
 
 Boolean literals are exactly `true` or `false`; numbers use invariant decimal syntax.
+
+A relative date is an unquoted value that is exactly `today`, `today+<n>` or `today-<n>`: at run time it becomes the ISO date
+(`2026-12-08`) of the machine that runs the case, in a `Column=Value` list (`insert UsrOrder as O set UsrDue=today+30`), a
+`check-record ... has UsrDue eq today+30`, a `check-value`, an `http` path or expected value, and as the JSON string `"today+30"` in an `http`
+body. The runner's date, not the server's: the server's `Date` header is the same UTC instant, and the date a server rule computes depends on
+the time zone it uses, which neither side reports; on a site in another time zone, near midnight, write the date. `"today"` in quotes is the word.
+A bare date (`2026-12-08`, a relative date included) in an `insert` / `update` body is written as `2026-12-08T00:00:00Z`: OData reads a date
+without a time in the user's time zone and stores the day before at 22:00 on a UTC+2 site (8.3.2, S67-T05); midnight UTC is what a date column
+holds, and `has UsrDue eq today` then reads it back as that date. An `http` body is sent as written: write the stamp there yourself.
 
 In a `Column=Value` list (`insert`, `update`, `check-record`, `remember-record`, `delete-record`) a value in double quotes is text whatever it looks like: `UsrNumber="0008640"` is the string `'0008640'` in a filter and in a body, `UsrExternalId="3842c895-..."` is a text column, not a lookup. A bare value keeps its typing (a GUID, `true`/`false`, a number); a bare `null` is JSON `null` (`UsrBaseDoc=null` and `UsrBaseDocId=null` both clear the lookup, written as `UsrBaseDocId`), and `"null"` is the word. `""` is the empty string and does not change how the other values of the list are read: `set UsrNumber="";UsrProject=$P` writes `UsrProjectId`. A `$name` inside quotes is not substituted.
 

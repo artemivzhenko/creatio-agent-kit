@@ -182,4 +182,20 @@ public interface IExecutionSession
 
     /// <summary>Saves a screenshot of the open page to <paramref name="path"/>; false when no page is open.</summary>
     Task<bool> ScreenshotAsync(string path);
+
+    /// <summary>
+    /// One request of an 'http' step (S67-T05), the answer whatever its status: as <paramref name="user"/> (null: the case's 'use' user) in that
+    /// user's session of the run, or <paramref name="anonymous"/>ly with no cookie.
+    /// </summary>
+    Task<Session.HttpAnswer> SendHttpAsync(string method, string path, string? user, bool anonymous, string? body, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The threads of a 'parallel' line: one session of its own per request, every session signed in first, then every request sent at once.
+    /// An answer per request, in order; a request that got no answer is status 0 with the error as its body.
+    /// </summary>
+    Task<IReadOnlyList<Session.HttpAnswer>> SendParallelAsync(string method, IReadOnlyList<(string Path, string? Body)> requests, string? user, bool anonymous,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>The answers of the last 'parallel' line, one per thread in thread order; 'check-parallel' reads them.</summary>
+    IList<Session.HttpAnswer> ParallelAnswers { get; }
 }

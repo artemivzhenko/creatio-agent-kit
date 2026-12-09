@@ -15,6 +15,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 
 def read_json(path: Path) -> dict:
     text = path.read_text(encoding="utf-8-sig")
@@ -264,7 +266,10 @@ def tests_init(project_file: Path, run=None) -> tuple[list[str], bool]:
     ws = Path(ws) if Path(ws).is_absolute() else base / ws
     if not (ws / "packages" / pkg).is_dir():
         raise ValueError(f"no package folder {ws / 'packages' / pkg}")
+    from creatio_schemas.push import clio_site_bin, iis_webapp_bin
+
     paths = project.get("paths") or {}
+    use_iis = not (paths.get("unitTestBin") or paths.get("platformBin"))
     lines = []
 
     def clio(args, cwd):
@@ -311,11 +316,15 @@ def tests_init(project_file: Path, run=None) -> tuple[list[str], bool]:
     # the test csproj and .build-props/env.dev-nf.props read the binaries from clio's layout; a copy, not a link: a clio
     # command that refreshes .application must never delete inside a platform install
     app = ws / ".application" / "net-framework"
+    derived = (clio_site_bin(project) or iis_webapp_bin(project)) if use_iis else None
+    if derived:
+        lines.append(f"test binaries: derived from the site: {derived}")
+    source = paths.get("unitTestBin") or derived
     ok = True
     if (app / "core-bin" / "Terrasoft.Core.dll").is_file():
         lines.append("test binaries: exist")
-    elif paths.get("unitTestBin"):
-        source = Path(paths["unitTestBin"]) if Path(paths["unitTestBin"]).is_absolute() else base / paths["unitTestBin"]
+    elif source:
+        source = base / Path(source)
         confs = sorted(source.parent.glob("conf/bin/*/Terrasoft.Configuration.dll"), key=lambda p: p.stat().st_mtime)
         if not (source / "Terrasoft.Core.dll").is_file() or not confs:
             raise ValueError(f"{source}: no Terrasoft.Core.dll, or no conf/bin/*/Terrasoft.Configuration.dll beside it (paths.unitTestBin)")
@@ -339,14 +348,15 @@ def tests_init(project_file: Path, run=None) -> tuple[list[str], bool]:
         lines.append(f"app.config: wrote {config.read_text(encoding='utf-8').count('<bindingRedirect')} binding redirects")
 
     command = f'dotnet test "{solution}" -c dev-nf'
-    raw = json.loads(project_file.read_text(encoding="utf-8-sig"))  # the file as it is, not read_json's comment-free copy
-    updates = {("paths", "unitTests"): str(tests), ("paths", "solution"): str(solution), ("commands", "unitTests"): command}
-    changed = [f"{a}.{b}" for (a, b), v in updates.items() if (raw.get(a) or {}).get(b) != v]
-    if changed:
-        for (a, b), v in updates.items():
-            raw.setdefault(a, {})[b] = v
-        project_file.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    lines.append("project.json: " + (f"set {', '.join(changed)}" if changed else "up to date"))
+    if ok and not derived:
+        raw = json.loads(project_file.read_text(encoding="utf-8-sig"))  # the file as it is, not read_json's comment-free copy
+        updates = {("paths", "unitTests"): str(tests), ("paths", "solution"): str(solution), ("commands", "unitTests"): command}
+        changed = [f"{a}.{b}" for (a, b), v in updates.items() if (raw.get(a) or {}).get(b) != v]
+        if changed:
+            for (a, b), v in updates.items():
+                raw.setdefault(a, {})[b] = v
+            project_file.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        lines.append("project.json: " + (f"set {', '.join(changed)}" if changed else "up to date"))
     lines.append(f"run the unit tests: {command}  (it rebuilds Files/Bin/{pkg}.dll against these binaries: "
                  "push with `push.py --build`)")
     return lines, ok

@@ -142,6 +142,7 @@ ReadItems,read,Read the line items,Recalc
 - Parameters use `param,Name,Type,Direction,Default` and the types and directions of `param add`. A default is stored as
   `param add --default` stores it (see "Parameter defaults"): a reference such as `{Element:Read.Parameter:ResultRowsCount}`
   is an expression and may name an element of a later row; a text constant goes to the resources.
+- `rights,run,<Role>` (one row per role, anywhere in the block) lets the role start the process: `apply` writes the binding `SysProcessSchemaOperationRight_<Code>` into the package (the same package as the process; `data.py proc-rights` is the CLI form). A role is a GUID, All employees / All portal users / System administrators or, with `-e`, a role on the site; an unknown role stops the file. The platform also lets everyone start a process while All employees hold `CanRunBusinessProcesses` (fact P-1.19): the row restricts only after that operation is taken from the role.
 - Elements use `Code,Kind,Caption,Next,Params`. Write `Next` as a target code or as
   `A?<condition> | B`, where the final branch is the default. A parallel gateway uses unconditional targets joined by
   ` | `. A join has several incoming branches and one target in its own `Next`. Leave `Next` empty on `end` and `finish` rows.
@@ -159,7 +160,7 @@ ReadItems,read,Read the line items,Recalc
 | `wait` | `signal=<Message>`, `timer=<StartOffset>` (the value used by `element add --kind catchTimer --set StartOffset=<value>`), or `entity=<Object>` with optional `on`, `columns`, `filter`. A record-change wait stops at dry-run unless the file declares a signal start on that same object. The wait binds its `RecordId` to the signal start's `RecordId`. |
 | `throw` | `signal=<Message>` emits the named signal for a `wait signal=` row. |
 | `signal` | `entity`, `on`, `columns`, `filter` |
-| `timer` | `cron` |
+| `timer` | `cron` and optional `zone` (Windows time zone ID, default `UTC`). `zone="server"` requires `-e` and a configured server time zone in `SysSettings`. |
 | `read`, `delete` | `entity`, `filter`; `read` also `collection=N` (read a collection, the first N records; `collection=` reads all) |
 | `add`, `modify` | `entity` and column assignments. `modify` also accepts `filter`. |
 | `formula` | `expr`, `result` |
@@ -167,6 +168,11 @@ ReadItems,read,Read the line items,Recalc
 | `sub` | `calls` and called process parameter assignments |
 | `foreach` | `collection`, `calls` and the per-item values of the called process's parameters, e.g. `Loop,foreach,For each item,Next,collection={Element:Read.Parameter:ResultCompositeObjectList};calls=UsrChild_Process;Name={Element:Read.Parameter:ResultCompositeObjectList.Parameter:UsrName}` over a `read` row with `collection=N` |
 | `script` | `file`, relative to the DSL file |
+
+To run a timer-started process by hand in a test, use the MCP tool `fire_timer` with the
+process name, an empty record ID and `delay=20`. This moves the next firing once and the
+cron schedule resumes afterward (P-2.27 and P-8.23). `RunProcess` refuses a process whose
+only start is a timer.
 
 ```text
 Split,parallel,,WaitSignal | WaitTimer

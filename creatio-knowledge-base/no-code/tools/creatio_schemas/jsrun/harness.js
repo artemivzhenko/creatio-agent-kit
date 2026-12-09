@@ -19,9 +19,23 @@ const Ext = {create(name, ...args) {
 }};
 const Terrasoft = stub;
 const Creatio = stub;
+// @creatio-devkit/common: HttpClientService answers from input.http ("POST /rest/S/M": {status, body}; default 200 {}),
+// a status of 400 or more is thrown as the service does ({status, error: body}); every call is recorded as a request
+function http(method, url, body) {
+    output.requests.push({type: "http", method, url, ...(body === undefined ? {} : {body})});
+    const answer = (input.http ?? {})[method + " " + url] ?? {status: 200, body: {}};
+    if ((answer.status ?? 200) >= 400) throw {status: answer.status, error: answer.body};
+    return {status: answer.status ?? 200, body: answer.body};
+}
+const sdk = new Proxy({HttpClientService: class {
+    async get(url) { return http("GET", url); }
+    async post(url, body) { return http("POST", url, body); }
+    async put(url, body) { return http("PUT", url, body); }
+    async delete(url) { return http("DELETE", url); }
+}}, {get: (target, key) => key in target ? target[key] : key === "then" ? undefined : stub});
 let schema;
 function define(name, deps, factory) {
-    schema = factory(...deps.map(dep => ({Ext, Terrasoft, Creatio})[dep] || stub));
+    schema = factory(...deps.map(dep => ({Ext, Terrasoft, Creatio, "@creatio-devkit/common": sdk})[dep] || stub));
 }
 async function run() {
     if (kind === "handler") {

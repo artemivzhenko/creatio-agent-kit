@@ -49,7 +49,10 @@ Each case prints `ok` or `FAIL`. Any failed expectation or thrown error exits wi
 requests omit `$context`. An undefined return value omits `result`.
 
 There is no DOM or server connection. `executeRequest` records the payload and resolves to the
-entry in `responses` keyed by request type, or `{}` if omitted. `next.handle` resolves to the
+entry in `responses` keyed by request type, or `{}` if omitted. A page that imports `@creatio-devkit/common` gets an `sdk` whose
+`HttpClientService` (`get`, `post`, `put`, `delete`) records `{type: "http", method, url, body}` among the requests and answers
+from the case's `"http": {"POST /rest/UsrOrderService/Approve": {"status": 409, "body": {"error": ".."}}}` (default 200 with `{}`);
+a status of 400 or more is thrown as `{status, error: body}`, as the service does. `next.handle` resolves to the
 request it receives. `Ext.create` records the name and arguments and returns an empty object.
 
 ## A page for an object that exists
@@ -97,6 +100,64 @@ edit changes (`set-value`, `grid-caption`) are rendered again, and a new attribu
 `#ResourceString(<code>)#` in the column, the `B2` entry, the text in each culture given (`<Column>`: the code, the path or the part after
 `<DS>_`). `resources.py set <package> <Page> <Key> ...` on a Freedom page writes the same form, `LocalizableStrings.<Key>.Value` with its
 `B2` entry (D95: a plain key is never shown); `Caption` and dotted keys stay as they are.
+
+## A list page: its own columns, quick filters, sorting, the template's elements
+
+A list page (`new --template list`, parent `ListPageV2Template`; the 8.3.2 designer's `ListPageV3Template` alike) inherits the grid
+`DataTable` (a `crt.DataGrid` over the `Items` collection of `PDS`) and the filter bar `LeftFilterContainerInner` from its template.
+The verbs write the page's own operations in the shape of an 8.3.2 site export of a list page (`tests/fixtures/UsrListProbe`):
+
+- `list-columns <package> <Page> --columns UsrNumber,UsrAccount,UsrStatus,UsrStartDate,UsrEndDate,UsrTotalAmount,UsrOwner
+  [--captions UsrNumber="No." ..] [--widths UsrNumber=120 ..] [--culture en-US]` replaces the columns: a `merge` of `DataTable` with
+  `columns` (`PDS_<Column>`, `#ResourceString(PDS_<Column>)#`, the designer's `dataValueType`, a lookup's `referenceSchemaName`), the
+  `PDS_<Column>` paths under `["attributes", "Items", "viewModelConfig", "attributes"]` (a dropped column's path removed), a page
+  string per caption (default: the column's caption). A column the page had keeps its id and its other keys (`readonly`, `width`).
+- `add-quick-filter <package> <Page> <Column> [--name ..] [--caption en-US=".." ..]` inserts a `crt.QuickFilter`
+  (`QuickFilterBy<Column>`) into the filter bar: `filterType: lookup` for a lookup column (multi-select is built in), `date-range`
+  for a date; `_filterOptions` expose `<Name>_Items` to `Items` on the column, `from` is `<Name>_Value`; the caption is the page string
+  `<Name>_config_caption`. `<Name>_Items` is registered in `["attributes", "Items", "modelConfig"]` `filterAttributes` - without it the
+  chip renders and filters nothing. A merge replaces that array, so a page without one starts it with the template's four
+  (`FolderTree_active_folder_filter`, `Items_PredefinedFilter`, `LookupQuickFilterByTag_Items`, `SearchFilter_Items`).
+  `remove-quick-filter <package> <Page> <Name|Column>` drops the chip and its entry.
+- `sort <package> <Page> <Column> asc|desc` writes `sortingConfig` (`attributeName: ItemsSorting`, `default: [{direction, columnName}]`)
+  into the same `modelConfig` merge; `sort <package> <Page> --none` drops the page's own (the template's applies).
+- The template's elements (`AddButton`, `DataImportButton`, `MenuItem_ImportFromExcel`, `DataTable`, `FolderTree`, `Dashboards`, ...;
+  `catalog.TEMPLATE_NAMES`) are addressable: `set-value` writes a `merge` op of the element by name (once; later values go into it),
+  `remove` a `remove` op. `inspect` lists them with what the page does to each, then its own inserts.
+
+`describe item <pkg> <Page> columns|filters|sorting` reads them back (`filters` says when a chip is not registered); `audit` prints
+`list page: DataTable has no columns (pages.py list-columns)` for a list page that shows only the template's columns.
+
+## A form's actions: a button that calls a service, handlers, deps, attributes, a label, a grid column
+
+- `add-button <package> <Page> <Name> --caption en-US="Approve" [--parent SideAreaProfileContainer] [--style primary]
+  [--service <Service>/<Method> [--param number=$UsrNumber ..] [--confirm "Comment"] [--refresh]] [--visible-when <attribute>]`
+  inserts a `crt.Button` (caption the page string `<Name>_caption`, `visible` bound to the attribute given) whose click is
+  `usr.<Name>Request`. With `--service` the handler of that request is written from the template
+  `creatio_schemas/page/assets/service_button_handler.js`: it posts `{<param>: <value>, ..}` to `/rest/<Service>/<Method>`
+  through `sdk.HttpClientService` (`@creatio-devkit/common` added to `SCHEMA_DEPS` as `sdk`, or the name the page already gives
+  it); `$Attr` reads a page attribute, `$Attr.value` a lookup's id, anything else is a literal; no `--param` sends
+  `recordId: $Id`. A refused call (a 4xx with `{"error": ".."}`, or a 200 whose body has `error`) shows the reason in a
+  `crt.ShowDialogRequest`; `--refresh` reloads the page's data source after success. `--confirm "Comment"` puts a required
+  `crt.Input` `<Name>Input` beside the button, bound to the page attribute `<Name>Comment`: an empty one stops the click with the
+  string `<Name>_required`, the text goes as `comment` and is cleared after success. Without `--service` the button only sends
+  its request: add its handler with `add-handler`. The page never computes a money value: the server answers it.
+- `add-handler <package> <Page> <request> --from <file.js>` appends `{request, handler: <the file's function>}` to the
+  handlers array in the indentation of the items before it (every other byte of the body kept); a request the page handles
+  already is refused.
+- `add-dep <package> <Page> <module> <alias>` adds the module to `SCHEMA_DEPS` and the alias to `SCHEMA_ARGS`; a module the
+  page has answers its alias and writes nothing.
+- `set-attribute <package> <Page> <Name> --value <json>` sets `{"value": ..}` where the page declares the attribute, else in a
+  new `merge` of `["attributes"]`.
+- `add-label <package> <Page> <Name> --text en-US=".." [--parent ..] [--style body|caption|headline-1 ..]` inserts a `crt.Label`
+  whose caption is the page string `<Name>_caption`.
+- `grid-column <package> <Page> <Grid> <Column> [--readonly | --editable] [--width N] [--caption en-US=".." ..]` changes one
+  item of the `columns` the page writes for a grid (its insert, or its merge from `list-columns` / `extend-grid`):
+  `--readonly` sets `readonly: true`, `--editable` drops it.
+
+`describe item <pkg> <Page> deps` lists the modules and their names, `attributes` shows `value=` for an attribute with a value;
+`audit` prints `money arithmetic in a page: handler <request> ...` for a handler that multiplies or divides page attributes and
+rounds the result (`toFixed`, `Math.round`).
 
 ## A resource string as an element value
 
@@ -164,6 +225,19 @@ python pages.py add-detail <package> <Page> <Name> --entity UsrOrderItem --maste
                            [--tab <Tab>] [--before <Element>] [--editable] [--add-button] [--caption en-US="Order items" ..] [--env <env>]
 python pages.py extend-grid <package> <Page> <Grid> --columns UsrPrice [--from-layer <Package>] [-e <env>]
 python pages.py grid-caption <package> <Page> <Grid> <Column> en-US="Amount" [uk-UA=".."]
+python pages.py list-columns <package> <Page> --columns UsrNumber,UsrStatus [--captions UsrNumber="No." ..] [--widths UsrNumber=120 ..]
+                             [--culture en-US]
+python pages.py add-quick-filter <package> <Page> <Column> [--name QuickFilterByUsrStatus] [--caption en-US="Status" ..]
+python pages.py remove-quick-filter <package> <Page> <Name|Column>
+python pages.py sort      <package> <Page> <Column> asc|desc | --none
+python pages.py add-button <package> <Page> <Name> --caption en-US="Approve" [--parent <Container>] [--style default|primary|accent|..]
+                           [--service <Service>/<Method> [--param number=$UsrNumber ..] [--confirm "Comment"] [--refresh]]
+                           [--visible-when <attribute>]
+python pages.py add-handler <package> <Page> <request> --from <file.js>
+python pages.py add-dep   <package> <Page> <module> <alias>
+python pages.py set-attribute <package> <Page> <Name> --value <json>
+python pages.py add-label <package> <Page> <Name> --text en-US=".." [--parent <Container>] [--style body|caption|..]
+python pages.py grid-column <package> <Page> <Grid> <Column> [--readonly | --editable] [--width N] [--caption en-US=".." ..]
 python pages.py set-value <package> <Page> <Element> <Property|a.b.c> <Value> [--text "Caption"] [--culture en-US]
 python pages.py remove    <package> <Page> <Element>
 python pages.py validate  <package> <Page>
@@ -184,11 +258,21 @@ python pages.py from-schema <package> <Page> [--name UsrOrderForm] [--out Config
 | `run-handler` | run a Freedom UI handler from the working copy in Node |
 | `add-field` | a field bound to a column of the page's object |
 | `add-grid` | a grid listing another object's records |
-| `add-detail` | the Freedom designer's detail: ExpansionPanel, toolbar, DataGrid and main-DS dependency |
+| `add-detail` | the Freedom designer's detail: ExpansionPanel, toolbar, DataGrid and main- DS dependency |
 | `extend-grid` | add columns to a grid defined by a lower layer (merge columns, attributes and DS paths) |
 | `grid-caption` | a grid column's caption as a page string, in each culture given |
+| `list-columns` | a list page's own DataTable columns, replaced: captions as page strings |
+| `add-quick-filter` | a lookup or date quick filter on a list page, registered on Items |
+| `remove-quick-filter` |  drop a quick filter and its filterAttributes entry |
+| `sort` | a list page's default sorting; --none clears the page's own |
+| `add-button` | a button; --service: its handler posts the record to a REST service |
+| `add-handler` | a handler for a request, its function read from a file |
+| `add-dep` | a SCHEMA_DEPS module and its SCHEMA_ARGS name |
+| `set-attribute` | a page attribute with a value |
+| `add-label` | a crt.Label with its page string |
+| `grid-column` | one column of a grid the page writes columns for: readonly, width, caption |
 | `set-value` | one property of an element; a #ResourceString(Key)# value gets its B2 entry and string |
-| `remove` | drop an element with its attribute and data source |
+| `remove` | drop an element with its attribute and data source; a template's element gets a remove op |
 | `audit` | what makes the page slow: counts over thresholds; exit code 1 on any finding |
 | `from-schema` | the UI test utility's page file, from the page schema |
 <!-- commands:end -->
@@ -332,7 +416,5 @@ empty for an object outside the workspace, 87 elements hidden by their page.
 
 ## Not covered
 
-Tab containers and new containers (an expansion panel only as `add-grid --panel`); moving or resizing an element; the
-list page's columns (`PageSchema.create(..., "list")` writes the empty list page clio's `create-page`
-writes; `PageSchema.create(..., "form")` the empty form page - both byte for byte, used by
-`tools/scaffold`); handlers.
+Tab containers and new containers (an expansion panel only as `add-grid --panel`); moving or resizing an element;
+editing or removing a handler (`add-handler` appends only). A list page in the object form (`viewModelConfig`) is refused by the list verbs.

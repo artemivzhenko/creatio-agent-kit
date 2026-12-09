@@ -50,13 +50,63 @@ public sealed class ConfigurationLoader
 
         try
         {
-            return JsonSerializer.Deserialize<T>(json, SerializerOptions)
+            var configuration = JsonSerializer.Deserialize<T>(json, SerializerOptions)
                    ?? throw new InvalidOperationException("Configuration file '" + path + "' deserialized to null.");
+            if (configuration is EnvironmentConfig environment)
+            {
+                LoadUserPasswords(environment, path);
+            }
+            return configuration;
         }
         catch (JsonException ex)
         {
             throw new InvalidOperationException(
                 "Configuration file '" + path + "' is not valid JSON for " + typeof(T).Name + ": " + ex.Message, ex);
+        }
+    }
+
+    private static void LoadUserPasswords(EnvironmentConfig environment, string configPath)
+    {
+        var externalUsers = environment.Users.Where(user => user.Password == "@file").ToArray();
+        if (externalUsers.Length == 0)
+        {
+            return;
+        }
+
+        var overridePath = System.Environment.GetEnvironmentVariable("CREATIO_TESTS_USERS_FILE");
+        var path = string.IsNullOrWhiteSpace(overridePath)
+            ? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(configPath))!, environment.UsersFile)
+            : overridePath;
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException("UsersFile (CREATIO_TESTS_USERS_FILE) was not found: " + path, path);
+        }
+
+        Dictionary<string, JsonElement>? entries;
+        try
+        {
+            entries = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(path), SerializerOptions);
+        }
+        catch (JsonException)
+        {
+            throw new InvalidOperationException("UsersFile must contain a JSON object keyed by login.");
+        }
+
+        foreach (var user in externalUsers)
+        {
+            if (entries is null || !entries.TryGetValue(user.Username, out var entry))
+            {
+                throw new InvalidOperationException("UsersFile has no entry for login '" + user.Username + "'.");
+            }
+            if (entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("password", out var password))
+            {
+                entry = password;
+            }
+            if (entry.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(entry.GetString()))
+            {
+                throw new InvalidOperationException("UsersFile has no password for login '" + user.Username + "'.");
+            }
+            user.Password = entry.GetString()!;
         }
     }
 

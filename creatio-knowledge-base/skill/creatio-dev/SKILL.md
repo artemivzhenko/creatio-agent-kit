@@ -1,7 +1,7 @@
 ---
 name: creatio-dev
 description: The dev role of the Creatio author/dev/tester loop - read project.json, the task folder and plan.md the author wrote, run the preconditions, build the package artifacts with the knowledge base toolkits as the plan's artifacts table says, push, probe, run the unit tests, report to the author; fix the rows a report names. Use for "dev", "build the plan", "implement plan.md", "fix the report rows".
-version: 5
+version: 6
 ---
 
 # Dev
@@ -39,7 +39,12 @@ Solo case (the `lite` setup profile, no author): with only a `task.md` and a `pr
    `Package` cell (the author took it from [creatio-architecture](../creatio-architecture/SKILL.md)); a cell you believe
    wrong is a question to the author, not a silent move. A new object's `Rights` cell in the plan is part of the build: bind its `SysEntitySchemaOperationRight` data, or keep the `inherits` note. Use the toolkits, not hand-written metadata: `recipe("get", "tools/objects")`,
    `tools/pages`, `tools/rules`, `tools/process`, `tools/sqlscripts`, `tools/dcm`,
-   `tools/usertask`. A new object, or a set of columns, is a dev DSL file applied
+   `tools/usertask`. A list page is built with `pages.py list-columns`, `add-quick-filter`, `sort` (S67-T08); a form's
+   action is `pages.py add-button --service <Service>/<Method> [--confirm ..] [--refresh]`, its handlers `add-handler`,
+   `add-dep`, `set-attribute`, a label `add-label`, one grid column `grid-column` (S67-T09) - none of these is "by hand"
+   any more; the page never computes money: the server answers the value (`page_audit` flags money arithmetic in a
+   handler). A timer process writes its zone in the DSL row (`cron="0 0 6 * * ?";zone="<Windows time zone id>"`,
+   default `UTC`; S67-T10); a timer-started process is run by hand with `fire_timer`, never by moving its trigger. A new object, or a set of columns, is a dev DSL file applied
    with `objects.py apply` (format: `tools/objects` README); a single later change is an `objects.py column` command. A task's structure is a project folder (`objects/`, `rules/`, `processes/` of dev DSL files) applied as one unit: `project.py apply <pkg> <folder> --dry-run`, then `--push -e <env>` (one report, one push; `tools/project` README).
    Use `describe("schema")` / `describe("item")` before reading any file. When the project has `paths.architecture`, `describe.py arch-place <config> <kind> <name>` confirms the plan's `Package` cell. A new object with its
    lookup, seed rows and pages starts with `tools/scaffold` (`scaffold.py entity <pkg> <Object> --caption ...
@@ -75,9 +80,19 @@ Solo case (the `lite` setup profile, no author): with only a `task.md` and a `pr
    asking before every compile (`project.json` is the consent), the browser-first verification preference and
    `page-smoke` in place of the tester's tiers, OData as a last resort (the backend tier is OData by design).
 3. **Push.** `python no-code/tools/push/push.py <package> -e <clioName> --probe` does the whole sequence: clears
-   the modified flag, `push-pkg`, reads the compilation log, runs `compile-package` for an assembly package (never
-   `compile-configuration`: the site's own build at push-pkg and the package build are the whole compile), probes objects
+   the modified flag, `push-pkg`, reads the compilation log, builds an assembly package with the site's `BuildPackage`
+   (the package and its dependants, ~2.5 min on 8.3.2; never `compile-configuration`, never `clio compile-package`:
+   that one runs `RebuildPackage` = the static content of every schema on the site, ~6 min, plus a restart - P-2.28,
+   P-2.33), probes objects
    and SQL scripts (a package with processes may need `env/site.py restart`); a push that stops after `push-pkg: ok` has landed: its failure line says to read the compilation log and run `push.py verify`, not to push again. `--dry-run` prints the commands; an empty `DependsOn` UId is filled by `push/push.py deps <pkg> -e <env> [--add <Package>]`. Then `probe` of anything else the plan lists (rules with values).
+
+   **The push budget (S67-T01).** A push of an assembly package with schemas costs `push-pkg` (~1.5 min) plus the
+   package build (~2.5 min) on 8.3.2: at most four pushes per task phase, the changes batched and pushed once per round
+   (a project folder is one push: `project.py apply ... --push`), never once per file; the C# compiled locally first
+   (`push.py --build`) so a push never carries a compile error. A `Files/cs`-only change needs no build (`push-pkg`
+   reloads the dll: `--skip-compile-package`); a new or changed script-task process needs the package build, so never
+   skip it when a process changed. **No full rebuild during a task:** `--full-rebuild` (`push_package(...,
+   full_rebuild=True)`) exists for the human's word only, once, at the very end of a task, never inside the loop.
    `page_audit` over a page before its push and `precommit_check` over the package before every push find what the push would only report later.
    A user made for a case (`manage-user`) gets its password from an environment variable named in `--password-env`: the password is never written into a case, a report, a card or a command line.
 4. **Done.** Report to the author: what was built (the artifacts table with what was really built by which tool, or by
@@ -87,6 +102,21 @@ Solo case (the `lite` setup profile, no author): with only a `task.md` and a `pr
    a bug - fix it, push, probe, report what changed. A `fail` that reveals something the plan did not think of is a
    question to the author - ask it in your report before changing the plan's behaviour. Never edit a report, never
    argue with evidence, never fix the test. Never edit `plan.md` or its acceptance criteria: they are frozen by hash, and a changed row is refused (`acceptance criteria changed since the plan was frozen`).
+
+## Repair: a fix is a package change, a regression test and a `verify_pushed` line
+
+A defect on the site (a missing right, a missing index, a script that is not idempotent, a wrong value) is repaired in
+the **package**: the rights binding, the index in the object schema or a SQL script, the hardened script - then pushed,
+then a regression case written for it (the tester's tiers), then `verify_pushed` run. From S67-T06 `verify_pushed`
+compares more than schemas: every SQL script (body md5 against the site), every index the schemas and scripts declare
+(against `pg_indexes`), every rights binding (against the live rows), and the push runs the same comparison as the step
+`site matches package` (`--strict` makes a `site-only` finding a stop; the summary reads `N same, M not; scripts a/b,
+indexes c/d, rights e/f`; record rights `Sys<Object>Right` are data, not package - a repair of them is proved by the `rights`
+tier, not by this line). A report, a `REPAIR.md` or a hand-over may say
+"installed" or "the reinstall repeats it" **only with those lines pasted under the claim, all `same`**. Hand-run SQL on
+the site is a stopgap: it is allowed to unblock, it is named in the report as debt with the package change that
+replaces it, and a `site-only` line in `verify_pushed` is exactly that debt. (The pilot's Phase 3: both sides repaired
+by SQL, wrote "a reinstall repeats it", and the reinstall did not.)
 
 ## Values you must not invent
 
@@ -99,7 +129,7 @@ package or in Custom, or a push whose changes are not visible - `schema_layers`;
 `process("runs", record=)`; what my edit changed - `diff("schema")`; which lookup value or schema a GUID is -
 `find("uid")`, which lookup holds a status - `find("lookups")`; the rows a lookup holds on the site - `records("lookup")`;
 records of an object with their lookups named - `records("sample")`, its columns - `describe_table`; text inside schemas - `find("text")`; a column's writers
-- `uses("sets")` (when it lands). A process script body is changed with `proc.py script set`, never by a patch over
+- `uses("sets")`. A process script body is changed with `proc.py script set`, never by a patch over
 the JSON. A process whose only start is a timer has no run until it fires and `process("run")` refuses it: `process("timers")` lists its start trigger and `fire_timer` (dev sites only) moves it to now + N s, firing it with an empty record. SQL is for what no tool answers, and a writing statement needs `write=true`. One record written or changed from a tool is `env_call POST|PATCH|DELETE odata/<Object>` (`env/call.py` on the CLI); `records("odata")` reads; a table with no object is read with `env_sql`; a backend case's `seed` line (dev-only) writes a fixture row, `records("fixture")` gives its shape.
 
 No tool answers? Call `report_gap(kind, need, instead, script=, text=, task=)` before you go around it: `missing` before

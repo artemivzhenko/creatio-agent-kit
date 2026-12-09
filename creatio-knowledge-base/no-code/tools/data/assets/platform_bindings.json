@@ -506,6 +506,96 @@
      "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
     }
    }
+  },
+  "SysAdminOperationGrantee": {
+   "uid": "3987bdc6-38bb-4b41-bcf7-90bb3995117a",
+   "columns": {
+    "Id": {
+     "UId": "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+     "S2": "23018567-a13c-4320-8687-fd6f9e3699bd"
+    },
+    "CreatedOn": {
+     "UId": "e80190a5-03b2-4095-90f7-a193a960adee",
+     "S2": "d21e9ef4-c064-4012-b286-fa1a8171da44"
+    },
+    "CreatedBy": {
+     "UId": "ebf6bb93-8aa6-4a01-900d-c6ea67affe21",
+     "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+    },
+    "ModifiedOn": {
+     "UId": "9928edec-4272-425a-93bb-48743fee4b04",
+     "S2": "d21e9ef4-c064-4012-b286-fa1a8171da44"
+    },
+    "ModifiedBy": {
+     "UId": "3015559e-cbc6-406a-88af-07f7930be832",
+     "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+    },
+    "SysAdminOperation": {
+     "UId": "a64eb826-4dc1-45fb-a5ac-d768275eb719",
+     "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+    },
+    "SysAdminUnit": {
+     "UId": "423b165f-9759-437b-b532-95ef1b78063b",
+     "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+    },
+    "CanExecute": {
+     "UId": "e1f978af-3b07-4c9f-a422-c6170cd1b1a4",
+     "S2": "90b65bf8-0ffc-4141-8779-2420877af907"
+    },
+    "Position": {
+     "UId": "9d032101-3db5-4bba-ab16-294104cd15ad",
+     "S2": "6b6b74e2-820d-490e-a017-2b73d4ccf2b0"
+    },
+    "ProcessListeners": {
+     "UId": "3fabd836-6a53-4d8d-9069-6df88d9dae1e",
+     "S2": "6b6b74e2-820d-490e-a017-2b73d4ccf2b0"
+    }
+   }
+  },
+  "SysProcessSchemaOperationRight": {
+   "uid": "233adfa4-bbbc-d8e9-7a9d-807e70d5b573",
+   "columns": {
+    "Id": {
+     "UId": "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+     "S2": "23018567-a13c-4320-8687-fd6f9e3699bd"
+    },
+    "CreatedOn": {
+     "UId": "e80190a5-03b2-4095-90f7-a193a960adee",
+     "S2": "d21e9ef4-c064-4012-b286-fa1a8171da44"
+    },
+    "CreatedBy": {
+     "UId": "ebf6bb93-8aa6-4a01-900d-c6ea67affe21",
+     "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+    },
+    "ModifiedOn": {
+     "UId": "9928edec-4272-425a-93bb-48743fee4b04",
+     "S2": "d21e9ef4-c064-4012-b286-fa1a8171da44"
+    },
+    "ModifiedBy": {
+     "UId": "3015559e-cbc6-406a-88af-07f7930be832",
+     "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+    },
+    "ProcessListeners": {
+     "UId": "3fabd836-6a53-4d8d-9069-6df88d9dae1e",
+     "S2": "6b6b74e2-820d-490e-a017-2b73d4ccf2b0"
+    },
+    "Position": {
+     "UId": "a72532ba-4755-4b2f-8079-c382ae6d0e9a",
+     "S2": "6b6b74e2-820d-490e-a017-2b73d4ccf2b0"
+    },
+    "SysAdminUnit": {
+     "UId": "d27e9964-a7a6-46dd-9f9a-7cb470c33b98",
+     "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+    },
+    "RootProcessSchemaUId": {
+     "UId": "8032e852-4c4f-511a-0406-7ecf2435e3b0",
+     "S2": "23018567-a13c-4320-8687-fd6f9e3699bd"
+    },
+    "CanExecute": {
+     "UId": "9cc217f6-e413-7eb2-6a30-f75a56f07a5e",
+     "S2": "90b65bf8-0ffc-4141-8779-2420877af907"
+    }
+   }
   }
  }
 }

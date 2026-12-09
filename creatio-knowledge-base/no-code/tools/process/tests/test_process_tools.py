@@ -847,6 +847,43 @@ def test_apply_stamps_the_projects_platform_version_and_takes_both_task_key_form
         assert props["CreatedInVersion"] == "8.3.2.0", props
 
 
+def test_apply_timer_zone_and_missing_server_setting():
+    from contextlib import redirect_stderr, redirect_stdout
+    from io import StringIO
+    from unittest.mock import patch
+
+    import proc
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = _apply_package(root)
+        source = root / "UsrTimer.process.toon"
+        command = ["apply", str(pkg), str(source), "-e", "dev"]
+        header = "UsrTimer,Timer,[PROJ-1] timer\nStart,timer,Timer,End,cron=0 0 6 * * ?"
+        for suffix, stored in (("", "UTC"), (';zone="GMT Standard Time"', "GMT Standard Time"),
+                               (";zone=server", "GMT Standard Time")):
+            source.write_text(header + suffix + "\nEnd,end\n", encoding="utf-8")
+            with patch("creatio_schemas.clio.Clio.execute_sql_rows", return_value=[{"Zone": "GMT Standard Time"}]) as sql:
+                with redirect_stdout(StringIO()):
+                    assert proc.main(command) == 0
+                if suffix == ";zone=server":
+                    assert "SysSettings" in sql.call_args.args[0]
+                else:
+                    sql.assert_not_called()
+            timer = next(el for el in ProcessSchema(pkg, "UsrTimer").nodes() if el["A2"] == "Start")
+            assert (timer["PS1"], timer["PS6"]) == ("0 0 6 * * ?", stored)
+
+        before = _package_bytes(pkg)
+        for suffix, extra, rows in ((";zone=server", [], []),
+                                    (";zone=server", [], [{"Zone": "UTC"}, {"Zone": "GMT Standard Time"}]),
+                                    (";zone=server", ["--no-resolve"], []),
+                                    (";zone=", [], [])):
+            source.write_text(header + suffix + "\nEnd,end\n", encoding="utf-8")
+            with patch("creatio_schemas.clio.Clio.execute_sql_rows", return_value=rows), redirect_stderr(StringIO()) as err:
+                assert proc.main(command + ["--dry-run", *extra]) == 1
+            assert "Windows time zone ID" in err.getvalue() and _package_bytes(pkg) == before
+
+
 def test_apply_builds_the_story_process_and_reapplies_it():
     from contextlib import redirect_stdout
     from io import StringIO
@@ -895,6 +932,44 @@ def test_apply_builds_the_story_process_and_reapplies_it():
             assert proc.main(["apply", str(pkg), str(changed)]) == 0
         assert "~ flow Decide -> Approve" in output.getvalue()
         assert " > 20000" in ProcessSchema(pkg, name).describe()
+
+
+def test_apply_rights_row_writes_the_process_right_binding_and_stops_on_an_unknown_role():
+    from contextlib import redirect_stdout
+    from io import StringIO
+
+    import proc
+    from creatio_schemas.data import DataBinding
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = _apply_package(root)
+        text = (HERE / "fixtures" / "UsrContractApproval.process.toon").read_text(encoding="utf-8")
+        name = "UsrContractApproval_Process"
+        binding = "SysProcessSchemaOperationRight_" + name
+        bad = root / "bad.process.toon"
+        bad.write_text(text + "rights,run,Contract managers\n", encoding="utf-8")
+        before = _package_bytes(pkg)
+        from contextlib import redirect_stderr
+        with redirect_stderr(StringIO()) as err:
+            assert proc.main(["apply", str(pkg), str(bad), "--dry-run"]) == 1  # a stop, nothing written
+        assert "Contract managers" in err.getvalue()
+        assert _package_bytes(pkg) == before
+        good = root / "good.process.toon"
+        good.write_text(text + "rights,run,All employees\nrights,run,System administrators\n", encoding="utf-8")
+        with redirect_stdout(StringIO()) as out:
+            assert proc.main(["apply", str(pkg), str(good), "--dry-run"]) == 0
+        assert f"+ rights {name} run All employees" in out.getvalue() and _package_bytes(pkg) == before
+        with redirect_stdout(StringIO()):
+            assert proc.main(["apply", str(pkg), str(good)]) == 0
+        rows = DataBinding(pkg, binding).rows()
+        assert [r["SysAdminUnit"] for r in rows] == ["a29a3ba5-4b0d-de11-9a51-005056c00008", "83a43ebc-f36b-1410-298d-001e8c82bcad"]
+        assert all(r["CanExecute"] is True and r["RootProcessSchemaUId"] == ProcessSchema(pkg, name).descriptor.data["UId"] for r in rows)
+        before = _package_bytes(pkg)
+        with redirect_stdout(StringIO()) as out:
+            assert proc.main(["apply", str(pkg), str(good)]) == 0
+        assert all(line.startswith("= ") for line in out.getvalue().splitlines()), out.getvalue()
+        assert _package_bytes(pkg) == before  # a second apply is a diff of nothing
 
 
 def test_apply_defaults_the_end_caption_and_preserves_an_explicit_caption():

@@ -1,0 +1,25 @@
+{
+  "name": "UsrKRenewalReminder_ManualProcess",
+  "parameters": [
+    {
+      "code": "ScannedCount",
+      "type": "Integer",
+      "direction": "out"
+    },
+    {
+      "code": "CreatedCount",
+      "type": "Integer",
+      "direction": "out"
+    },
+    {
+      "code": "SkippedExistingCount",
+      "type": "Integer",
+      "direction": "out"
+    },
+    {
+      "code": "SummaryMessage",
+      "type": "Text",
+      "direction": "out"
+    }
+  ]
+}

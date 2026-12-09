@@ -8,6 +8,11 @@
                               [--cultures en-US,ru-RU] [--rows rows.json] [--env dev] [--dry-run]
     python data.py lookup-register <package> <Object> [--caption ..] [--page <PageSchema>] [--cultures en-US] [--dry-run]
     python data.py rights     <package> <Object> --role "All employees" [--role ..] [--read] [--append] [--edit] [--delete] [--env dev] [--dry-run]
+    python data.py section    <package> --entity UsrOrder --caption en-US="Orders" [--list-page UsrOrder_ListPage] [--form-page UsrOrder_FormPage]
+                              [--workplace en-US="Orders" --roles "System administrators" | --existing-workplace <NameOrGuid>]
+                              [--icon <file.svg>] [--env dev] [--ids <json>] [--dry-run]
+    python data.py sysop      <package> <binding> --role "All employees" [--role ..] --operation CanUseODataService [--operation ..] [--env dev] [--dry-run]
+    python data.py proc-rights <package> <binding> --process UsrOrder_Process --role "Order managers" [--role ..] [--run] [--env dev] [--dry-run]
     python data.py set        <package> <Binding> <key> <Column> <value> [--culture ru-RU]
     python data.py add-row    <package> <Binding> Column=value ...           (prints the new row's key)
     python data.py remove-row <package> <Binding> <key>
@@ -28,6 +33,16 @@ else data/assets/platform_bindings.json); rows.json is a list of {Column: value}
 CanRead/CanAppend/CanEdit/CanDelete and the next Position. A role is a GUID, a stock group name (All employees, All portal users, System administrators)
 or, with --env, the name of a SysAdminUnit on the site.
 
+`sysop` writes (or, when the binding exists, adds rows to) the binding `<binding>` (name it `SysAdminOperationGrantee_<Code>`): one `SysAdminOperationGrantee`
+row per role and operation with CanExecute true - the system operation granted to the role ("Access to OData" is `CanUseODataService`). An operation is
+a code of the stock list (creatio_schemas/entity/assets/stock_operations_<version>.json), a GUID, or - with --env - a code read from the site; an
+unknown code stops with the closest stock codes. A row with CanExecute false is an explicit deny, so the verb never writes one.
+
+`proc-rights` writes (or adds rows to) the binding `<binding>` (name it `SysProcessSchemaOperationRight_<Process>`): one `SysProcessSchemaOperationRight` row per role -
+the role may run the process (`--run` writes CanExecute true, without it false, which the platform treats as "no row"). The process is a name of the workspace or a
+UId. Starting a process needs either this row or the system operation `CanRunBusinessProcesses`, so a restriction also needs that operation taken
+from All employees (platform fact P-9.x); roles as in `rights`.
+
 `duplicates` reads the environment over OData (library: ../creatio_schemas/environment) and groups
 the records by the normalised value of the column: one line per group of two or more
 (`<value>  N records  ids: ...`), then the count of groups and of records in them; exit 1 when
@@ -36,7 +51,10 @@ phones); `--lookup` groups the Name of the referenced record (`$expand`); `--whe
 records. Nothing is written.
 """
 
+import base64
+import difflib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -44,8 +62,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from creatio_schemas.cli import CommandLine, parse_assignments  # noqa: E402
 from creatio_schemas.data import DataBinding  # noqa: E402
+from creatio_schemas.data.grants import STOCK_ROLES, role_id, write_process_rights  # noqa: E402
+from creatio_schemas.data.section import SectionBindings  # noqa: E402
+from creatio_schemas.entity.catalog import ASSETS  # noqa: E402
 from creatio_schemas.environment import open_environment  # noqa: E402
 from creatio_schemas.files import is_uid, new_uid  # noqa: E402
+from creatio_schemas.records import quote  # noqa: E402
 from creatio_schemas.workspace import Workspace  # noqa: E402
 from objects.objects import preview_creation  # noqa: E402
 
@@ -130,10 +152,6 @@ def new(_, a):
     print(create(package).describe())
 
 
-STOCK_ROLES = {"All employees": "a29a3ba5-4b0d-de11-9a51-005056c00008", "All portal users": "720b771c-e7a7-4f31-9cfb-52cd21c3739f",
-               "System administrators": "7f3b869f-34f3-4f20-ab4d-7480a5fdf647"}
-
-
 def lookup_register(_, a):
     package = Path(a.package)
     obj = Workspace(package).uid_of(a.binding, "EntitySchemaManager")
@@ -154,21 +172,6 @@ def lookup_register(_, a):
     print(create(package).describe())
 
 
-def role_id(role: str, env) -> tuple[str, str]:
-    """(SysAdminUnit Id, name) of a role given as a GUID, a stock group name or - with an environment - a SysAdminUnit name."""
-    for name, uid in STOCK_ROLES.items():
-        if role.lower() in (name.lower(), uid):
-            return uid, name
-    if is_uid(role):
-        return role.lower(), role
-    if env is None:
-        raise ValueError(f"role {role!r}: give its GUID, a stock group ({', '.join(STOCK_ROLES)}) or --env to look it up on the site")
-    found = env.sql("select \"Id\", \"Name\" from \"SysAdminUnit\" where \"Name\" = '" + role.replace("'", "''") + "'")
-    if len(found) != 1:
-        raise ValueError(f"role {role!r}: {len(found)} SysAdminUnit rows on the site")
-    return found[0]["Id"].lower(), found[0]["Name"]
-
-
 def rights(_, a):
     package = Path(a.package)
     subject = Workspace(package).uid_of(a.binding, "EntitySchemaManager")
@@ -184,13 +187,150 @@ def rights(_, a):
             binding = DataBinding.create(target, name, "SysEntitySchemaOperationRight", ["SubjectSchemaUId", "SysAdminUnit"], [],
                                          columns=["CanAppend", "CanDelete", "CanEdit", "CanRead", "Position", "Id"], by_uid=True, force_update=True)
         for uid, label in roles:
-            key = binding.add_row({"SubjectSchemaUId": subject, "SysAdminUnit": uid, "Id": new_uid(), "Position": str(len(binding.data.obj["PackageData"])),
+            binding.add_row({"SubjectSchemaUId": subject, "SysAdminUnit": (uid, label), "Id": new_uid(), "Position": str(len(binding.data.obj["PackageData"])),
                                    **{k: str(v).lower() for k, v in flags.items()}})
-            cell = next(c for r in binding.data.obj["PackageData"] if binding._key_of_cells(r["Row"]) == key for c in r["Row"]
-                        if c["SchemaColumnUId"].lower() == binding.columns["SysAdminUnit"]["uid"])
-            cell["DisplayValue"] = label  # the designer keeps the caption beside the key cell
         binding.save()
         return binding
+
+    if a.dry_run:
+        return preview_creation(package, create)
+    print(create(package).describe())
+
+
+def section(_, a):
+    package = Path(a.package)
+    ws = Workspace(package)
+    entity = next((s for s in ws.find(a.entity, "EntitySchemaManager")
+                   if s["dir"].parent.parent.resolve() == package.resolve()), None)
+    if not entity:
+        raise ValueError(f"object schema {a.entity!r} is missing from the package")
+    code = entity["name"]
+    caption = a.caption.partition("=")[2] if "=" in a.caption else a.caption
+    if not caption.strip():
+        raise ValueError("--caption needs a section caption")
+    translations = parse_assignments(a.workplace) if a.workplace else {}
+    if a.roles is not None and not translations:
+        raise ValueError("--roles requires --workplace")
+    env = open_environment(a.env) if a.env else None
+    roles = {}
+    for role in (r.strip() for r in (a.roles or "").split(",") if r.strip()):
+        try:
+            role_uid, label = role_id(role, env)
+        except ValueError as exc:
+            raise ValueError(f"{exc}; stock candidates: {', '.join(STOCK_ROLES)}") from None
+        roles[role_uid] = label
+
+    def page(name: str | None, suffix: str) -> str:
+        conventional = f"{code}_{suffix}"
+        if not name and not ws.find(conventional, "ClientUnitSchemaManager"):
+            return "null"
+        return ws.uid_of(name or conventional, "ClientUnitSchemaManager")
+
+    list_uid = page(a.list_page, "ListPage")
+    form_uid = page(a.form_page, "FormPage")
+    workplace_id = a.existing_workplace
+    workplace_caption = workplace_id or ""
+    if workplace_id and not is_uid(workplace_id):
+        if env is None:
+            raise ValueError("--existing-workplace needs a GUID or --env for a name")
+        found = env.sql('select "Id", "Name" from "SysWorkplace" where "Name" = ' + quote(workplace_id))
+        if len(found) != 1:
+            raise ValueError(f"workplace {workplace_id!r}: {len(found)} matches")
+        workplace_id, workplace_caption = found[0]["Id"], found[0]["Name"]
+
+    ids = json.loads(Path(a.ids).read_text(encoding="utf-8-sig")) if a.ids else {}
+    if not isinstance(ids, dict) or any(not isinstance(v, dict) for v in ids.values()):
+        raise ValueError("--ids needs a JSON object keyed by binding name")
+    bindings = SectionBindings(package, ids)
+    image = ("null", "")
+    if a.icon:
+        icon = Path(a.icon)
+        if icon.suffix.lower() != ".svg":
+            raise ValueError("--icon needs an SVG file")
+        image_id = bindings.add("SysImage", f"SectionIcon_{code}", [{
+            "Data": base64.b64encode(icon.read_bytes()).decode("ascii"), "MimeType": "image/svg+xml",
+            "Name": f"SectionIcon_{code}.svg",
+        }])
+        image = (image_id, icon.name)
+    entity_id = bindings.add("SysModuleEntity", code, [{"SysEntitySchemaUId": entity["base"], "TypeColumnUId": "null"}])
+    section_id = bindings.add("SysModule", code, [{
+        "SysModuleEntity": (entity_id, "null"), "Image16": "", "Image20": "",
+        "FolderMode": ("b659d704-3955-e011-981f-00155d043204", "Include record in multiple folders"),
+        "GlobalSearchAvailable": True, "HasAnalytics": False, "HasActions": False, "HasRecent": False,
+        "Code": code, "HelpContextId": "", "Attribute": "", "SysPageSchemaUId": "null",
+        "CardSchemaUId": form_uid, "SectionSchemaUId": list_uid,
+        "SectionModuleSchemaUId": "12244568-6d4f-f201-ed26-ac3913021080",
+        "CardModuleUId": "c3382be3-6619-9256-2260-93d87cf0d9b5", "TypeColumnValue": "null",
+        "Image32": image, "Logo": ("null", ""), "SysModuleVisa": ("null", "null"), "IsSystem": False,
+        "Type": 0, "IconBackground": "#4F43C2", "Caption": caption, "Description": "", "ModuleHeader": "",
+        "MobileSectionSchemaUId": "null",
+    }])
+    if translations:
+        workplace_caption = translations.get("en-US") or next(iter(translations.values()))
+        workplace_suffix = re.sub(r"[^A-Za-z0-9_]", "", workplace_caption) or code
+        workplace_id = bindings.add("SysWorkplace", workplace_suffix, [{
+            "SysApplicationClientType": ("195785b4-f55a-4e72-ace3-6480b54c8fa5", "Web"),
+            "LoaderId": "3707a058-e6a8-4d2c-99cc-d01d9e6b70c6", "Position": 0, "HomePageUId": "null",
+            "Type": ("000a9225-728b-4778-a951-c42439ffe024", "General"),
+        }], cultures=translations)
+        if roles:
+            bindings.add("SysAdminUnitInWorkplace", workplace_suffix, [
+                {"SysAdminUnit": (uid, label), "SysWorkplace": (workplace_id, workplace_caption)}
+                for uid, label in roles.items()
+            ], match="SysAdminUnit")
+    if workplace_id:
+        bindings.add("SysModuleInWorkplace", code, [{
+            "SysModule": (section_id, caption), "SysWorkplace": (workplace_id.lower(), workplace_caption), "Position": 0,
+        }])
+    if not a.dry_run:
+        bindings.save()
+
+
+def operation_id(operation: str, env) -> tuple[str, str]:
+    """(SysAdminOperation Id, code) of a system operation given as a code of the stock list, a GUID or - with an environment - a code on the site."""
+    ops = json.loads(sorted(ASSETS.glob("stock_operations_*.json"))[-1].read_text(encoding="utf-8"))["operations"]
+    if operation in ops:
+        return ops[operation].lower(), operation
+    if is_uid(operation):
+        return operation.lower(), operation
+    if env is not None:
+        found = env.sql("select \"Id\", \"Code\" from \"SysAdminOperation\" where \"Code\" = '" + operation.replace("'", "''") + "'")
+        if len(found) == 1:
+            return found[0]["Id"].lower(), found[0]["Code"]
+    near = difflib.get_close_matches(operation, ops, n=6, cutoff=0.4) or sorted(ops)[:6]
+    raise ValueError(f"operation {operation!r}: not a stock code ({len(ops)} known, closest: {', '.join(near)}), not a GUID" + ("" if env else "; --env looks it up on the site"))
+
+
+def sysop(_, a):
+    package = Path(a.package)
+    env = open_environment(a.env) if a.env else None
+    roles = [role_id(r, env) for r in a.role]
+    operations = [operation_id(o, env) for o in a.operation]
+
+    def create(target):
+        if (target / "Data" / a.binding).is_dir():
+            binding = DataBinding(target, a.binding)
+        else:
+            binding = DataBinding.create(target, a.binding, "SysAdminOperationGrantee", ["SysAdminOperation", "SysAdminUnit"], [],
+                                         columns=["CanExecute", "Position", "Id"], by_uid=True, force_update=True)
+        for op_uid, code in operations:
+            for uid, label in roles:
+                binding.add_row({"SysAdminOperation": (op_uid, code), "SysAdminUnit": (uid, label), "Id": new_uid(), "Position": "0", "CanExecute": "true"})
+        binding.save()
+        return binding
+
+    if a.dry_run:
+        return preview_creation(package, create)
+    print(create(package).describe())
+
+
+def proc_rights(_, a):
+    package = Path(a.package)
+    process = Workspace(package).uid_of(a.process, "ProcessSchemaManager")
+    roles = [role_id(r, open_environment(a.env) if a.env else None) for r in a.role]
+
+    def create(target):
+        return write_process_rights(target, a.binding, process, roles, a.run)
 
     if a.dry_run:
         return preview_creation(package, create)
@@ -223,6 +363,31 @@ def build() -> CommandLine:
     for f in ("read", "append", "edit", "delete"):
         p.add_argument(f"--{f}", action="store_true")
     p.add_argument("--env", help="clio environment name: look a role up by name on the site")
+    p = c.command("section", section, "bind a Freedom UI section and its workplace", target=False)
+    p.add_argument("package")
+    p.add_argument("--entity", required=True)
+    p.add_argument("--caption", required=True)
+    p.add_argument("--list-page")
+    p.add_argument("--form-page")
+    workplace = p.add_mutually_exclusive_group()
+    workplace.add_argument("--workplace", action="append", metavar="CULTURE=NAME")
+    workplace.add_argument("--existing-workplace")
+    p.add_argument("--roles", help="comma-separated role names or GUIDs")
+    p.add_argument("--icon", help="SVG file")
+    p.add_argument("--env", help="clio environment for resolving role and workplace names")
+    p.add_argument("--ids", help="JSON file with fixed binding and row IDs")
+    p.add_argument("--dry-run", action="store_true", help="print the rows, write nothing")
+    p = c.command("sysop", sysop, "a system operation granted to roles: the SysAdminOperationGrantee binding")
+    p.add_argument("--dry-run", action="store_true", help="print the diff, write nothing")
+    p.add_argument("--role", action="append", required=True, help="a GUID, a stock group name or (with --env) a SysAdminUnit name; repeatable")
+    p.add_argument("--operation", action="append", required=True, help="a stock operation code (CanUseODataService), a GUID or (with --env) a code on the site; repeatable")
+    p.add_argument("--env", help="clio environment name: look a role or an operation up on the site")
+    p = c.command("proc-rights", proc_rights, "roles that may run a process: the SysProcessSchemaOperationRight binding")
+    p.add_argument("--dry-run", action="store_true", help="print the diff, write nothing")
+    p.add_argument("--process", required=True, help="a process schema of the workspace or its UId")
+    p.add_argument("--role", action="append", required=True, help="a GUID, a stock group name or (with --env) a SysAdminUnit name; repeatable")
+    p.add_argument("--run", action="store_true", help="the role may run the process (CanExecute true)")
+    p.add_argument("--env", help="clio environment name: look a role up on the site")
     p = c.command("set", lambda b, a: b.set_value(a.key, a.column, a.value, a.culture), "one value of one row", writes=True)
     p.add_argument("key")
     p.add_argument("column")
@@ -248,7 +413,7 @@ def build() -> CommandLine:
 def open_binding(a):
     if a.command == "duplicates":
         return open_environment(a.env, a.project)
-    if a.command in ("new", "lookup-register", "rights"):
+    if a.command in ("new", "lookup-register", "rights", "sysop", "proc-rights", "section"):
         return None
     return DataBinding(Path(a.package), a.binding)
 

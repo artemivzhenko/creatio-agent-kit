@@ -204,9 +204,20 @@ def test_create_binds_a_platform_table_from_the_catalog():
         again = DataBinding(pkg, "UsrLookup_UsrOrderStatus")
         assert again.rows()[0]["Name"] == {"en-US": "Order statuses"} and again.rows()[0]["SysEntitySchemaUId"] == entity  # Name localised
         right = DataBinding.create(pkg, "UsrOrderRights", "SysEntitySchemaOperationRight", ["Id"],
-                                   [{"SysAdminUnit": ALL_EMPLOYEES, "SubjectSchemaUId": entity, "CanRead": "true", "Position": "0"}])
+                                   [{"SysAdminUnit": (ALL_EMPLOYEES, "All employees"), "SubjectSchemaUId": entity, "CanRead": "true", "Position": "0"}])
         row = right.rows()[0]
         assert row["CanRead"] is True and row["Position"] == 0 and row["SysAdminUnit"] == ALL_EMPLOYEES and right.validate() == []
+        keyed = DataBinding.create(pkg, "UsrKeyedRights", "SysEntitySchemaOperationRight", ["SubjectSchemaUId", "SysAdminUnit"], [],
+                                   columns=["CanRead", "Position", "Id"], by_uid=True)
+        try:
+            keyed.add_row({"SysAdminUnit": ALL_EMPLOYEES, "SubjectSchemaUId": entity})
+            raise AssertionError("a lookup key value without its DisplayValue passed")
+        except ValueError as exc:
+            assert str(exc) == "SysAdminUnit: a lookup value needs its DisplayValue (the row's display name on the site)", exc
+        assert keyed.data.obj["PackageData"] == []  # refused before anything is written
+        key = keyed.add_row({"SysAdminUnit": (ALL_EMPLOYEES, "All employees"), "SubjectSchemaUId": entity, "Id": ALL_EMPLOYEES})
+        assert keyed.display_values(key) == {"SysAdminUnit": "All employees"}
+        assert right.add_row({"SysAdminUnit": ALL_EMPLOYEES, "SubjectSchemaUId": entity, "Position": "1"})  # non-key lookup: the export's empty one
         key = DataBinding(pkg, "UsrLookup_UsrOrderStatus").add_row({"Name": "Later"})  # a later add-row: Name still localised
         assert DataBinding(pkg, "UsrLookup_UsrOrderStatus").loc["en-US"].obj["PackageData"] and key
 
@@ -440,6 +451,75 @@ def test_merge_bindings_rejects_mismatches_and_notes_a_shared_filter():
         _, _, note = merge_bindings(parent, child)
         assert note == ('UsrShipment: 2 child rows under a filter the merge did not evaluate'
                         ' - check them with records("odata") after the push')
+
+
+def test_system_administrators_resolves_to_the_stock_role_not_the_supervisor_user():
+    import data as tool
+    assert tool.role_id("System administrators", None) == ("83a43ebc-f36b-1410-298d-001e8c82bcad", "System administrators")
+    assert tool.role_id("83A43EBC-F36B-1410-298D-001E8C82BCAD", None)[0] == "83a43ebc-f36b-1410-298d-001e8c82bcad"
+
+
+def test_sysop_writes_the_grantee_binding_and_adds_rows():
+    import data as tool
+    odata = "a0307c0b-c8cf-4c4e-a3cd-a9725ec1b055"
+    with workspace() as pkg:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert main(["sysop", str(pkg), "SysAdminOperationGrantee_CanUseODataService", "--role", "All employees", "--operation", "CanUseODataService", "--dry-run"]) == 0
+        assert "+++ b/Data/SysAdminOperationGrantee_CanUseODataService/data.json" in out.getvalue().splitlines()
+        assert not (pkg / "Data" / "SysAdminOperationGrantee_CanUseODataService").exists()  # a dry run writes nothing
+        name = "SysAdminOperationGrantee_CanUseODataService"
+        assert main(["sysop", str(pkg), name, "--role", "All employees", "--operation", "CanUseODataService"]) == 0
+        assert main(["sysop", str(pkg), name, "--role", "System administrators", "--role", ALL_EMPLOYEES.replace("a29a3ba5", "a29a3ba6"), "--operation", odata]) == 0
+        binding = DataBinding(pkg, name)
+        rows = binding.rows()
+        assert [r["SysAdminOperation"] for r in rows] == [odata] * 3 and all(r["CanExecute"] is True for r in rows)
+        assert rows[0]["SysAdminUnit"] == ALL_EMPLOYEES and rows[1]["SysAdminUnit"] == "83a43ebc-f36b-1410-298d-001e8c82bcad"
+        assert binding.validate() == [] and main(["validate", str(pkg), name]) == 0
+        before = read(pkg / "Data" / name / "data.json")
+        DataBinding(pkg, name).save()
+        assert read(pkg / "Data" / name / "data.json") == before  # write, read back, compare
+        assert main(["sysop", str(pkg), name, "--role", "All employees", "--operation", "CanUseODataService"]) == 2  # the row exists
+        assert main(["sysop", str(pkg), name, "--role", "Nobody", "--operation", "CanUseODataService"]) == 2  # unknown role
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            assert main(["sysop", str(pkg), "UsrX", "--role", "All employees", "--operation", "CanUseOData"]) == 2
+        assert "CanUseODataService" in err.getvalue() and "not a stock code" in err.getvalue()
+        # a role by name and an operation by code come from the site when --env is given
+        class Site:
+            def sql(self, text):
+                return [{"Id": "5D2A1C3E-0000-4000-8000-000000000009", "Name": "UsrRole", "Code": "UsrCan"}]
+        saved, tool.open_environment = tool.open_environment, lambda e: Site()
+        try:
+            assert main(["sysop", str(pkg), "UsrX", "--role", "UsrRole", "--operation", "UsrCan", "--env", "dev"]) == 0
+        finally:
+            tool.open_environment = saved
+        row = DataBinding(pkg, "UsrX").rows()[0]
+        assert row["SysAdminUnit"] == "5d2a1c3e-0000-4000-8000-000000000009" and row["SysAdminOperation"] == "5d2a1c3e-0000-4000-8000-000000000009"
+
+
+def test_proc_rights_writes_the_process_right_binding():
+    process = "5d2a1c3e-0000-4000-8000-0000000000a1"
+    with workspace() as pkg:
+        name = "SysProcessSchemaOperationRight_UsrOrder_Process"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert main(["proc-rights", str(pkg), name, "--process", process, "--role", ALL_EMPLOYEES, "--run", "--dry-run"]) == 0
+        assert "+++ b/Data/" + name + "/data.json" in out.getvalue().splitlines() and not (pkg / "Data" / name).exists()
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert main(["proc-rights", str(pkg), name, "--process", process, "--role", ALL_EMPLOYEES, "--role", "System administrators", "--run"]) == 0
+            assert main(["proc-rights", str(pkg), name, "--process", "UsrNoSuchProcess", "--role", ALL_EMPLOYEES, "--run"]) == 2  # not in the workspace
+            assert main(["proc-rights", str(pkg), name, "--process", process, "--role", ALL_EMPLOYEES, "--run"]) == 2  # the row exists
+        binding = DataBinding(pkg, name)
+        rows = binding.rows()
+        assert [r["SysAdminUnit"] for r in rows] == [ALL_EMPLOYEES, "83a43ebc-f36b-1410-298d-001e8c82bcad"] and all(r["CanExecute"] is True for r in rows)
+        assert all(r["RootProcessSchemaUId"] == process for r in rows) and binding.validate() == []
+        before = read(pkg / "Data" / name / "data.json")
+        DataBinding(pkg, name).save()
+        assert read(pkg / "Data" / name / "data.json") == before
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert main(["proc-rights", str(pkg), "UsrNoRun", "--process", process, "--role", ALL_EMPLOYEES]) == 0
+        assert DataBinding(pkg, "UsrNoRun").rows()[0]["CanExecute"] is False
 
 
 if __name__ == "__main__":

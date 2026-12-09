@@ -37,6 +37,12 @@ public sealed class QuickFilterTests
         Assert.That(missing, Is.EqualTo(new[] { "Nobody" }));
     }
 
+    [Test]
+    public void The_panel_selector_names_both_material_generations()
+    {
+        Assert.That(QuickFilter.Panel, Does.Contain(".mat-autocomplete-panel").And.Contain(".mat-mdc-autocomplete-panel"), "8.2 and 8.3 render the panel with different classes");
+    }
+
     [TestCase("A; B", new[] { "A", "B" })]
     [TestCase(" A ;; B;", new[] { "A", "B" })]
     [TestCase("", new string[0])]

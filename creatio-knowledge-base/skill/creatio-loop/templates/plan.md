@@ -8,7 +8,7 @@ acceptance criteria below and nothing else.
 An entity event listener on `UsrShipment` builds the label on insert and on every save while the
 status is not Shipped; the format lives in one static method so the process and the listener
 share it. The read-only rule is a page business rule on `UsrShipment_FormPage`. The process
-`UsrShipmentLabel_Process` has one input (`ShipmentId`) and one output (`Label`).
+`UsrShipmentLabel_SubProcess` has one input (`ShipmentId`) and one output (`Label`).
 
 ## Artifacts
 
@@ -16,9 +16,9 @@ share it. The read-only rule is a page business rule on `UsrShipment_FormPage`. 
 |---|---|---|---|---|---|
 | object | `UsrShipment` | new column `UsrLabel` (Text 250) | `UsrObjects` (1) | `objects/objects.py column add` | inherits `UsrShipment` (existing object) |
 | C# | `Files/cs/ShipmentLabel.cs`, `Files/cs/UsrShipmentEventListener.cs` | new | `UsrSourceCode` (3) | `recipe("get", "HowToUseEntityEventListener")`, `push/push.py` compile |
-| unit tests | `tests/UsrPkg/ShipmentLabelTests.cs` | new | - | `code_style("get", "architecture")` 3.8 |
+| unit tests | `tests/UsrPkg/unit/ShipmentLabelTests.cs` | new | - | `code_style("get", "architecture")` 3.8 |
 | process | `UsrShipmentLabel_SubProcess` | new | `UsrSourceCode` (3): it has a script task | `process/proc.py` (`script set`, parameters) |
-| page | `UsrShipment_FormPage` | rule: `UsrLabel` read-only when status is Shipped | `UsrNoCode` (4) | by hand: no toolkit writes Freedom UI business rules yet (`report_gap missing` when the step runs) |
+| page | `UsrShipment_FormPage` | rule: `UsrLabel` read-only when status is Shipped | `UsrNoCode` (4) | `rules/rules.py new ...` |
 
 `Rights` is filled for every new object: `inherits <Parent>` or `operations: <role>: read, add, edit, delete` (what the dev binds as
 `SysEntitySchemaOperationRight` data or the designer's default); each new object gets a `rights` row in the AC table.
@@ -28,15 +28,35 @@ not support Z). The reason is decided here; when the step runs, the author recor
 by its path from `creatio-knowledge-base/no-code/tools/` (for example `objects/objects.py new ...`, `data/data.py new ...`,
 `pages/pages.py from-schema ...`, `rules/rules.py new ...`, `process/proc.py new ...`).
 
+## Requirements to UI
+
+Every UI requirement of `task.md` named in the text (a column in a list, a child list on a form, a filter, a button) is
+one row; both pilots missed the same two that were in the text and in no table. A row with no element is a question.
+
+| Requirement (the sentence of `task.md`) | Page | Element | Built by |
+|---|---|---|---|
+| "the frame contract's form lists its call-offs" | `UsrContract_FormPage` | child grid `UsrCallOffs` | `pages/pages.py add-grid` |
+| "the list shows the type" | `UsrContract_ListPage` | column `UsrType` | `pages/pages.py list-columns` |
+
+## Rules under parallel writes
+
+One row per rule that reads several rows before a write (`none` written out when no rule does); the pattern is the
+recipe's (P-4.6..P-4.8): `lock` = an advisory lock in the listener's own transaction, `index` = a unique partial index
+in a SQL script, `re-check` = a check after commit with a compensating delete.
+
+| Rule | Reads before the write | Pattern | AC |
+|---|---|---|---|
+| sum of a contract's lines <= its ceiling | the contract's lines | lock | AC-09 |
+
 ## Impact
 
-From `describe.py impact <workspace> UsrShipment UsrShipment_FormPage UsrShipmentLabel_Process --tasks <paths.tasks> --current 012 --md`:
+From `describe.py impact <workspace> UsrShipment UsrShipment_FormPage UsrShipmentLabel_SubProcess --tasks <paths.tasks> --current 012 --md`:
 
 | Schema | Dependents | Other active tasks |
 |---|---|---|
 | `UsrShipment` | page UsrShipment_ListPage (data-source), process UsrShipmentNotify_Process (signal: UsrStatus) | - |
 | `UsrShipment_FormPage` | none typed | - |
-| `UsrShipmentLabel_Process` | none typed | - |
+| `UsrShipmentLabel_SubProcess` | none typed | - |
 
 ## Preconditions
 
@@ -54,10 +74,11 @@ From `describe.py impact <workspace> UsrShipment UsrShipment_FormPage UsrShipmen
 | AC-02 | `ShipmentLabel.Build("Parcel", 7)` | `PARCEL-0007` | unit |
 | AC-03 | insert a shipment of type Parcel with `UsrSeq` 7 over OData | the row's `UsrLabel` is `PARCEL-0007` | backend |
 | AC-04 | update that shipment's `UsrSeq` to 8 while not shipped | `UsrLabel` becomes `PARCEL-0008` | backend |
-| AC-05 | run `UsrShipmentLabel_Process` with the id of AC-03's row | output `Label` equals the row's label | process |
+| AC-05 | run `UsrShipmentLabel_SubProcess` with the id of AC-03's row | output `Label` equals the row's label | process |
 | AC-06 | open the shipment page, set the status to Shipped, save | the label field is read-only | ui |
 | AC-07 | rights: a user without the role inserts a `UsrShipment`; a user with `UsrShipmentEditor` reads and inserts one | the first insert is refused, the second works | rights |
-| AC-08 | performance | `UsrShipmentLabel_Process` for one shipment within 500 ms on the test site | process case with `within` |
+| AC-08 | performance | `UsrShipmentLabel_SubProcess` for one shipment within 500 ms on the test site | process case with `within` |
+| AC-09 | parallel: 20 sessions insert a line of 10 under a ceiling of 100 at once | at most 10 lines saved, the others refused with the ceiling text | backend (`parallel` case) |
 
 The Tier column follows the class of the artifact (the table under "Acceptance criteria" in the loop skill); the author may raise
 a tier, never lower it. The `performance` action is its own row kind: `AC-nn | performance | <what> within <n> ms on the test site |

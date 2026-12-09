@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Push a package to an environment: clear IsChanged, push-pkg, check compilation, compile-package, probe.
+Push a package to an environment: clear IsChanged, push-pkg, check compilation, BuildPackage, probe.
 
     python push.py <package> -e <environment>          push and check
     python push.py <package> -e <environment> --probe  also run probes
     python push.py <package> -e <environment> --dry-run check drift and print planned commands
     python push.py <package> -e <environment> --bin <Terrasoft.WebApp/bin>   compile script tasks against these assemblies
     python push.py <package> -e <environment> --build [--project <project.json>]  first build Files/Bin/<Pkg>.dll against the site version's bin
+    python push.py <package> -e <environment> --full-rebuild   RebuildPackage (clio compile-package) instead of BuildPackage: minutes, once at the end
     python push.py verify <package> -e <environment> [<Schema> ...] [--bin ..] [--project <project.json>]  is the site running this code: one line per schema; exit 1
     python push.py served <Schema> -e <environment> [--out <file>] [--grep <text>]  the served conf/content text: size, md5, matching lines
     python push.py page <package> <Page> -e <environment> [--dry-run] [--force]  one Freedom UI page over clio update-page, then verify
@@ -158,7 +159,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--bump-date", action="append", metavar="SCHEMA", default=[],
                    help="advance a schema descriptor date before pushing (repeat for each schema)")
     p.add_argument("--skip-sql-dates", action="store_true", help="do not stamp changed SQL descriptors")
-    p.add_argument("--skip-compile-package", action="store_true", help="skip the assembly package build")
+    p.add_argument("--skip-compile-package", action="store_true", help="skip the assembly package build (BuildPackage)")
+    p.add_argument("--full-rebuild", action="store_true", help="the assembly package build as clio compile-package: RebuildPackage, "
+                   "the client content of every schema and an application restart (minutes); never during a task, once at the end")
     p.add_argument("--skip-stale-bin", action="store_true",
                    help="push an assembly package whose Files/Bin/<Pkg>.dll is older than Files/cs, on purpose")
     p.add_argument("--allow-removed", metavar="SCHEMA,...", default="",
@@ -170,6 +173,8 @@ def main(argv: list[str] | None = None) -> int:
                    "net472) against the site version's binaries: --bin, else paths.platformBin of --project; the bin's "
                    "Terrasoft.Core.dll version must match the project's environment.platformVersion")
     p.add_argument("--transport", choices=("clio", "direct"), help="the site adapter (S57); default: --project's environment.transport, else clio")
+    p.add_argument("--skip-site-match", action="store_true", help="skip the last step: SQL scripts, indexes and rights bindings on the site against the package")
+    p.add_argument("--strict", action="store_true", help="stop when the site holds a script, an index or rights rows the package does not (site-only)")
     args = p.parse_args(argv)
 
     try:
@@ -186,8 +191,9 @@ def main(argv: list[str] | None = None) -> int:
         return push(package, args.env, Clio(args.env), args.probe, args.dry_run, **details,
                     project=args.project, tasks=args.tasks, task=task, force=args.force, baseline=args.baseline,
                     skip_drift=args.skip_drift, skip_foreign_files=args.skip_foreign_files,
-                    skip_sql_dates=args.skip_sql_dates, skip_compile_package=args.skip_compile_package, bin_dir=args.bin,
-                    allow_removed=args.allow_removed.split(","), keep_site=args.keep_site.split(","), skip_stale_bin=args.skip_stale_bin, build=args.build, transport=args.transport)
+                    skip_sql_dates=args.skip_sql_dates, skip_compile_package=args.skip_compile_package, full_rebuild=args.full_rebuild, bin_dir=args.bin,
+                    allow_removed=args.allow_removed.split(","), keep_site=args.keep_site.split(","), skip_stale_bin=args.skip_stale_bin, build=args.build, transport=args.transport,
+                    skip_site_match=args.skip_site_match, strict=args.strict)
     except (FileNotFoundError, KeyError, ValueError, RuntimeError) as e:
         print(f"error: {e.args[0] if e.args else e}", file=sys.stderr)
         return 2

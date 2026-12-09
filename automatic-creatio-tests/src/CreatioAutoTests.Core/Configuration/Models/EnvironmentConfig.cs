@@ -21,6 +21,9 @@ public sealed class EnvironmentConfig
     /// <summary>Credentials selectable by the DSL <c>use</c> command.</summary>
     public List<UserCredentials> Users { get; set; } = new();
 
+    /// <summary>Credential file path, relative to the environment configuration file unless absolute.</summary>
+    public string UsersFile { get; set; } = "users.local.json";
+
     /// <summary>Folders scanned for test cases; absent (null) means the default Cases, an empty list means none.</summary>
     public List<string>? CasesFolders { get; set; }
 

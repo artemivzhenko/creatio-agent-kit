@@ -1,0 +1,651 @@
+{
+  "SysModuleEntity": {
+    "schema": {
+      "UId": "9c762665-90ad-497b-ac4b-45bb729630a1",
+      "Name": "SysModuleEntity"
+    },
+    "columns": [
+      {
+        "ColumnUId": "0c59594b-490a-4b55-a564-5841cfae3c19",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "SysEntitySchemaUId",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "3107ef98-a02e-4ea8-809a-67dc3025ef4a",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "TypeColumnUId",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+        "IsForceUpdate": false,
+        "IsKey": true,
+        "ColumnName": "Id",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      }
+    ],
+    "cells": [
+      [
+        "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+        "Id",
+        false
+      ],
+      [
+        "3107ef98-a02e-4ea8-809a-67dc3025ef4a",
+        "TypeColumnUId",
+        false
+      ],
+      [
+        "0c59594b-490a-4b55-a564-5841cfae3c19",
+        "SysEntitySchemaUId",
+        false
+      ]
+    ],
+    "compact": true
+  },
+  "SysModule": {
+    "schema": {
+      "UId": "2b2ed767-0b4b-4a7b-9de2-d48e14a2c0c5",
+      "Name": "SysModule"
+    },
+    "columns": [
+      {
+        "ColumnUId": "1e4741cc-9a6e-446f-9865-5f5910fadd67",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Type",
+        "DataTypeValueUId": "6b6b74e2-820d-490e-a017-2b73d4ccf2b0"
+      },
+      {
+        "ColumnUId": "327a0dc4-df63-4f6e-9d33-bc403d284cb6",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "CardSchemaUId",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "34dfc288-1b25-4d53-bdf3-16b58a84e276",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "HasAnalytics",
+        "DataTypeValueUId": "90b65bf8-0ffc-4141-8779-2420877af907"
+      },
+      {
+        "ColumnUId": "380d55b9-487c-429b-9aff-e04101ffc307",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Logo",
+        "DataTypeValueUId": "b039feb0-ee7c-4884-8aa6-d6d45d84316f"
+      },
+      {
+        "ColumnUId": "3da3c3b2-02fb-4cca-80c3-7946d4e8f565",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Caption",
+        "DataTypeValueUId": "325a73b8-0f47-44a0-8412-7606f78003ac"
+      },
+      {
+        "ColumnUId": "3f098e0d-6cbd-4e8f-bc3e-00709f2d8d82",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "SysModuleEntity",
+        "DataTypeValueUId": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+      },
+      {
+        "ColumnUId": "48b260f5-5aad-608c-73a9-2b835ef697f4",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Description",
+        "DataTypeValueUId": "c0f04627-4620-4bc0-84e5-9419dc8516b1"
+      },
+      {
+        "ColumnUId": "48ed5be5-6dcd-44ba-6294-a29c8daef880",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "IconBackground",
+        "DataTypeValueUId": "325a73b8-0f47-44a0-8412-7606f78003ac"
+      },
+      {
+        "ColumnUId": "63f1eb37-455a-4a53-ace2-fa5ef4c3d10f",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Image32",
+        "DataTypeValueUId": "b039feb0-ee7c-4884-8aa6-d6d45d84316f"
+      },
+      {
+        "ColumnUId": "6d827ba7-a622-47cc-8f11-b40b91c7441a",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Image16",
+        "DataTypeValueUId": "fa6e6e49-b996-475e-a77e-73904e4c5a88"
+      },
+      {
+        "ColumnUId": "74a0895a-c418-9012-441c-0c888293e434",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "MobileSectionSchemaUId",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "7b904e78-84bf-408c-a7a1-1287e66837d3",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "ModuleHeader",
+        "DataTypeValueUId": "325a73b8-0f47-44a0-8412-7606f78003ac"
+      },
+      {
+        "ColumnUId": "80769c54-f4f4-43cb-93f8-0824715969a6",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "HasRecent",
+        "DataTypeValueUId": "90b65bf8-0ffc-4141-8779-2420877af907"
+      },
+      {
+        "ColumnUId": "9a366fd1-19c8-4ba7-9bdd-039f164c08ec",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "HelpContextId",
+        "DataTypeValueUId": "ddb3a1ee-07e8-4d62-b7a9-d0e618b00fbd"
+      },
+      {
+        "ColumnUId": "a0fd39b2-b680-4515-ac3c-72322db4f1b8",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "HasActions",
+        "DataTypeValueUId": "90b65bf8-0ffc-4141-8779-2420877af907"
+      },
+      {
+        "ColumnUId": "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+        "IsForceUpdate": false,
+        "IsKey": true,
+        "ColumnName": "Id",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "af5bbb5e-9c78-44b7-8fdd-2bfc4353b4a8",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "SectionSchemaUId",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "b3fefb7f-2aab-4b16-97aa-6ca3f3bd7ac2",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "SysPageSchemaUId",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "bd3cf32d-f9b5-471b-a0ca-f541296b979d",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Attribute",
+        "DataTypeValueUId": "325a73b8-0f47-44a0-8412-7606f78003ac"
+      },
+      {
+        "ColumnUId": "cb4bb1d2-d369-406e-8150-502dd7af2199",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "CardModuleUId",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "d3afc924-2d21-4c0e-b2f3-9f8c180221f9",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "FolderMode",
+        "DataTypeValueUId": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+      },
+      {
+        "ColumnUId": "d57c3c34-e293-4aed-bff6-91dc90408958",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "SectionModuleSchemaUId",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "dedaabd6-732d-47ac-b229-50a8ee02292c",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "IsSystem",
+        "DataTypeValueUId": "90b65bf8-0ffc-4141-8779-2420877af907"
+      },
+      {
+        "ColumnUId": "e0c474a3-e4bc-457e-bb67-c1ec1b399f60",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Code",
+        "DataTypeValueUId": "ddb3a1ee-07e8-4d62-b7a9-d0e618b00fbd"
+      },
+      {
+        "ColumnUId": "e6243d2b-cc8f-4b2d-8646-36bac9fb48e9",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "SysModuleVisa",
+        "DataTypeValueUId": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+      },
+      {
+        "ColumnUId": "ed272316-b65f-41db-a9b4-e53ab939e4d6",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Image20",
+        "DataTypeValueUId": "fa6e6e49-b996-475e-a77e-73904e4c5a88"
+      },
+      {
+        "ColumnUId": "eea74681-e019-4885-9a1e-e8261f2665ea",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "GlobalSearchAvailable",
+        "DataTypeValueUId": "90b65bf8-0ffc-4141-8779-2420877af907"
+      },
+      {
+        "ColumnUId": "f3a29fb6-f13d-443e-8360-d4f51e8bcec8",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "TypeColumnValue",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      }
+    ],
+    "cells": [
+      [
+        "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+        "Id",
+        false
+      ],
+      [
+        "3f098e0d-6cbd-4e8f-bc3e-00709f2d8d82",
+        "SysModuleEntity",
+        true
+      ],
+      [
+        "6d827ba7-a622-47cc-8f11-b40b91c7441a",
+        "Image16",
+        false
+      ],
+      [
+        "ed272316-b65f-41db-a9b4-e53ab939e4d6",
+        "Image20",
+        false
+      ],
+      [
+        "d3afc924-2d21-4c0e-b2f3-9f8c180221f9",
+        "FolderMode",
+        true
+      ],
+      [
+        "eea74681-e019-4885-9a1e-e8261f2665ea",
+        "GlobalSearchAvailable",
+        false
+      ],
+      [
+        "34dfc288-1b25-4d53-bdf3-16b58a84e276",
+        "HasAnalytics",
+        false
+      ],
+      [
+        "a0fd39b2-b680-4515-ac3c-72322db4f1b8",
+        "HasActions",
+        false
+      ],
+      [
+        "80769c54-f4f4-43cb-93f8-0824715969a6",
+        "HasRecent",
+        false
+      ],
+      [
+        "e0c474a3-e4bc-457e-bb67-c1ec1b399f60",
+        "Code",
+        false
+      ],
+      [
+        "9a366fd1-19c8-4ba7-9bdd-039f164c08ec",
+        "HelpContextId",
+        false
+      ],
+      [
+        "bd3cf32d-f9b5-471b-a0ca-f541296b979d",
+        "Attribute",
+        false
+      ],
+      [
+        "b3fefb7f-2aab-4b16-97aa-6ca3f3bd7ac2",
+        "SysPageSchemaUId",
+        false
+      ],
+      [
+        "327a0dc4-df63-4f6e-9d33-bc403d284cb6",
+        "CardSchemaUId",
+        false
+      ],
+      [
+        "d57c3c34-e293-4aed-bff6-91dc90408958",
+        "SectionModuleSchemaUId",
+        false
+      ],
+      [
+        "af5bbb5e-9c78-44b7-8fdd-2bfc4353b4a8",
+        "SectionSchemaUId",
+        false
+      ],
+      [
+        "cb4bb1d2-d369-406e-8150-502dd7af2199",
+        "CardModuleUId",
+        false
+      ],
+      [
+        "f3a29fb6-f13d-443e-8360-d4f51e8bcec8",
+        "TypeColumnValue",
+        false
+      ],
+      [
+        "63f1eb37-455a-4a53-ace2-fa5ef4c3d10f",
+        "Image32",
+        true
+      ],
+      [
+        "380d55b9-487c-429b-9aff-e04101ffc307",
+        "Logo",
+        true
+      ],
+      [
+        "e6243d2b-cc8f-4b2d-8646-36bac9fb48e9",
+        "SysModuleVisa",
+        true
+      ],
+      [
+        "dedaabd6-732d-47ac-b229-50a8ee02292c",
+        "IsSystem",
+        false
+      ],
+      [
+        "1e4741cc-9a6e-446f-9865-5f5910fadd67",
+        "Type",
+        false
+      ],
+      [
+        "48ed5be5-6dcd-44ba-6294-a29c8daef880",
+        "IconBackground",
+        false
+      ],
+      [
+        "3da3c3b2-02fb-4cca-80c3-7946d4e8f565",
+        "Caption",
+        false
+      ],
+      [
+        "48b260f5-5aad-608c-73a9-2b835ef697f4",
+        "Description",
+        false
+      ],
+      [
+        "7b904e78-84bf-408c-a7a1-1287e66837d3",
+        "ModuleHeader",
+        false
+      ],
+      [
+        "74a0895a-c418-9012-441c-0c888293e434",
+        "MobileSectionSchemaUId",
+        false
+      ]
+    ],
+    "compact": true
+  },
+  "SysWorkplace": {
+    "schema": {
+      "UId": "f54121e1-d75d-42e0-b790-bc8aa0bb216c",
+      "Name": "SysWorkplace"
+    },
+    "columns": [
+      {
+        "ColumnUId": "215e82ee-20b0-4aa2-af3b-ff06cbc6da52",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Name",
+        "DataTypeValueUId": "ddb3a1ee-07e8-4d62-b7a9-d0e618b00fbd"
+      },
+      {
+        "ColumnUId": "445c4583-2f21-4d2b-a6ba-c33108797ae0",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "SysApplicationClientType",
+        "DataTypeValueUId": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+      },
+      {
+        "ColumnUId": "8fe2b261-a69f-4846-bf82-f36e564d0aa4",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "LoaderId",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+        "IsForceUpdate": false,
+        "IsKey": true,
+        "ColumnName": "Id",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "bd12ea8e-2bc2-42bf-925a-3ab766cc0b9f",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Position",
+        "DataTypeValueUId": "6b6b74e2-820d-490e-a017-2b73d4ccf2b0"
+      },
+      {
+        "ColumnUId": "d3a42fb5-39c6-09fc-54d1-5071e61f145e",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "HomePageUId",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "dae36990-bfb4-4f13-ae18-1b18b6081983",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Type",
+        "DataTypeValueUId": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+      }
+    ],
+    "cells": [
+      [
+        "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+        "Id",
+        false
+      ],
+      [
+        "445c4583-2f21-4d2b-a6ba-c33108797ae0",
+        "SysApplicationClientType",
+        true
+      ],
+      [
+        "8fe2b261-a69f-4846-bf82-f36e564d0aa4",
+        "LoaderId",
+        false
+      ],
+      [
+        "bd12ea8e-2bc2-42bf-925a-3ab766cc0b9f",
+        "Position",
+        false
+      ],
+      [
+        "d3a42fb5-39c6-09fc-54d1-5071e61f145e",
+        "HomePageUId",
+        false
+      ],
+      [
+        "dae36990-bfb4-4f13-ae18-1b18b6081983",
+        "Type",
+        true
+      ]
+    ],
+    "compact": false
+  },
+  "SysModuleInWorkplace": {
+    "schema": {
+      "UId": "a8b20179-02be-4a13-8908-9fc51cb9f66d",
+      "Name": "SysModuleInWorkplace"
+    },
+    "columns": [
+      {
+        "ColumnUId": "0e3d3857-2203-40e4-b1ec-8e972007650e",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "SysWorkplace",
+        "DataTypeValueUId": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+      },
+      {
+        "ColumnUId": "991cf5ef-ffb8-49a5-add3-074a595f6c43",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "SysModule",
+        "DataTypeValueUId": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+      },
+      {
+        "ColumnUId": "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+        "IsForceUpdate": false,
+        "IsKey": true,
+        "ColumnName": "Id",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "bd12ea8e-2bc2-42bf-925a-3ab766cc0b9f",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Position",
+        "DataTypeValueUId": "6b6b74e2-820d-490e-a017-2b73d4ccf2b0"
+      }
+    ],
+    "cells": [
+      [
+        "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+        "Id",
+        false
+      ],
+      [
+        "0e3d3857-2203-40e4-b1ec-8e972007650e",
+        "SysWorkplace",
+        true
+      ],
+      [
+        "991cf5ef-ffb8-49a5-add3-074a595f6c43",
+        "SysModule",
+        true
+      ],
+      [
+        "bd12ea8e-2bc2-42bf-925a-3ab766cc0b9f",
+        "Position",
+        false
+      ]
+    ],
+    "compact": false
+  },
+  "SysAdminUnitInWorkplace": {
+    "schema": {
+      "UId": "c24608d4-6299-45ab-8b08-84cbdff67d9a",
+      "Name": "SysAdminUnitInWorkplace"
+    },
+    "columns": [
+      {
+        "ColumnUId": "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+        "IsForceUpdate": false,
+        "IsKey": true,
+        "ColumnName": "Id",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "b96bb4ca-a133-44f1-aa7d-24495d89e278",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "SysAdminUnit",
+        "DataTypeValueUId": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+      },
+      {
+        "ColumnUId": "d5cfaf4a-0900-4ef9-aee8-2ede7f9d97fb",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "SysWorkplace",
+        "DataTypeValueUId": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"
+      }
+    ],
+    "cells": [
+      [
+        "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+        "Id",
+        false
+      ],
+      [
+        "b96bb4ca-a133-44f1-aa7d-24495d89e278",
+        "SysAdminUnit",
+        true
+      ],
+      [
+        "d5cfaf4a-0900-4ef9-aee8-2ede7f9d97fb",
+        "SysWorkplace",
+        true
+      ]
+    ],
+    "compact": false
+  },
+  "SysImage": {
+    "schema": {
+      "UId": "93986bfe-2dbd-46bc-9bf9-d03dfefbf3b8",
+      "Name": "SysImage"
+    },
+    "columns": [
+      {
+        "ColumnUId": "1e236958-f206-4fde-8a0e-6783fc223424",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Data",
+        "DataTypeValueUId": "fa6e6e49-b996-475e-a77e-73904e4c5a88"
+      },
+      {
+        "ColumnUId": "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+        "IsForceUpdate": false,
+        "IsKey": true,
+        "ColumnName": "Id",
+        "DataTypeValueUId": "23018567-a13c-4320-8687-fd6f9e3699bd"
+      },
+      {
+        "ColumnUId": "be95e737-14e9-4253-b0c4-e280da05434d",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "MimeType",
+        "DataTypeValueUId": "325a73b8-0f47-44a0-8412-7606f78003ac"
+      },
+      {
+        "ColumnUId": "d245dcaf-23bd-4b73-8718-26fdf38b443b",
+        "IsForceUpdate": false,
+        "IsKey": false,
+        "ColumnName": "Name",
+        "DataTypeValueUId": "ddb3a1ee-07e8-4d62-b7a9-d0e618b00fbd"
+      }
+    ],
+    "cells": [
+      [
+        "ae0e45ca-c495-4fe7-a39d-3ab7278e1617",
+        "Id",
+        false
+      ],
+      [
+        "1e236958-f206-4fde-8a0e-6783fc223424",
+        "Data",
+        false
+      ],
+      [
+        "be95e737-14e9-4253-b0c4-e280da05434d",
+        "MimeType",
+        false
+      ],
+      [
+        "d245dcaf-23bd-4b73-8718-26fdf38b443b",
+        "Name",
+        false
+      ]
+    ],
+    "compact": true
+  }
+}

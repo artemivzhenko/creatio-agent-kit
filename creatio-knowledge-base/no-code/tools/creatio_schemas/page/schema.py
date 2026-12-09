@@ -1133,8 +1133,8 @@ class PageSchema(Schema):
         """Set one property of an element's `values`; a `#ResourceString(Key)#` value gets its string written with it."""
         if isinstance(value, str):  # the command line gives strings: true / false / digits are JSON values
             value = {"true": True, "false": False}.get(value, int(value) if value.isdigit() else value)
-        if self.replacing and not self.has(element):  # an element of the replaced page: this layer merges the value into it
-            self.view_config_diff.append({"operation": "merge", "name": element, "values": {}})
+        if (self.replacing or self.template_element(element)) and not self.has(element):  # the replaced page's or the template's
+            self.view_config_diff.append({"operation": "merge", "name": element, "values": {}})  # element: this layer merges into it
         values = self.element(element).setdefault("values", {})
         *path, last = prop.split(".")  # K56: a.b.c is a nested property, not a literal key
         for seg in path:
@@ -1146,8 +1146,17 @@ class PageSchema(Schema):
             for key in self.RESOURCE_REF.findall(value):
                 self.ensure_resource_string(key, text, culture)
 
+    def template_element(self, name: str) -> bool:
+        """`name` is an element of the page's template (catalog.TEMPLATE_NAMES): addressable by a merge or remove op of its own."""
+        from .catalog import TEMPLATE_NAMES
+        return name in TEMPLATE_NAMES.get((self.descriptor.data.get("Parent") or {}).get("Name") or "", ())
+
     def remove(self, name: str) -> None:
-        """Drop an element and what add_field / add_grid created for it."""
+        """Drop an element and what add_field / add_grid created for it; a template's element gets a `remove` op."""
+        if self.template_element(name):
+            self.view_config_diff[:] = [op for op in self.view_config_diff if op.get("name") != name]
+            self.view_config_diff.append({"operation": "remove", "name": name})
+            return
         op = self.element(name)
         self.view_config_diff.remove(op)
         attr = self._pop("attributes", "SCHEMA_VIEW_MODEL_CONFIG", "SCHEMA_VIEW_MODEL_CONFIG_DIFF", name)
@@ -1242,11 +1251,17 @@ class PageSchema(Schema):
             n = sum(1 for a in attrs if self._attr_path(a).split(".")[0] == k)
             sources.append(f"{k} ({entity}" + (f", {n} attribute{'' if n == 1 else 's'}" if n else "") + ")")
         lines.append(f"  attributes: {len(attrs)}; data sources: " + (", ".join(sources) or "-"))
+        template = (self.descriptor.data.get("Parent") or {}).get("Name")
+        from .catalog import LIST_TEMPLATES, TEMPLATE_NAMES
+        if template in LIST_TEMPLATES:
+            ops = {op.get("name"): op.get("operation") for op in self.view_config_diff}
+            lines.append(f"  template {template}: " + ", ".join(n + (f" ({ops[n]})" if n in ops else "") for n in TEMPLATE_NAMES[template])
+                         + "; own: " + (", ".join(n for n, o in ops.items() if n and o == "insert") or "-"))
         handlers = self.handlers()
         lines.append("  handlers: " + (", ".join(f"{name} ({len(src)} chars)" for name, src in handlers[:8]) + (f", ... {len(handlers) - 8} more" if len(handlers) > 8 else "") if handlers else "none"))
         rules = self._rule_summary()
         lines.append(f"  rules: {rules or 'none'}; validators: {self._count_raw('SCHEMA_VALIDATORS')}, converters: {self._count_raw('SCHEMA_CONVERTERS')}")
-        lines.append("  ask describe_item: elements [type= parent=], element <name>, attributes, attribute <name>, data-sources, handlers, handler <name>, validators, converters")
+        lines.append("  ask describe_item: elements [type= parent=], element <name>, attributes, attribute <name>, data-sources, handlers, handler <name>, validators, converters, columns, filters, sorting")
         for p in self.validate():
             lines.append(f"  ! {p}")
         return "\n".join(lines)

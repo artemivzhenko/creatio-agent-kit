@@ -15,6 +15,19 @@
                                [--tab <Tab>] [--before <Element>] [--editable] [--add-button] [--caption en-US="Order items" ..] [--env <env>]
     python pages.py extend-grid <package> <Page> <Grid> --columns UsrPrice [--from-layer <Package>] [-e <env>]
     python pages.py grid-caption <package> <Page> <Grid> <Column> en-US="Amount" [uk-UA=".."]
+    python pages.py list-columns <package> <Page> --columns UsrNumber,UsrStatus [--captions UsrNumber="No." ..] [--widths UsrNumber=120 ..]
+                                 [--culture en-US]
+    python pages.py add-quick-filter <package> <Page> <Column> [--name QuickFilterByUsrStatus] [--caption en-US="Status" ..]
+    python pages.py remove-quick-filter <package> <Page> <Name|Column>
+    python pages.py sort      <package> <Page> <Column> asc|desc | --none
+    python pages.py add-button <package> <Page> <Name> --caption en-US="Approve" [--parent <Container>] [--style default|primary|accent|..]
+                               [--service <Service>/<Method> [--param number=$UsrNumber ..] [--confirm "Comment"] [--refresh]]
+                               [--visible-when <attribute>]
+    python pages.py add-handler <package> <Page> <request> --from <file.js>
+    python pages.py add-dep   <package> <Page> <module> <alias>
+    python pages.py set-attribute <package> <Page> <Name> --value <json>
+    python pages.py add-label <package> <Page> <Name> --text en-US=".." [--parent <Container>] [--style body|caption|..]
+    python pages.py grid-column <package> <Page> <Grid> <Column> [--readonly | --editable] [--width N] [--caption en-US=".." ..]
     python pages.py set-value <package> <Page> <Element> <Property|a.b.c> <Value> [--text "Caption"] [--culture en-US]
     python pages.py remove    <package> <Page> <Element>
     python pages.py validate  <package> <Page>
@@ -184,6 +197,81 @@ def extend_grid(page, a):
     print(f"extend {a.grid}: +{len(cols)} column(s) ({', '.join(cols)}), {len(op['values']['columns'])} total")
 
 
+def list_columns(page, a):
+    from creatio_schemas.page.listpage import list_columns as run
+    cols = [c.strip() for c in a.columns.split(",") if c.strip()]
+    widths = {k: int(v) for k, v in parse_assignments(a.widths or []).items()}
+    op = run(page, cols, parse_assignments(a.captions or []), widths, a.culture)
+    print(f"DataTable: {len(op['values']['columns'])} column(s) ({', '.join(cols)})")
+
+
+def add_quick_filter(page, a):
+    from creatio_schemas.page.listpage import add_quick_filter as run
+    op = run(page, a.column, parse_assignments(a.caption) if a.caption else None, a.name)
+    print(f"add {op['name']}: {op['values']['filterType']} quick filter on {a.column}, registered as {op['name']}_Items")
+
+
+def remove_quick_filter(page, a):
+    from creatio_schemas.page.listpage import remove_quick_filter as run
+    run(page, a.name)
+    print(f"remove quick filter {a.name}")
+
+
+def sort(page, a):
+    from creatio_schemas.page.listpage import sort as run
+    if a.none == bool(a.column):
+        raise ValueError("give <Column> asc|desc, or --none")
+    run(page, a.column, a.direction)
+    print(f"sorting: {a.column} {a.direction}" if a.column else "sorting: the template's")
+
+
+def _texts(values: list[str], what: str) -> dict:
+    if not values or not all("=" in v for v in values):
+        raise ValueError(f'give {what} as culture=text pairs, e.g. en-US="Approve"')
+    return parse_assignments(values)
+
+
+def add_button(page, a):
+    from creatio_schemas.page.actions import add_button as run
+    run(page, a.name, _texts(a.caption, "--caption"), a.parent, a.style, a.service, parse_assignments(a.param or []) or None,
+        a.confirm, a.refresh, a.visible_when)
+    print(f"add {a.name}: crt.Button, click usr.{a.name}Request" + (f" -> POST /rest/{a.service}" if a.service else
+                                                                    f" (no handler: add-handler ... usr.{a.name}Request --from <file.js>)"))
+
+
+def add_handler(page, a):
+    from creatio_schemas.page.actions import add_handler as run
+    run(page, a.request, a.source.read_text(encoding="utf-8-sig"))
+    print(f"add handler {a.request}")
+
+
+def add_dep(page, a):
+    from creatio_schemas.page.actions import add_dep as run
+    print(f"{a.module} as {run(page, a.module, a.alias)}")
+
+
+def set_attribute(page, a):
+    from creatio_schemas.page.actions import set_attribute as run
+    try:
+        value = json.loads(a.value)
+    except ValueError:
+        raise ValueError(f"--value is JSON (a string is quoted: '\"text\"'), got {a.value!r}")
+    print(f"{a.name} = {json.dumps(run(page, a.name, value), ensure_ascii=False)}")
+
+
+def add_label(page, a):
+    from creatio_schemas.page.actions import add_label as run
+    op = run(page, a.name, _texts(a.text, "--text"), a.parent, a.style)
+    print(f"add {a.name}: crt.Label in {op['parentName']} row {op['values']['layoutConfig']['row']}")
+
+
+def grid_column(page, a):
+    from creatio_schemas.page.actions import grid_column as run
+    col = run(page, a.grid, a.column, True if a.readonly else False if a.editable else None, a.width,
+              _texts(a.caption, "--caption") if a.caption else None)
+    print(f"{a.grid}.{col['code']}: " + json.dumps({k: v for k, v in col.items() if k != "id"}, ensure_ascii=False))
+
+
 def set_value(page, a):
     page.set_value(a.element, a.property, a.value, a.text, a.culture)
     print(f"set {a.element}.{a.property} = {a.value}")
@@ -333,13 +421,60 @@ def build() -> CommandLine:
     p.add_argument("grid")
     p.add_argument("column", help="the column's code, path or the part after <DS>_")
     p.add_argument("values", nargs="+", metavar="culture=text")
+    p = c.command("list-columns", list_columns, "a list page's own DataTable columns, replaced: captions as page strings", writes=True)
+    p.add_argument("--columns", required=True, help="comma-separated columns of the page's object, in order")
+    p.add_argument("--captions", nargs="+", metavar="Column=Text", help="default: the column's caption")
+    p.add_argument("--widths", nargs="+", metavar="Column=N")
+    p.add_argument("--culture", default="en-US", help="the culture of the captions")
+    p = c.command("add-quick-filter", add_quick_filter, "a lookup or date quick filter on a list page, registered on Items", writes=True)
+    p.add_argument("column")
+    p.add_argument("--name", help="the element name; default QuickFilterBy<Column>")
+    p.add_argument("--caption", nargs="+", metavar='en-US=".."', help="default: the column's caption")
+    p = c.command("remove-quick-filter", remove_quick_filter, "drop a quick filter and its filterAttributes entry", writes=True)
+    p.add_argument("name", help="the filter's name or the column it filters")
+    p = c.command("sort", sort, "a list page's default sorting; --none clears the page's own", writes=True)
+    p.add_argument("column", nargs="?")
+    p.add_argument("direction", nargs="?", choices=["asc", "desc"], default="asc")
+    p.add_argument("--none", action="store_true")
+    p = c.command("add-button", add_button, "a button; --service: its handler posts the record to a REST service", writes=True)
+    p.add_argument("name")
+    p.add_argument("--caption", nargs="+", required=True, metavar='en-US=".."')
+    p.add_argument("--parent", default="SideAreaProfileContainer")
+    p.add_argument("--style", default="default", help="the button's color: default, primary, accent, ...")
+    p.add_argument("--service", metavar="SERVICE/METHOD", help="POST /rest/<Service>/<Method> on click")
+    p.add_argument("--param", nargs="+", metavar="name=$Attr", help="the call's body: $Attr a page attribute, $Attr.value a lookup's id, else a literal; default recordId=$Id")
+    p.add_argument("--confirm", metavar="LABEL", help="a required text input beside the button, sent as comment")
+    p.add_argument("--refresh", action="store_true", help="reload the page's data source after success")
+    p.add_argument("--visible-when", metavar="ATTRIBUTE", help="the button's visible binds to this attribute")
+    p = c.command("add-handler", add_handler, "a handler for a request, its function read from a file", writes=True)
+    p.add_argument("request")
+    p.add_argument("--from", dest="source", required=True, type=Path, help="a file with `async (request, next) => {...}`")
+    p = c.command("add-dep", add_dep, "a SCHEMA_DEPS module and its SCHEMA_ARGS name", writes=True)
+    p.add_argument("module")
+    p.add_argument("alias")
+    p = c.command("set-attribute", set_attribute, "a page attribute with a value", writes=True)
+    p.add_argument("name")
+    p.add_argument("--value", required=True, help="JSON")
+    p = c.command("add-label", add_label, "a crt.Label with its page string", writes=True)
+    p.add_argument("name")
+    p.add_argument("--text", nargs="+", required=True, metavar='en-US=".."')
+    p.add_argument("--parent", default="SideAreaProfileContainer")
+    p.add_argument("--style", default="body", help="labelType: body, caption, headline-1 .. headline-6, ...")
+    p = c.command("grid-column", grid_column, "one column of a grid the page writes columns for: readonly, width, caption", writes=True)
+    p.add_argument("grid")
+    p.add_argument("column", help="the column's code, path or the part after <DS>_")
+    flag = p.add_mutually_exclusive_group()
+    flag.add_argument("--readonly", action="store_true")
+    flag.add_argument("--editable", action="store_true", help="drop readonly")
+    p.add_argument("--width", type=int)
+    p.add_argument("--caption", nargs="+", metavar='en-US=".."')
     p = c.command("set-value", set_value, "one property of an element; a #ResourceString(Key)# value gets its B2 entry and string", writes=True)
     p.add_argument("element")
     p.add_argument("property", help="a.b.c sets a nested property")
     p.add_argument("value")
     p.add_argument("--text", help="the string's text for #ResourceString(Key)# (needed when the page has no such string yet)")
     p.add_argument("--culture", help="the culture of --text; default en-US; the page's other cultures stay without the key (`resources.py missing` lists them)")
-    p = c.command("remove", remove, "drop an element with its attribute and data source", writes=True)
+    p = c.command("remove", remove, "drop an element with its attribute and data source; a template's element gets a remove op", writes=True)
     p.add_argument("element")
     p = c.command("audit", audit, "what makes the page slow: counts over thresholds; exit code 1 on any finding")
     p.add_argument("--all", action="store_true", help="print every count, thresholds ignored")

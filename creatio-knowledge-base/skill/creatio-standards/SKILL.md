@@ -1,7 +1,7 @@
 ---
 name: creatio-standards
 description: The development standard every Creatio artifact follows - the Must/Should rules for naming, the task key on every element, the data model (columns in level 1, defaults and required flags in level 4), business processes (one kind of start, the suffix), source code and Freedom UI (logic in level 3, pages call it), integrations, access rights, environments and performance, with the new-environment and code-review checklists. Read for "standard", "naming", "best practice", "task key", "process suffix", "review checklist", "what goes to PROD".
-version: 2
+version: 3
 ---
 
 # Creatio development standard
@@ -80,6 +80,16 @@ first time a task creates a package on an environment.
   level 2, so it is the same on every environment.
 - **Must:** business logic is not in a page schema: a page calls a level-3 module or service, so one logic serves
   pages and processes alike.
+- **Must:** money is computed from the **stored** (rounded) value, never from the request's value, and one formula lives
+  in one place (a level-3 class the listener, the process and the service share); a page never computes money - it
+  shows what the server returns (`pages.py add-button --service`; `page_audit` flags arithmetic in a handler). The
+  pilot's defect: a line total rounded in page JS differed from the server's by one cent (1 x 1.005).
+- **Must:** a business refusal of a service is 403 (role), 404 (no such record), 409 (wrong state) or 422 (bad input)
+  with a JSON `{"error": "<reason>"}`; a 500 is a defect. The platform's own right refusal over OData and DataService is
+  500 with the reason in the body (P-3.21) - a service must not imitate it. A rule over several rows ("sum of children
+  <= ceiling", "one open draft per parent") holds under parallel writes only with the recipe's pattern (an advisory lock
+  in the listener's own transaction, a unique partial index, or a re-check after commit; P-4.6..P-4.8): an OData insert
+  runs with no transaction, so a plain check-then-write races.
 - Code style and architecture rules: `code_style("get")` (C#: tabs, `using` inside the namespace, braces on every
   `if`, an interface per service with constructor injection and `[DefaultBinding]`, `CheckArgumentNull`, named `ILog`
   with values in brackets, XML docs on the public surface) and `code_style("get", guide="frontend")`.
@@ -111,6 +121,11 @@ first time a task creates a package on an environment.
 ## Access rights
 
 - **Must:** rights go to roles, never to a user; least privilege for users, integration users and system operations.
+- **Must:** every role the task creates or uses gets the system operation `CanUseODataService` ("Access to OData")
+  bound with the role's rights row (`data.py sysop`, P-3.22): without it every OData call of the role is 403, whatever
+  its object rights say. A process meant for some roles gets a `SysProcessSchemaOperationRight` binding
+  (`data.py proc-rights`, the DSL `rights,run,<Role>` row) and `CanRunBusinessProcesses` taken from All employees; by
+  default every user may start every process (P-1.18, P-1.19).
 - **Should:** functional roles carry permissions, organizational roles the company structure; a record rule that
   follows the structure ("a manager sees the department's records") is the documented exception on an organizational
   role.
@@ -129,6 +144,10 @@ first time a task creates a package on an environment.
   bindings in level 2 (`data/data.py`); environment-specific values (URLs, credentials) are configured per
   environment; access rights per environment from the matrix; users are created per environment; `Custom` is never
   used and never transferred.
+- **Must:** test users are created with `roles.py add-user <login> --role .. --licence ..` (never the administrator's
+  account for a case), their passwords live in `users.local.json` beside `project.json` (ignored by git, read by the
+  test framework through `CREATIO_TESTS_USERS_FILE`) and never in a case, a report, a card or a command line;
+  `roles.py remove-user` at the end of the task.
 - Rollback of a defect in business logic restores the previous version of the level-4 (and, if needed, level-3)
   packages; level 1 stays, so data users entered in new columns survives.
 - Development tools (Telemetry Log, Maintenance tools, SQL Console) **may** be installed on DEV (Telemetry Log on TEST
@@ -174,5 +193,9 @@ first time a task creates a package on an environment.
 - One kind of start and one flow per process; integrations in their own subprocesses.
 - Page logic and overrides delegated to level-3 modules.
 - No hardcoded URL, credential or environment value.
-- No right changed by SQL; the access rights matrix updated when an object or role was added.
+- No right changed by SQL; the access rights matrix updated when an object or role was added; every role with
+  `CanUseODataService`.
+- Money from the stored value, one formula in one place, none in a page; refusals 403/404/409/422 with a JSON reason.
+- A rule over several rows names its pattern under parallel writes (lock, index or re-check) and has its `parallel` case.
+- A repair is a package change with a regression test and `verify_pushed` lines `same` pasted under the claim.
 - Unit tests added or updated for testable level-3 logic; C# and client code follow `code_style("get")`.

@@ -1,6 +1,6 @@
 ---
 name: creatio-loop
-description: The contract of the Creatio author/dev/tester loop - a task folder whose files are the protocol (task.md, questions.md, plan.md, schemas.json, report-N.md, success-report.md, failed.md), project.json with the environment and the package, the schema lock between tasks, the evidence rules and the proof tiers (unit, integration, probe, backend, process, ui). Read it with creatio-author or creatio-tester; use for "task folder", "report round", "acceptance criteria", "project.json", "schemas.json".
+description: The contract of the Creatio author/dev/tester loop - a task folder whose files are the protocol (task.md, questions.md, plan.md, schemas.json, report-N.md, success-report.md, failed.md), project.json with the environment and the package, the schema lock between tasks, the evidence rules and the proof tiers (unit, integration, probe, backend, process, rights, ui). Read it with creatio-author or creatio-tester; use for "task folder", "report round", "acceptance criteria", "project.json", "schemas.json".
 version: 3
 ---
 
@@ -128,7 +128,7 @@ tester picks the tool; the tier says what kind of proof is enough.
 |---|---|---|---|
 | unit | a class in `Files/cs` behaves, with no environment | `dotnet test tests/<Pkg>/unit` (get_recipe `clio-tests-and-devops`, "Unit tests without an instance") | `unit/` |
 | integration | a test that runs inside Creatio, where the project keeps a test base (`BaseTest`, a category, a runner process or service named in `project.json` `tests.runner`) | `unit.py run -e <env> --category <Cat>` (tools/env), evidence from its JSON | `integration/` |
-| probe | the artifact landed on the environment as written | `objects.py probe`, `rules.py probe`, `sqlscripts.py probe`, `proc.py probe` | no file: a tool call in the report |
+| probe | the artifact landed on the environment as written | `objects.py probe`, `rules.py probe`, `sqlscripts.py probe`; a process: `push.py verify` (its schema hash on the site) and `verify_pushed` | no file: a tool call in the report |
 | backend | listeners, triggers, defaults - the effect of a CRUD operation | a backend case of the test framework: `insert` / `update` / `delete` over OData, `check-record`, `check-count` | `integration/` |
 | rights | a new object's operation rights are declared and enforced: a user without the role is refused, a user with it succeeds | a backend case `rights-<Object>.act` (`use` two users, `insert ... expect error`); `cases_from_package` drafts it | `integration/` |
 | process | a process started with parameters returns the expected results and records | a process case: `start`, `check-result`, `check-record` | `integration/` |
@@ -147,7 +147,7 @@ The tier follows the class of the artifact; the author may raise it, never lower
 
 **The lock.** When the human approves the plan the author runs `python no-code/tools/uitests/evidence.py freeze <task folder>`: `schemas.json` gains `acceptance: {"hash", "frozenAt"}`, the hash of the AC table rows of `plan.md`. The tester runs `evidence.py check-lock <task folder>` (`manifest` runs it too and writes nothing on a mismatch): `acceptance criteria changed since the plan was frozen: the author re-freezes, the dev does not edit plan.md`. The check lives in `evidence.py`, not in `precommit_check`.
 
-**The two paths.** The full path: questions, plan, dev, tester, up to three rounds. The small-change path: the task touches one schema of one package, adds no object and no right, and the AC table has at most three rows - the author writes the plan with its assumptions marked (no `questions.md`) and spawns the dev and the tester in one round.
+**The two paths.** The full path: questions, plan, dev, tester, up to three rounds. The small-change path: the task touches one schema of one package, adds no object and no right, and the AC table has at most three rows - the author writes the plan with its assumptions marked (no `questions.md`) and does the dev's and the tester's work in one round. By default the author does both roles itself in one session; it spawns a dev and a tester only when the artifacts table has more than eight rows, a second site is needed, or the human asks (author v5).
 
 The tests belong to the package, not to the task: they live in the project's workspace under `tests/<Pkg>/`, never in the
 task folder (`evidence/` stays there). A re-test is `run(package=<Pkg>, project=<project.json>)` of the creatio-tests MCP: the

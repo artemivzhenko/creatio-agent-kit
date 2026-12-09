@@ -10,8 +10,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ..clio import Clio
+from ..data import DataBinding
+from ..data.grants import role_id, write_process_rights
 from ..describe.columns_resolve import ColumnStop
 from ..describe.lint import TASK_KEY, TASK_KEY_FORMS
+from ..environment import open_environment
 from ..files import DVT_OF
 from ..platform_version import stamp
 from ..toon import cells, flags, read_file
@@ -137,6 +140,23 @@ def _keep_filter(before: dict, after: dict, key: str) -> None:
         pass  # an older filter encoding is replaced by the toolkit's current encoding
 
 
+def _timer_zone(zone: str, env: str | None) -> str:
+    """Use the designer's zone ID, or read a configured server zone."""
+    if zone == "server" and env:
+        rows = Clio(env).execute_sql_rows(
+            """select distinct trim(v."TextValue") as "Zone"
+               from "SysSettings" s join "SysSettingsValue" v on v."SysSettingsId" = s."Id"
+               where lower(s."Code") in ('servertimezone', 'servertimezoneid')
+                 and v."IsDef" = true and trim(v."TextValue") <> ''"""
+        )
+        if len(rows) == 1 and rows[0]["Zone"] != "server":
+            return rows[0]["Zone"]
+    if not zone or zone == "server":
+        raise ValueError('use zone="<Windows time zone ID>" (for example "GMT Standard Time"); '
+                         'zone="server" requires a single configured server time zone in SysSettings and -e')
+    return zone
+
+
 def _configure(proc: ProcessSchema, el: dict, kind: str, values: dict, path: Path, package: Path, env: str | None,
                resolve: bool = True) -> None:
     name = el["A2"]
@@ -154,6 +174,7 @@ def _configure(proc: ProcessSchema, el: dict, kind: str, values: dict, path: Pat
         _keep_filter(before, el, keys["filter"])
     elif kind == "timer":
         el["PS1"] = values.pop("cron")
+        el["PS6"] = _timer_zone(values.pop("zone", "UTC"), env if resolve else None)
     elif kind in DATA:
         values.pop("entity", None)
         if kind == "read" and "collection" in values:
@@ -432,6 +453,33 @@ def _flow(proc: ProcessSchema, el: dict, target: str, condition: str) -> str:
     return f"{change} flow {el['A2']} -> {target}"
 
 
+def _grants(rows: list, env: str | None) -> list[tuple[str, str]]:
+    """The `rights,run,<Role>` rows of a block as (role Id, name): a stock role, a GUID, or - with an environment - a role on the site."""
+    site = open_environment(env) if env and rows else None  # only a rights row needs the site
+    roles = []
+    for number, row in rows:
+        _, access, role = cells(row, 3)
+        if access != "run" or not role:
+            raise ValueError(f"row {number} {row[0]!r}: a rights row is `rights,run,<Role>`")
+        try:
+            roles.append(role_id(role, site))
+        except ValueError as exc:
+            raise ValueError(f"row {number} {row[0]!r}: {exc}") from exc
+    return roles
+
+
+def _new_roles(package: Path, code: str, roles: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The roles that have no row yet in the process's rights binding (a second apply adds nothing)."""
+    name = f"SysProcessSchemaOperationRight_{code}"
+    known = {r["SysAdminUnit"] for r in DataBinding(package, name).rows()} if (package / "Data" / name).is_dir() else set()
+    return [(uid, label) for uid, label in roles if uid not in known]
+
+
+def _rights_lines(package: Path, code: str, roles: list[tuple[str, str]]) -> list[str]:
+    new = {uid for uid, _ in _new_roles(package, code, roles)}
+    return [f"{'+' if uid in new else '='} rights {code} run {label}" for uid, label in roles]
+
+
 def apply_file(package: Path, path: Path, *, dry_run: bool, env: str | None, project: str | Path | None = None,
                no_resolve: bool = False) -> list[str]:
     """Build and validate every block before writing to the target package; every stop of the file is collected and raised at once."""
@@ -439,7 +487,7 @@ def apply_file(package: Path, path: Path, *, dry_run: bool, env: str | None, pro
     blocks = read_file(path)
     if not blocks:
         raise ValueError("expected at least one process block")
-    lines, pending, seen, stops = [], [], set(), []
+    lines, pending, seen, stops, grants = [], [], set(), [], {}
     with TemporaryDirectory() as tmp:
         staged = Path(tmp) / package.name
         staged.mkdir()
@@ -455,6 +503,13 @@ def apply_file(package: Path, path: Path, *, dry_run: bool, env: str | None, pro
             except ValueError as exc:
                 raise ValueError(f"row 1 {head[0]!r}: {exc}") from exc
             seen.add(code.lower())
+            numbered = [(n, r) for n, r in enumerate(rows, 2) if r[0] == "rights"]
+            rows = [r for r in rows if r[0] != "rights"]
+            try:
+                grants[code] = _grants(numbered, env)
+            except ValueError as exc:
+                stops.append(str(exc))
+                continue
             schema_dir = Path("Schemas") / code
             resources_dir = Path("Resources") / f"{code}.{ProcessSchema.RESOURCE_SUFFIX}"
             fresh = not (package / schema_dir).exists()
@@ -503,6 +558,7 @@ def apply_file(package: Path, path: Path, *, dry_run: bool, env: str | None, pro
                 stops.append(f"{proc.name}: " + "\nstop: ".join(errors))
                 continue
             lines.extend(block_lines)
+            lines.extend(_rights_lines(package, proc.name, grants[proc.name]))
             if not dry_run and any(line.startswith(("+ ", "~ ")) for line in block_lines):
                 proc.save()
                 writes.extend(proc.files())
@@ -514,4 +570,7 @@ def apply_file(package: Path, path: Path, *, dry_run: bool, env: str | None, pro
             dest = package / source.relative_to(staged)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest)
+        for code, roles in grants.items():
+            if not dry_run and (new := _new_roles(package, code, roles)):
+                write_process_rights(package, f"SysProcessSchemaOperationRight_{code}", workspace.uid_of(code, "ProcessSchemaManager"), new, True)
     return lines

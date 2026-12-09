@@ -46,12 +46,17 @@ of those binaries (the clio test kit is built on 8.3.2.4166 / 8.3.3.1767; withou
 `paths.unitTests`, `paths.solution` and `commands.unitTests` into project.json and the line `run the unit tests: dotnet test
 "<solution>" -c dev-nf`. No `paths.unitTestBin` and no binaries in the layout: the line says so and the exit is 1.
 
-**Which binaries (the decision).** Two local installs serve two builds, and project.json is the only place their paths live:
+When both bin paths are absent, `tests-init` finds the IIS site bound to the port in
+`environment.url` and uses `Terrasoft.WebApp/bin` under its physical path. It prints the
+derived path and leaves `project.json` untouched. If there is no matching IIS site and no
+binaries are already in the workspace, setup exits with the existing missing-binaries message.
+
+**Which binaries.** The two builds can use different local installs:
 `paths.platformBin` is the site version's `Terrasoft.WebApp/bin`, the one `push.py --build` compiles the package's dll against
 for the push, and `paths.unitTestBin` is any local bin the clio test kit accepts (8.3.2 or newer), the one the unit tests run on.
 A version is matched by prefix only where it matters, for the push: `Terrasoft.Core.dll`'s FileVersion of the bin must start
 with `environment.platformVersion` (`8.2.3` matches `8.2.3.1351`), else the push stops at `build`; there is no version map
-outside the project (`--bin` overrides `paths.platformBin` for one push).
+outside the project (`--bin` overrides `paths.platformBin` for one push). When both are absent, `push.py --build` and `tests-init` look for the clio install of `environment.clioName` (`iis-clio-root-path` of clio's `appsettings.json`), then for the IIS site of the URL's port.
 
 ## Commands
 

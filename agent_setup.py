@@ -4,7 +4,7 @@ Sets up the kit for the AI agents on this machine: Claude Code, Codex CLI and Gi
 For every agent found it registers the MCP servers at user scope and installs the Creatio skills of the profile;
 the servers' virtual environments are created once. Every step is idempotent: re-running updates or
 re-registers without duplicates.
-  creatio-kb       MCP      the knowledge base, the toolkits, the describe and environment layers (29 tools; KB_TOOLS=flat: 65)
+  creatio-kb       MCP      the knowledge base, the toolkits, the describe and environment layers (29 tools; KB_TOOLS=flat: 68)
   creatio-tests    MCP      the test framework: the DSL, the cases, validate, run, analyse (11 tools)
   context7         MCP      up-to-date library docs (Angular, RxJS, npm packages)
   microsoft-learn  MCP      official .NET / C# documentation (remote, HTTP)

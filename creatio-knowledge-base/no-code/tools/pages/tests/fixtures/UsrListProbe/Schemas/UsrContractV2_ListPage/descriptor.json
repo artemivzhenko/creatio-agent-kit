@@ -1,0 +1,14 @@
+﻿{
+  "Descriptor": {
+    "UId": "31346029-515b-4c59-a886-53da8451a5dd",
+    "Name": "UsrContractV2_ListPage",
+    "ModifiedOnUtc": "\/Date(1796685684000)\/",
+    "Parent": {
+      "UId": "3334b6c0-c8ab-4b59-a367-0c9182102552",
+      "Name": "ListPageV2Template"
+    },
+    "ManagerName": "ClientUnitSchemaManager",
+    "Caption": "Contracts",
+    "DependsOn": []
+  }
+}

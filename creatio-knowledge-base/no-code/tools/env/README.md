@@ -139,6 +139,9 @@ python shell.py <pattern> --project project.json
 python roles.py members -e <env> <Role> [--units]
 python roles.py user    -e <env> <login or contact name>
 python roles.py diff    -e <env> <Role> <user>[,<user>...]
+python roles.py add-user    <login> --role <role> [--role ...] [--licence <package>|--licence-like <user>] [--contact <name>]
+                            [--password-file <path>] [--dry-run] -e <project.json|clio name>
+python roles.py remove-user <login> [--password-file <path>] -e <project.json|clio name>
 ```
 
 | command | what it does |
@@ -146,6 +149,8 @@ python roles.py diff    -e <env> <Role> <user>[,<user>...]
 | `members` | the users (and with --units the units) a role reaches |
 | `user` | the roles a user has, direct or through another unit |
 | `diff` | the users of a list who are not in the role (exit 1) |
+| `add-user` | a test user with a password, roles and a licence (the password goes to the password file) |
+| `remove-user` | delete the user's rows; the contact only when add-user created it |
 
 ### env setting
 
@@ -285,6 +290,20 @@ chain starts from, `chain not found` says the closure has a row none of the thre
 column is an integer code (1, 2, 16, 18 on the test site) and is not read. A user is found by login
 (`SysAdminUnit.Name`) or contact name; two matches are refused with both logins, and so is a role name two units share.
 `diff` exits 1 when a user of the list is not in the role.
+
+**`roles.py add-user` / `remove-user`** - a test user without `clio manage-user` (P-3.24). The `Contact` is an OData insert; the user and its
+password go through `rest/AdministrationService/UpdateOrCreateUser` (the platform hashes the password), the extra roles through
+`AddUserRoles`; the licence is SQL: `SysLicUser` (`SysUserId`, `SysLicPackageId`, `Active`, `Source`) joined to `SysLicPackage` (`Name`).
+`--licence-like <user>` copies that user's active `SysLicUser` rows, `--licence <name>` writes one row for the `SysLicPackage` whose name
+matches (an exact name wins, two partial matches stop with the candidates); neither flag warns that the user may be unable to log in.
+`All employees` is always granted (it is the endpoint's `roleId`). The secret is generated (`secrets.token_urlsafe(12)`) or read from the
+password file and lives only there: `users.local.json` beside the `project.json` when `-e` is a project.json path, `--password-file`
+required for a bare clio name; the entry is `{"<login>": {"password", "contactId", "createdContact", "userId"}}`. The test framework
+reads the same file when `CREATIO_TESTS_USERS_FILE` points at it (its own default is `users.local.json` beside its configuration
+file: two tools, two folders, one file when the variable is set). The command ends with a login through `AuthService.svc/Login`
+(`login ok`). `remove-user` deletes the licence, role and closure rows and the unit by `Name = <login>`; the contact only when the
+file's entry says `createdContact`. A role granted through `AddUserRoles` is a `SysUserInRole` row; on the 8.2.3 test site the closure
+row of a functional role did not appear in `SysAdminUnitInRole` (so `roles.py user` shows `All employees` only) - see P-3.24.
 
 **`setting.py <Code> -e dev,test`** - on each environment `SysSettings` by `Code`, then `SysSettingsValue` by
 `SysSettingsId`: the value column follows `ValueTypeName` (`IntegerValue`, `FloatValue` for Float and Money,
@@ -515,7 +534,7 @@ version; `push.py` (after its `clio:` line) and the SQL path of `Environment` pr
 - The kit's site SQL is PostgreSQL (`::text`, `md5`, `convert_from`, lateral joins, the `tsp_*` functions). Every
   `Environment.sql` consumer is PostgreSQL-only: `schema_layers` (`describe.py layers`), the site half of
   `schema_snapshot` (`integrity.py`), the `-e` steps of `merge_plan` / `merge_run` / `merge_package`, the push's
-  probes and `verify_pushed` (`verify.py`), `describe_table` and the site columns (`entity/database.py`, `describe/site.py`),
+  probes and `verify_pushed` (`verify.py`; its scripts, indexes and rights lines `site_match.py`, pg_indexes), `describe_table` and the site columns (`entity/database.py`, `describe/site.py`),
   the forensics (`record_context`, `find_record`, `record_history`, `role_members`, `user_roles`, `role_diff`, `sys_setting`,
   `who_sets`), `process_runs` / `process_timers` / `fire_timer` (`runs.py`), the test data (`make_fixture`,
   `sample_records`), `unit.py`'s lookups; `env sql` runs what you write. A failed query raises with the database's line

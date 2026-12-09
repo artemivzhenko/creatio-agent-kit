@@ -105,14 +105,14 @@ The environment (`creatio_schemas/environment.py` over clio; `env` is a clio env
 | `process_runs(env, process?, record?, since?, until?, limit?, window?, time_zone?, noise?, steps?, element?, status?)` | The runs of a process, or every run within `window` seconds of a change of a record (`<Entity>:<Id>`) or its details; noise processes hidden with a count. `element` (caption or element UId) with `status=running`: the open tasks of that element counted, one line each (start, run, the record it waits on, the owner); a stuck one is cancelled with `env/proc-runs.py cancel <run>` (dev sites only). |
 | `process_error(env, log_id, time_zone?)` | One run's error without stack frames, and the element it stopped on. |
 | `process_timers(env, process, record?, window?, time_zone?)` | The pending timers of a process (Quartz triggers of the run's elements): fire time in UTC and `time_zone`, caption, state, run and element ids. Read-only. |
-| `fire_timer(env, process, record, project, timer?, delay?, time_zone?)` | Moves one pending timer to now + `delay` s (`update qrtz_triggers`). WRITES, and is refused (`refused: <env> is not a dev environment`) unless `project` marks the environment `kind: dev`. |
+| `fire_timer(env, process, record, project, timer?, delay?, time_zone?)` | Moves one pending timer to now + `delay` s (`update qrtz_triggers`). For a process start timer, pass an empty record ID. The cron schedule resumes after the firing (P-2.27 and P-8.23). WRITES, and is refused (`refused: <env> is not a dev environment`) unless `project` marks the environment `kind: dev`. |
 | `record_history(env, record, column?, clusters?, time_zone?, limit?)` | The change log (`Sys<Entity>Log`) of a record: when, who, `was -> became` per column; `clusters` ms adds the other records the same user changed in the window. Read-only. |
 | `column_transitions(env, column, from_?, to?, since?, out?, time_zone?, limit?)` | Every change of `<Entity>.<Column>` over all records from the change log; `out` writes a CSV. Read-only. |
 | `review_download(package, keep?)` | A pulled package against git HEAD: line endings / BOM only, content changes, dependencies, orphan resources, untracked files; `keep` prints the restore lines. |
 | `precommit_check(workspace, project?)` | Staged-file checks and enterprise lint for ESQ in loops, ESQ without a limit, uncached lookup reads, long script tasks, SQL Server syntax and SQL backward compatibility. SQL findings block on PostgreSQL and appear as notes when the database is unspecified. |
 | `sys_setting(code, envs, workspace?)` | A setting's value on each environment and the data bindings of the workspace that set it. |
-| `push_package(package, env, ...)` | `IsChanged` cleared, `push-pkg`, the compilation log, `compile-package` for an assembly package (never `compile-configuration`), the probes of the changed items; `dry_run` shows the plan; `allow_removed` ("UsrOld,UsrGone"): schemas taken out of the package on purpose (the CLI's `--allow-removed`); `build`, `skip_stale_bin` as the CLI's. |
-| `verify_pushed(package, env, schemas?, bin?)` | Is the site running the pushed code: per schema `same` / `differs (metadata or body ...)` / `not on the site`, a script process `not published` / `compile error`, a client schema `not served`; read-only. |
+| `push_package(package, env, ...)` | `IsChanged` cleared, `push-pkg`, the compilation log, `BuildPackage` for an assembly package with schemas (`full_rebuild`: `compile-package` = `RebuildPackage`, minutes, never during a task; never `compile-configuration`), the probes of the changed items, `site matches package` (scripts, indexes, rights against the site; `strict` stops on a site-only one); `dry_run` shows the plan; `allow_removed` ("UsrOld,UsrGone"): schemas taken out of the package on purpose (the CLI's `--allow-removed`); `build`, `skip_stale_bin` as the CLI's. |
+| `verify_pushed(package, env, schemas?, bin?)` | Is the site running the pushed code: per schema `same` / `differs (metadata or body ...)` / `not on the site`, a script process `not published` / `compile error`, a client schema `not served`; then (S67-T06) `script <Name>: same / differs / not on site / site-only`, `index <Name> on <Table>: present / missing / differs (columns) / site-only`, `rights <Subject> (<Table>): same / site has N rows ... / package has N rows ...`; ends `N same, M not; scripts a/b, indexes c/d, rights e/f`; read-only. |
 | `ci_check(packages, package?, cyrillic?, base?, architecture?, json?)` | The package rules of the CI pipeline (`ci-cd/pipeline.py check`) on a packages folder: schema folder files, duplicate UIds, `alert(` / `debugger`, one `.sql` and one `.dll` per folder; with `base` (a git ref) a binding or SQL script changed since it without a new descriptor date; one line per problem, `exit code` 0/1; `architecture` adds the placement check, `json` with it answers the architecture report as JSON. Read-only. |
 | `ci_hierarchy(packages)` | The install order by levels from `descriptor.json` with the dependency report (inside, outside, used by, PROBLEMS). Read-only. |
 | `ci_lint(packages, locale?, package?)` | Schemas without `resource.<locale>.xml` and process Read Data elements that read every column; two parts, each with its `exit code`. Read-only. |
@@ -150,7 +150,7 @@ after a tool they had to work around. The feedback round clusters these lines in
 The published definitions are byte-stable per list and role: nothing in them changes between sessions (S54-T02).
 
 `KB_TOOLS` picks the list the server publishes (S52-T03, the default since S52-T09): `families` (the default, 29 tools) or `flat`
-(67 tools, one per function above). A family is one tool per noun with an `action` parameter whose values are listed in the tool's schema, and the family's description names
+(68 tools, one per function above). A family is one tool per noun with an `action` parameter whose values are listed in the tool's schema, and the family's description names
 each action in one clause. The functions behind the tools are the same; a family forwards the parameters its action's function
 declares and leaves the rest. A wrong action answers `error: unknown action X; actions: ...` when the dispatcher is called
 directly (a client's schema check refuses it first). The writers `fire_timer`, `set_feature` and `ci_deploy` stay separate tools in both lists, so a
@@ -180,11 +180,11 @@ switch both back together. An answer that names a tool (`Use recipe("get", <id>)
 
 ## Profiles
 
-`CREATIO_KB_ROLE` picks which tools the server registers: `author` (the tools the creatio-kb, creatio-loop and
-creatio-author skills name, without `fire_timer`), `tester` (the same with creatio-tester, without `push_package`), or
+`CREATIO_KB_ROLE` picks which tools the server registers: `dev` (the tools the creatio-kb, creatio-loop and
+creatio-dev skills name, without `fire_timer`), `tester` (the same with creatio-tester, without `push_package`), or
 `all` - the default, every tool. Set it in the shell that starts the client (`CREATIO_KB_ROLE=tester claude`); the
 server inherits the shell's environment. An unknown value registers every tool and says so on stderr; `tool_stats`
-names the profile in its first line (`profile: tester (41 of 67 tools)` on the flat list; on the families list the count is the profile's families and kept names). The sets are the `PROFILES` table at the top
+names the profile in its first line (`profile: tester (42 of 68 tools)` on the flat list; on the families list the count is the profile's families and kept names). The sets are the `PROFILES` table at the top
 of `server.py`. A tool a session needs and its profile lacks is a gap to record with `report_gap`, not a reason to
 switch to `all`.
 

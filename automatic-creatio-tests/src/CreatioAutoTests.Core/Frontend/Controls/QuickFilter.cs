@@ -13,7 +13,8 @@ namespace CreatioAutoTests.Frontend.Controls;
 [UiElement("QuickFilter", HostTag = "crt-quick-filter", ValueKind = ValueKind.Lookup)]
 public sealed class QuickFilter : FreedomElementBase, IValueElement
 {
-    private const string Panel = ".cdk-overlay-container .mat-autocomplete-panel";
+    // 8.2 renders the panel as .mat-autocomplete-panel, 8.3 (Material MDC) as .mat-mdc-autocomplete-panel; matching one is silent
+    internal const string Panel = ".cdk-overlay-container :is(.mat-autocomplete-panel, .mat-mdc-autocomplete-panel)";
     private const int OfferedShown = 20;
 
     /// <summary>Initializes the chip against its configured page control.</summary>
@@ -109,8 +110,8 @@ public sealed class QuickFilter : FreedomElementBase, IValueElement
         {
             await opener.ClickAsync(new LocatorClickOptions { Timeout = TimeoutMs }).ConfigureAwait(false);
             await Page.Locator(Panel).First.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible, Timeout = TimeoutMs }).ConfigureAwait(false);
-            // the rows arrive after the panel
-            await Page.Locator(Panel + " mat-option").First
+            // the rows arrive after the panel, and an option's checkbox after the option (8.3)
+            await Page.Locator(Panel + " mat-option input[aria-label]").First
                 .WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Attached, Timeout = TimeoutMs }).ConfigureAwait(false);
         }
         catch (TimeoutException)
@@ -136,8 +137,8 @@ public sealed class QuickFilter : FreedomElementBase, IValueElement
     {
         var rows = await Page.EvaluateAsync<string[][]>(
             @"(panel) => [...document.querySelectorAll(panel + ' mat-option')]
-                .map(o => { const i = o.querySelector('input[aria-label]'); const c = o.querySelector('mat-checkbox');
-                            return i ? [i.getAttribute('aria-label'), c && c.classList.contains('mat-checkbox-checked') ? '1' : '0'] : null; })
+                .map(o => { const i = o.querySelector('input[aria-label]');
+                            return i ? [i.getAttribute('aria-label'), i.checked ? '1' : '0'] : null; })
                 .filter(r => r)", Panel).ConfigureAwait(false);
         // a ticked value is listed twice: in the "chosen" group on top and in its place among the rows
         return (rows ?? Array.Empty<string[]>()).GroupBy(r => r[0]).Select(g => (g.Key, g.Any(r => r[1] == "1"))).ToList();

@@ -28,12 +28,13 @@ class Clio:
             raise RuntimeError(f"clio exited {result.returncode}: {output}")  # whole: the publish line and the details file need it
         return output
 
-    def call_service(self, path: str, body: dict) -> dict:
-        """POST `body` to ServiceModel/... through `clio call-service`; the JSON answer."""
+    def call_service(self, path: str, body: dict, timeout_ms: int | None = None) -> dict:
+        """POST `body` to ServiceModel/... through `clio call-service`; the JSON answer. `timeout_ms` overrides clio's 60 s."""
         with tempfile.TemporaryDirectory() as tmp:
             req, out = Path(tmp) / "req.json", Path(tmp) / "out.json"
             req.write_text(json.dumps(body), encoding="utf-8")
-            run = subprocess.run(["clio", "call-service", "-e", self.env, "--service-path", path, "-f", str(req), "-d", str(out)],
+            limit = ["--timeout", str(timeout_ms)] if timeout_ms else []
+            run = subprocess.run(["clio", "call-service", "-e", self.env, "--service-path", path, "-f", str(req), "-d", str(out), *limit],
                                  capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
             if not out.is_file():
                 raise RuntimeError(f"clio call-service wrote no response (environment {self.env!r}?): {run.stdout[-500:]}{run.stderr[-500:]}")

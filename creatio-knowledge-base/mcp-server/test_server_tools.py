@@ -77,7 +77,7 @@ def test_v2_options_are_forwarded_and_failure_reason_survives():
                 "project": Path("project.json"), "tasks": Path("tasks"), "task": Path("tasks/UsrTask"),
                 "force": True, "baseline": Path("baseline.txt"), "skip_drift": True,
                 "skip_foreign_files": True, "skip_sql_dates": True, "skip_compile_package": True,
-                "allow_removed": ["UsrGone", "UsrOld"], "skip_stale_bin": True, "build": False,
+                "allow_removed": ["UsrGone", "UsrOld"], "skip_stale_bin": True, "build": False, "full_rebuild": False, "strict": False,
             }
             log("push FAILED at compilation: new errors")
             return 1
@@ -119,12 +119,13 @@ def test_push_package_passes_build_to_the_push():
         seen = []
 
         def fake(*args, **kwargs):
-            seen.append(kwargs["build"])
+            seen.append((kwargs["build"], kwargs["full_rebuild"]))
             return 0
         with patch.object(push_module, "push", side_effect=fake):
             server.push_package(str(pkg), "dev", dry_run=True)
             server.push_package(str(pkg), "dev", dry_run=True, build=True)
-        assert seen == [False, True], seen
+            server.push_package(str(pkg), "dev", dry_run=True, full_rebuild=True)  # S67-T01: RebuildPackage only on request
+        assert seen == [(False, False), (True, False), (False, True)], seen
 
 
 def test_shell_source_answers_through_the_library_and_names_an_error():
@@ -1249,6 +1250,25 @@ def test_verify_pushed_ends_with_each_schemas_layer_line():
         assert lines[0].endswith("same") and lines[2].startswith("layers: not read (") and lines[-1] == "1 same, 1 not", lines
 
 
+def test_verify_pushed_ends_with_the_scripts_indexes_and_rights_of_the_package():
+    """S67-T06: the site-match lines follow the layer lines; the summary grows by their counts; a failed read is one line."""
+    fake = FakeEnv()
+    fake.sql = lambda text, counts=None: []
+    beyond = ["script UsrIndexes: same", "index IUsrOrderHand on UsrOrder: site-only", "rights UsrOrder (SysEntitySchemaOperationRight): same"]
+    with patch.object(env_module, "open_environment", lambda env, *a, **kw: fake), patch("creatio_schemas.cli.resolve_package", lambda p, project=None: p), \
+            patch("creatio_schemas.verify.verify", lambda *a, **kw: [("UsrOrder", "same")]), \
+            patch("creatio_schemas.site_match.site_match", lambda package, rows_of: beyond):
+        lines = server.verify_pushed("UsrPkg", "dev").splitlines()
+    assert lines[-4:-1] == beyond and lines[-1] == "1 same, 0 not; scripts 1/1, indexes 0/1, rights 1/1", lines
+
+    def broken(package, rows_of):
+        raise RuntimeError("sql: [ERR] boom")
+    with patch.object(env_module, "open_environment", lambda env, *a, **kw: fake), patch("creatio_schemas.cli.resolve_package", lambda p, project=None: p), \
+            patch("creatio_schemas.verify.verify", lambda *a, **kw: [("UsrOrder", "same")]), patch("creatio_schemas.site_match.site_match", broken):
+        lines = server.verify_pushed("UsrPkg", "dev").splitlines()
+    assert lines[-2:] == ["scripts, indexes, rights: not read (sql: [ERR] boom)", "1 same, 0 not"], lines
+
+
 def test_site_takes_a_clio_name_or_a_project_path():
     seen = []
     with patch.object(env_module, "open_environment", lambda env=None, project=None, **kw: seen.append((env, project)) or FakeEnv()):
@@ -1533,6 +1553,11 @@ def test_push_and_index_answers_start_with_the_site_line(tmp_path=None):
     server._tools_path()
     with patch("creatio_schemas.describe.index_workspace", return_value="indexed"):
         assert server.index_workspace(str(root), project=str(project)) == "site abcdef01" + chr(10) + "indexed"
+    pkg = root / "UsrPkg"
+    pkg.mkdir()
+    (pkg / "descriptor.json").write_text('{"Descriptor": {"Name": "UsrPkg"}}', encoding="utf-8")
+    with patch.object(push_module, "push", return_value=0):
+        assert server.push_package(str(pkg), "dev", dry_run=True, project=str(project)).startswith("site abcdef01" + chr(10))
     shutil.rmtree(root)
 
 

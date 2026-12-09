@@ -12,9 +12,12 @@ public static class GridRowChecks
         if (check.Kind == "rows")
         {
             var actual = rows.Select(r => r.Text).ToList();
-            return actual.SequenceEqual(check.Expected, StringComparer.Ordinal)
+            var same = check.AnyOrder
+                ? actual.Order(StringComparer.Ordinal).SequenceEqual(check.Expected.Order(StringComparer.Ordinal), StringComparer.Ordinal)
+                : actual.SequenceEqual(check.Expected, StringComparer.Ordinal);
+            return same
                 ? null
-                : "'" + grid + "' shows rows [" + Join(actual) + "] but [" + Join(check.Expected) + "] were expected.";
+                : "'" + grid + "' shows rows [" + Join(actual) + "] but [" + Join(check.Expected) + "] were expected" + (check.AnyOrder ? " (in any order)." : ".");
         }
 
         if (check.Kind == "active")

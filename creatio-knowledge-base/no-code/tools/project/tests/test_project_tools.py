@@ -397,6 +397,54 @@ def test_tests_init_without_test_binaries_says_so_and_exits_1():
         assert "test binaries: missing - set paths.unitTestBin" in out.getvalue(), out.getvalue()
 
 
+def test_iis_bin_is_shared_by_tests_init_and_site_build():
+    from creatio_schemas.push import iis_webapp_bin, site_bin
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        config = root / "System32/inetsrv/config/applicationHost.config"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"""<configuration><system.applicationHost><sites>
+          <site name="UsrOrder"><application path="/"><virtualDirectory path="/" physicalPath="{root / 'UsrOrder'}"/>
+          </application><bindings><binding bindingInformation="*:8001:"/></bindings></site>
+          <site name="UsrInvoice"><application path="/"><virtualDirectory path="/" physicalPath="{root / 'UsrInvoice'}"/>
+          </application><bindings><binding bindingInformation="*:8002:"/></bindings></site>
+          </sites></system.applicationHost></configuration>""", encoding="utf-8")
+        web = root / "UsrInvoice" / "Terrasoft.WebApp"
+        bin_dir = web / "bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "Terrasoft.Core.dll").write_bytes("FileVersion\x008.2.3.1351\x00".encode("utf-16-le"))
+        conf = web / "conf/bin/UsrPkg"
+        conf.mkdir(parents=True)
+        (conf / "Terrasoft.Configuration.dll").write_bytes(b"MZ")
+        ws = root / "ws"
+        files = ws / "packages/UsrPkg/Files"
+        files.mkdir(parents=True)
+        for name in ("UsrPkg.csproj", "Directory.Build.targets"):
+            (files / name).write_text("<Project />", encoding="utf-8")
+        (ws / ".clio").mkdir()
+        (ws / ".clio/workspaceSettings.json").write_text('{"Packages": ["UsrPkg"], "ApplicationVersion": "8.2.3"}', encoding="utf-8")
+        tests = ws / "tests/UsrPkg/unit"
+        tests.mkdir(parents=True)
+        (tests / "UsrPkg.Tests.csproj").write_text("<Project />", encoding="utf-8")
+        (tests / "app.config").write_text("<configuration />", encoding="utf-8")
+        source = root / "project.json"
+        data = {"package": {"name": "UsrPkg", "workspace": "ws"},
+                "environment": {"url": "https://dev.example.com:8002", "platformVersion": "8.2.3"}}
+        source.write_text(json.dumps(data), encoding="utf-8")
+        before = source.read_bytes()
+        with patch.dict("os.environ", {"SystemRoot": str(root)}):
+            assert site_bin(project=source) == (bin_dir, "8.2.3.1351")
+            data["environment"]["url"] = "https://dev.example.com:8003"
+            assert iis_webapp_bin(data) is None
+            assert iis_webapp_bin(data, root / "UsrOrder.config") is None
+            for _ in range(2):
+                lines, ok = project.tests_init(source, lambda *args: None)
+                assert ok and f"test binaries: derived from the site: {bin_dir}" in lines
+                assert source.read_bytes() == before
+        assert (ws / ".application/net-framework/bin/Terrasoft.Configuration.dll").read_bytes() == b"MZ"
+
+
 def test_sync_warns_when_the_site_fingerprint_disagrees():  # S55-T01
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

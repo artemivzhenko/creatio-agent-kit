@@ -21,6 +21,7 @@ python push.py <package> -e <environment> --probe  also run probes
 python push.py <package> -e <environment> --dry-run check drift and print planned commands
 python push.py <package> -e <environment> --bin <Terrasoft.WebApp/bin>   compile script tasks against these assemblies
 python push.py <package> -e <environment> --build [--project <project.json>]  first build Files/Bin/<Pkg>.dll against the site version's bin
+python push.py <package> -e <environment> --full-rebuild   RebuildPackage (clio compile-package) instead of BuildPackage: minutes, once at the end
 python push.py verify <package> -e <environment> [<Schema> ...] [--bin ..] [--project <project.json>]  is the site running this code: one line per schema; exit 1
 python push.py served <Schema> -e <environment> [--out <file>] [--grep <text>]  the served conf/content text: size, md5, matching lines
 python push.py page <package> <Page> -e <environment> [--dry-run] [--force]  one Freedom UI page over clio update-page, then verify
@@ -37,10 +38,9 @@ download writes the site's date into the folder, so a schema pulled after a desi
 checks that no dependency was dropped (a `DependsOn` entry of `descriptor.json` or a `Reference` /
 `ProjectReference` of `Files/*.csproj` that git HEAD has and the working copy lost; `--force` lets it
 through), checks changed files against other active task locks, and updates the dates of changed SQL
-scripts. It then clears `IsChanged` in `SysSchema`, `SysPackageSchemaData` and `SysPackageSqlScript`, (once more after 30 s when the clio web call times out; no other step is retried), runs `push-pkg`, reads the compilation log, compiles assembly packages with
-`compile-package --wait`, optionally checks a baseline and publishes processes with script or user
-tasks. The first line is `clio: <version>` (`clio ver`, read once per push). A clio that answers `Option 'wait' is
-unknown` gets `compile-package` without it, and the step polls `CompilationHistory` (P-9.10) every 15 s up to 600 s (clio's
+scripts. It then clears `IsChanged` in `SysSchema`, `SysPackageSchemaData` and `SysPackageSqlScript`, (once more after 30 s when the clio web call times out; no other step is retried), runs `push-pkg`, reads the compilation log, builds an assembly package that holds schemas with
+`BuildPackage` (S67-T01; `--full-rebuild` for the old `compile-package --wait`, below) and optionally checks a baseline. The first line is `clio: <version>` (`clio ver`, read once per push). A clio that answers `Option 'wait' is
+unknown` (only with `--full-rebuild`) gets `compile-package` without it, and the step polls `CompilationHistory` (P-9.10) every 15 s up to 600 s (clio's
 own `--wait-timeout`) for a row written after the start for `<Pkg>.csproj` or `Terrasoft.Configuration.ODataEntities.csproj`
 (on the 8.3.2 test site a package build writes both, the ODataEntities row about 20 s later; the client sites of D55 wrote the
 ODataEntities row only): `ok (clio <version>: no --wait, polled N s)`, `...; no <Pkg>.csproj row, ...ODataEntities.csproj ok)`
@@ -49,9 +49,30 @@ and `push-pkg` skips them; `SysLocalizableValue.IsChanged` is cleared too, for t
 a schema made in the designer kept its strings `IsChanged=true` and push-pkg did not overwrite its Caption), and the step says
 `ok (SysSchema, SysPackageSchemaData, SysPackageSqlScript, SysLocalizableValue of the package's schemas)`.
 
-The push never runs `compile-configuration` (S52): `push-pkg` runs the site's own build (the compilation-log step reads it) and `compile-package` builds an assembly package - a full configuration build rebuilt nothing the push had changed and took up to 30 minutes on a big project. The publish step that ran it for a process with a script or user task is gone; a new object (P-2.26: its OData answered 200 within a minute of the push, no compile) and a timer start (P-2.27: the CRON trigger was armed by `push-pkg` alone) never needed it on 8.3.2.
+The push never runs `compile-configuration` (S52): `push-pkg` runs the site's own build (the compilation-log step reads it) and `BuildPackage` builds an assembly package - a full configuration build rebuilt nothing the push had changed and took up to 30 minutes on a big project. The publish step that ran it for a process with a script or user task is gone; a new object (P-2.26: its OData answered 200 within a minute of the push, no compile) and a timer start (P-2.27: the CRON trigger was armed by `push-pkg` alone) never needed it on 8.3.2.
 
-**How the compile verdict is read** (S48-T01). A clio with `--wait` (8.1.0.158): `compile-package` exits 0 on a good build;
+**The package build: `BuildPackage`, not `RebuildPackage`** (S67-T01, the experiment in the S67 story). `clio compile-package`
+calls `WorkspaceExplorerService.svc/RebuildPackage`: the package's project (seconds), then `BuildAll` - the client content of every
+schema of the site (5331 schemas, ~340 s) - and an application restart; one call took 509 s on the 8.3.2 dev site, and its
+`CompilationHistory` rows (the package 51 s after the start, ODataEntities 78 s) were written long before the call ended. The
+`compile-package` step now posts `{"packageName": "<Pkg>"}` to `WorkspaceExplorerService.svc/BuildPackage` instead (the package's
+project and ODataEntities only: 147-158 s on the same site, its answer `{"success", "buildResult", "errors": [{"errorText",
+"fileName", "line", "warning"}], "message"}` read for the non-warning errors) and answers `ok (BuildPackage, N s)`. Why a build
+at all: `push-pkg` alone installs `Files/Bin/<Pkg>.dll` and reloads the application - a changed configuration service answered
+its new constant right after the install - but a script-task process of the package stayed "Publish the process before starting
+it" until a package build (P-2.28). So an assembly package with no schema folder skips the step (`not needed (no schemas: push-pkg
+installs Files/Bin and reloads it)`). The call waits up to 600 s for the answer (`call-service --timeout`; clio's own 60 s lost it
+every time): the changed process ran only after the answer - a run 0 s after the package's and the ODataEntities rows, with the
+answer still out, was refused "Publish ..."; one after the answer ran the new script. A lost answer is decided by
+`CompilationHistory` since the call began (`ok (BuildPackage, answer lost, polled N s)`), ending on the package's row or the
+ODataEntities row - never on a restart, which is why `compile-package --wait` "hung" after the history said `true` (the S67 gap: it waits for the
+`RebuildPackage` request, `BuildAll` and the restart included). `--full-rebuild` (MCP `full_rebuild`) runs the old step,
+`clio compile-package <Pkg> --wait`, with the line `  full rebuild: RebuildPackage, every schema's client content, minutes` and
+`ok (full rebuild: ...)`: never during a task, once at the very end if the human asks. `--skip-compile-package` skips the build.
+Measured on the same package (a service in `Files/cs` and a script-task process): the push with `RebuildPackage` 521 s, with
+`BuildPackage` 276 s (`push-pkg` 92 s, `BuildPackage` 139 s); a package with `Files/cs` only, no build: 167 s.
+
+**How the compile verdict is read** (S48-T01, the `--full-rebuild` path). A clio with `--wait` (8.1.0.158): `compile-package` exits 0 on a good build;
 a non-zero exit is a failure, with two exceptions. `another compilation is in progress` (P-9.9: the install's own build still
 runs) is retried every 15 s up to 600 s, one line per retry, on the summary too (`  ... another compilation is in progress: retry in 15 s (N s waited)`).
 `Package compilation failed for '<Pkg>' (build result 0)` with no `CSnnnn` line is `ok (clio said failed, but the build result
@@ -93,7 +114,7 @@ outside the package says `all N foreign (not in <Pkg>'s own files): --skip-stale
 **`--build`** (S46-T09) does that build as a step before `stale bin`: `dotnet build Files/<Pkg>.csproj -c Release
 -p:CoreTargetFramework=net472 -p:CoreLibPath=<bin> -p:DebugType=none` with obj in temp, so the package gets the dll only;
 the step answers `build: built against <version> (<bin>); 2 MSB3245 (unresolved: ATF.Repository, ErrorOr)` (the template's
-`Libs` references, left out of the package). `<bin>` is `--bin`, else `paths.platformBin` of `--project`; its
+`Libs` references, left out of the package). `<bin>` is `--bin`, else `paths.platformBin` of `--project`, else the clio install `<iis-clio-root-path of clio's appsettings.json>/<environment.clioName>/Terrasoft.WebApp/bin` (no elevation needed), else the IIS site of the URL's port (`applicationHost.config`, needs elevation); its
 `Terrasoft.Core.dll` version must start with the project's `environment.platformVersion`, and no bin, or another version, stops
 the push at `build` naming both places (the decision: `project/README.md`). The script compile check then uses the same bin.
 The unit tests (`dotnet test` of `tests-init`'s command) rebuild the dll against the local test binaries: push with `--build`.
@@ -204,9 +225,9 @@ folder is supplied, `--task` must identify the current task folder directly insi
 resolves under `--tasks`, else under the project's `paths.tasks`; an absolute path or a folder that exists from here is
 taken as it is - the push log `details:` lands in that folder; a name that is no folder there is refused with the list of
 the folders that are: `no '001' there; pass one of: 001-order, 002-shipment`). Without a
-tasks folder the ownership check is skipped. `--force` allows drift; `--skip-drift`,
-`--skip-foreign-files`, `--skip-sql-dates` and `--skip-compile-package` explicitly skip their
-respective checks or steps. `--baseline` creates a file containing the current compilation error
+tasks folder the ownership check is skipped; with one and no `--task` the step prints `foreign files: not checked (no --task; ownership of the files not compared)` and the push goes on (`--strict` stops there instead). `--force` allows drift; `--skip-drift`,
+`--skip-foreign-files`, `--skip-sql-dates` and `--skip-compile-package` (the `BuildPackage` step) explicitly skip their
+respective checks or steps; `--full-rebuild` replaces `BuildPackage` with `RebuildPackage`. `--baseline` creates a file containing the current compilation error
 lines on first use; later runs fail on new error lines. Without a baseline, non-assembly packages
 still fail on configuration compilation errors.
 
@@ -254,6 +275,36 @@ and prints the lines holding `--grep` with their numbers (exit 1 when the site s
 module is not a file of its own on the 8.3.2 test site (404 at every path tried; the Classic body only names it in a `define`
 dependency): its strings are checked in `SysLocalizableValue`.
 
+## Beyond the schemas: `site matches package` (S67-T06)
+
+The last step of every push, and the tail of MCP `verify_pushed`: the package's SQL scripts, indexes and rights bindings against
+the site (`creatio_schemas/site_match.py`, read-only), because a repair run as SQL by hand on the site is not in the package and a
+reinstall does not repeat it (the pilot's Phase 3):
+
+```
+script UsrIndexes: differs (body, site older)        md5 of SysPackageSqlScript.Body against <Name>.sql (CRLF/LF, BOM forgiven); install type
+script UsrGone: not on site
+script UsrHandRun: site-only                          a script row of the package on the site with no folder here
+index IUsrOrderCode on UsrOrder: present              declared by the object (`D6`) or by a script's `create index`, found in pg_indexes
+index IUsrOrderAccount on UsrOrder: missing
+index IUsrOrderPair on UsrOrder: differs (columns: site usrcode, package usrnumber,usrcode)
+index ix_usrorder_status on UsrOrder: site-only       on the package's table, declared nowhere, not a platform name (PK..., I + hash)
+rights UsrOrder (SysEntitySchemaOperationRight): site has 1 rows the package does not (UsrViewers)
+rights UsrOrder (SysEntitySchemaOperationRight): package has 1 rows the site does not (All employees)
+```
+
+Rights: the rows of the `SysEntitySchemaOperationRight_*`, `SysEntitySchemaRecordDefRight_*`, `SysEntitySchemaColumnRight_*` and
+`SysAdminOperationGrantee_*` bindings (role, flags, level) against the live rows of the same object or operation; for an object the
+package owns, live rows no binding holds count too (`site has N rows`); for another package's object or operation only the
+package's own rows are looked for. Record rights (`Sys<Object>Right`) are data, not package files: not compared - a repair of them is
+proven by the record's rights read back (`record` / `env_sql`) and by the process or the binding that writes them again.
+
+The push step: `site matches package: ok (scripts 2/2, indexes 3/3, rights 1/1)`, else `WARN N not: <first line> (+k more)
+(<counts>)` with every line in the details file; a difference is a warning (the working copy may be behind the site on purpose),
+`--strict` (MCP `strict`) stops on a site-only line: `push FAILED at site matches package`. `--skip-site-match` skips it; a package
+with no SQL script, object or rights binding says `not needed`. `verify_pushed` ends with `N same, M not; scripts a/b, indexes c/d,
+rights e/f`. A report may say "installed" or "the reinstall repeats it" only when these lines say `same` / `present` for what it touched.
+
 ## Ownership (S55-T07)
 
 `ownership` in project.json (`{"repo": [...], "designer": [...], "shared": [...]}`, package names or `*` patterns; a package not listed is `repo`; `--project` names the file) sets what the `drift` step does:
@@ -270,7 +321,7 @@ A drift line names the site's date and author, `IsChanged`, and - when the folde
 The steps talk to the site through `creatio_schemas/transport.py`: a `Transport` protocol (`info`, `push_package`,
 `compile_package`, `compilation_log`, `pull_package`, `sql`, `call`, `run_process`, `restart`, `manage_user`, `update_page`)
 with two adapters. `clio` (the default) sends the clio commands the push always sent; `direct` does services and processes over
-HTTP (`Environment`) and hands every other operation to clio until S57-T03 switches it. The adapter is `--transport clio|direct`,
+HTTP (`Environment`) and hands every other operation to clio unless the per-operation map below names it. The adapter is `--transport clio|direct`,
 else project.json `environment.transport`, else `clio`; a non-clio adapter adds the line `transport: direct (...)` after `clio:`.
 
 A write answers a `Mutation` (`operation_id`, the kit's own uuid per call; `state`; `safe_to_retry`; `ms`; `output`):
@@ -289,6 +340,18 @@ site before pushing again (operation <id>)` - no second `push-pkg`. A `compile-p
 row in 600 s is the same `state unknown` stop. A SQL write has no reconcile of its own: the one retry is the `IsChanged` clear,
 which is idempotent. Every transport call adds one line to the `details:` file: `  transport <operation id> <operation> <state> <ms> ms`.
 
+**The per-operation map (S57-T03).** `environment.transport` is one kind (`"clio"`, `"direct"`) or a map
+`{"default": "clio", "SysPackage": "direct", "SysSchema": "direct", "CompilationHistory": "direct", "SysProcessLog": "direct",
+"compilation-log": "direct", "restart": "clio"}`: an operation not named takes `default` (clio when absent). `--transport` gives one
+kind to all. The three OData reads of the push (`SysPackage`, `SysSchema`, `CompilationHistory`) move together: the push reads over
+OData only when all three are direct, else through SQL. Certified so far (the example map): the five reads on 8.3.2 and 8.2.3; `restart` is not (10 of 100 runs), see `dev/research/transport` and
+`COMPATIBILITY.md`; `push-pkg`, `compile-package`, free SQL, `manage-user` and `update-page` stay on clio.
+
+**Rollback and recovery.** A direct read has nothing to roll back: set the operation to `clio` (or remove the map) and the next run
+reads through SQL, no state is kept on either side. A direct `restart` that does not see the site answer within `--wait` is
+`unknown`, never repeated: look with `env/site.py` / the site's `ping`, then run `restart` once more by hand. A push never changes
+because of the map: its writes (`push-pkg`, `compile-package`) go through clio on both transports and keep the reconcile above.
+
 ## Traps
 
 - The script-or-user-task detection reads the package's process metadata files looking for
@@ -299,3 +362,12 @@ which is idempotent. Every transport call adds one line to the `details:` file: 
   `resource.en-US.xml`) with `SysSchema.Caption` on the site and logs `caption of <X> not updated: site '<a>', package '<b>'` - a
   note, not a failure (after a push the caption of a process stayed old although the resource file carried the new one).
   A replacing object whose parent is not in the workspace is skipped by its probe (`skipped: parent <Parent> not in the workspace ...`); the step prints `probes: ok (2 skipped: <names>)`, a skip is not a failure.
+
+## Removing a probe package from a site (S67)
+
+`clio delete-pkg-remote <Pkg> -e <env>` refuses a package whose `SysPackage.Maintainer` differs from the site's `Maintainer`
+system setting ("created by a third-party publisher"): set the row's `Maintainer` from the setting first. A package installed
+with `InstallType = 1` (a pushed, locked package) needs `clio unlock-package <Pkg> -e <env>` before the delete. The delete removes
+the package and its schemas, not the data its bindings wrote (`SysWorkplace`, `SysModule*`, `SysAdminUnitInWorkplace`, rights rows):
+delete those by hand and say so in the END line. A package folder without `Files/<Pkg>.csproj` and `ProjectPath` makes the site write a
+plain file `Pkg/<Name>`, after which every install of that name fails: a probe package is a full assembly package like any other.

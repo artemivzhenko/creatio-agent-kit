@@ -7,6 +7,7 @@ namespace CreatioAutoTests.Validation.Validators;
 /// Shape of 'start':
 ///   start UsrOrder_Process
 ///   start UsrOrder_Process with Amount=10;Contact=0c48c818-08f0-4f70-9b58-be512227f3bf
+///   start UsrOrder_Process expect error "permissions"   - the engine must refuse the start (S67-T05)
 /// The process and every parameter named are checked against the processes directory, and each
 /// value against the parameter's type, so a typo fails before anything is started. Reports the
 /// process it starts so that later 'check-result' lines know whose parameters they read.
@@ -24,6 +25,10 @@ public sealed class ProcessStartValidator : ICommandValidator
     /// <summary>Validates the process name and its parameter assignments.</summary>
     public ValidationResult Validate(ParsedCommand command, ValidationContext context)
     {
+        // 'expect error "<text>"' at the end is read by the command; the rest is the ordinary start.
+        var expect = DataShapes.ExpectError(command);
+        command = command with { Arguments = command.Arguments.Take(expect.Count).ToArray() };
+
         if (command.ArgumentCount == 0)
         {
             return ValidationResult.Fail("'start' takes a process name: 'start <process> [with Param=Value;Param=Value]'.");

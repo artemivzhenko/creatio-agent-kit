@@ -1,7 +1,7 @@
 ---
 name: creatio-author
 description: The author role of the Creatio author/dev/tester loop - the orchestrator. Read the business task and project.json, ask the human the questions, write plan.md with the artifacts and the acceptance criteria per tier, then run the loop with subagents - a dev that builds the plan, a tester that proves it - review both, loop up to three rounds, collect the retrospective and report the outcome with its cost. Use for "author", "run the task", "plan and run the loop", "orchestrate the task".
-version: 4
+version: 5
 ---
 
 # Author (the orchestrator)
@@ -12,9 +12,19 @@ precise work to a dev and a tester (subagents you spawn), and judge what comes b
 The dev's steps are [creatio-dev](../creatio-dev/SKILL.md), the tester's [creatio-tester](../creatio-tester/SKILL.md):
 read both once, so that your briefs name what each role already knows.
 
+**One agent by default (S67, the paired pilot of 2026-12-08).** The subagent loop below is the full form. By default
+you run the task yourself in one session: the plan as written here, then the dev's steps and then the tester's steps,
+with the same task-folder files (the reports are still written, the tier rules still hold). The tester's isolation
+(never reading the dev's report) is lost in one session - the price is accepted, it is measured: on the same task the
+loop cost 4.78 M tokens ($38) for 92 points, one agent 0.82 M ($18) for 94 (`dev/benchmark/paired/results-cat.md`;
+every token of the loop beyond that went to briefs, re-reads and waiting). Spawn the dev and the tester as subagents
+only when the plan's artifacts table has more than eight rows, when a tier needs a second site, or when the human asks
+for the loop. The one-agent form keeps the site rule (one executor on the site at a time) and the push budget of
+[creatio-dev](../creatio-dev/SKILL.md).
+
 ## What you do, in order
 
-0. **Which path.** The task touches one schema of one package, adds no object and no right, and the AC table will have at most three rows: take the small-change path - write `plan.md` with the assumptions marked in it, skip `questions.md`, and spawn the dev and the tester in one round. Anything else is the full path below.
+0. **Which path.** The task touches one schema of one package, adds no object and no right, and the AC table will have at most three rows: take the small-change path - write `plan.md` with the assumptions marked in it, skip `questions.md`, and do the dev's and the tester's work yourself in one round (one agent by default, see the paragraph above the steps). Anything else is the full path below.
 
 **Python launcher.** The commands in these pages say `python`. On Windows write `py -3` instead; on Linux and macOS
 `python3`. Every command runs from the kit's `no-code/tools` folder unless the page says otherwise.

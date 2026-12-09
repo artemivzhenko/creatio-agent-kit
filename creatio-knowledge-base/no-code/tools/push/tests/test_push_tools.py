@@ -21,6 +21,7 @@ sys.path.insert(0, str(HERE.parent.parent))
 from creatio_schemas import Clio, ProcessSchema  # noqa: E402
 from creatio_schemas import push as push_module  # noqa: E402
 from creatio_schemas.push import NO_RESULT, compile_script, creatio_bin, push  # noqa: E402
+from creatio_schemas.push import UNKNOWN as UNKNOWN_TEXT  # noqa: E402
 
 TABLES = ("SysSchema", "SysPackageSchemaData", "SysPackageSqlScript")
 CLEARS = [f'update "{table}" set "IsChanged"=false' for table in TABLES] + [
@@ -78,6 +79,11 @@ class FakeClio:
     def run(self, args, cwd=None):
         self.calls.append((args, cwd))
         return self.summary if args[0] == "last-compilation-log" else "done"
+
+    def call_service(self, path, body, timeout_ms=None):
+        self.calls.append((["call-service", path, json.dumps(body)], None))
+        self.timeout_ms = timeout_ms
+        return {"success": True, "buildResult": 0, "errors": [], "message": None}
 
 
 def package(root):
@@ -141,7 +147,7 @@ def test_clear_isChanged_retries_once_on_a_web_timeout():
         assert logs[-1] == "push FAILED at clear IsChanged"
 
 
-def test_process_fixture_copy_ends_with_compile_package():
+def test_process_fixture_copy_ends_with_build_package():
     fixtures = HERE.parent.parent / "process" / "tests" / "fixtures"
     source = fixtures / "UsrPkg"
     with tempfile.TemporaryDirectory() as tmp:
@@ -150,7 +156,9 @@ def test_process_fixture_copy_ends_with_compile_package():
         add_process(pkg)
         fake = FakeClio()
         assert push(pkg, "dev", fake, log=lambda line: None) == 0
-        assert fake.calls[-1][0][0] == "compile-package", fake.calls[-1]  # an assembly package; nothing after it
+        last = [a for a, _ in fake.calls if a[0] != "sql-rows"][-1]  # the site-match step only reads after it
+        assert last[:2] == ["call-service", push_module.BUILD_PACKAGE_PATH], last  # an assembly package; no write after it
+        assert json.loads(last[2]) == {"packageName": "UsrPkg"} and not any(a[0] == "compile-package" for a, _ in fake.calls)
 
 
 def test_compilation_failure_stops():
@@ -396,8 +404,12 @@ def test_drift_and_foreign_task_stop_before_push():
         assert not any(args[0] == "push-pkg" for args, _ in fake.calls)
         logs.clear()
         with patch("creatio_schemas.push._git", side_effect=fake_git(root, status)):
-            assert push(pkg, "dev", FakeClio(), log=logs.append, project=project) == 1
-        assert any("--task is required" in line for line in logs)
+            push(pkg, "dev", FakeClio(), log=logs.append, project=project)  # goes on past the step
+        assert any("foreign files: not checked (no --task; ownership of the files not compared)" in line for line in logs), logs
+        logs.clear()
+        with patch("creatio_schemas.push._git", side_effect=fake_git(root, status)):
+            assert push(pkg, "dev", FakeClio(), log=logs.append, project=project, strict=True) == 1
+        assert any("--task is required under --strict" in line for line in logs), logs
 
 
 def test_sql_date_and_assembly_compile():
@@ -416,7 +428,7 @@ def test_sql_date_and_assembly_compile():
         status = " M UsrPkg/SqlScripts/UsrScript/UsrScript.sql\0"
         fake, logs = FakeClio(), []
         with patch("creatio_schemas.push._git", side_effect=fake_git(root, status)):
-            assert push(pkg, "dev", fake, log=logs.append) == 0
+            assert push(pkg, "dev", fake, log=logs.append, full_rebuild=True) == 0
         after = descriptor.read_bytes()
         assert after.startswith(b'\xef\xbb\xbf') and b'\r\n' in after and after != before
         assert "UsrScript" in next(line for line in logs if line.startswith("sql dates:"))
@@ -611,7 +623,7 @@ def test_compile_failure_and_unreadable_baseline_errors_stop():
                 return super().run(args, cwd)
 
         logs = []
-        assert push(pkg, "dev", BadCompile(), skip_drift=True, skip_sql_dates=True, log=logs.append) == 1
+        assert push(pkg, "dev", BadCompile(), skip_drift=True, skip_sql_dates=True, full_rebuild=True, log=logs.append) == 1
         assert logs[-1].startswith("push FAILED at compile-package; the package is on the site (push-pkg ok)")
         baseline = root / "baseline.txt"
         logs.clear()
@@ -672,6 +684,7 @@ def test_bindings_that_would_overwrite_the_site_stop_the_push():
         desc.write_text(text[:i].rsplit('"IsForceUpdate": false', 1)[0] + '"IsForceUpdate": true' + text[:i].rsplit('"IsForceUpdate": false', 1)[1] + text[i:], encoding="utf-8")
         logs.clear()
         site.calls.clear()
+        site.selects.clear()  # the first push's site-match reads
         assert push(pkg, "dev", site, log=logs.append, skip_drift=True, skip_sql_dates=True) == 1
         assert "  SysSettingsValue df1c9dc6-328f-4b8b-89f6-f82effb2fa05: IntegerValue site 500 -> package 10000 (force update)" in logs, logs
         assert '  SysSettings_UsrMaxRows: not compared (sql: 42P01: relation "SysSettings" does not exist)' in logs  # nothing there to overwrite
@@ -1015,7 +1028,7 @@ def test_compile_package_without_wait_polls_the_compile_history():
         data = json.loads(desc.read_text())
         data["Descriptor"]["Type"] = 1
         desc.write_text(json.dumps(data))
-        quiet = dict(skip_drift=True, skip_sql_dates=True)
+        quiet = dict(skip_drift=True, skip_sql_dates=True, full_rebuild=True)  # the RebuildPackage path (S67-T01)
         with patch("creatio_schemas.push._git", return_value=None), patch("creatio_schemas.push.time.sleep") as sleep:
             fake, logs = OldClio(), []
             assert push(pkg, "dev", fake, log=logs.append, **quiet) == 0, logs
@@ -1064,14 +1077,15 @@ def test_compile_package_retries_a_busy_compiler_and_reads_build_result_0_as_suc
 
     busy = "InvalidOperationException: Cannot run compilation because another compilation is in progress"
     zero = "Package compilation failed for 'UsrPkg' (build result 0). The new code was not loaded"
-    quiet = dict(skip_drift=True, skip_sql_dates=True)
+    quiet = dict(skip_drift=True, skip_sql_dates=True, full_rebuild=True)  # the RebuildPackage path (S67-T01)
     with tempfile.TemporaryDirectory() as tmp, patch("creatio_schemas.push._git", return_value=None), \
             patch("creatio_schemas.push.time.sleep") as sleep:
         pkg = _assembly(Path(tmp))
         fake, logs = Busy([busy, busy, None]), []  # K37: busy twice, then the build
         assert push(pkg, "dev", fake, log=logs.append, **quiet) == 0, logs
         assert sleep.call_count == 2 and logs.count("  ... another compilation is in progress: retry in 15 s (0 s waited)") == 2, logs
-        assert "compile-package: ok" in logs
+        assert "compile-package: ok (full rebuild: RebuildPackage, every schema's client content, minutes)" in logs
+        assert "  full rebuild: RebuildPackage, every schema's client content, minutes" in logs, logs
         logs = []  # E9: clio says failed, the build result is BuildResultType.Success, no error line
         assert push(pkg, "dev", Busy([zero]), log=logs.append, **quiet) == 0, logs
         assert any(l.startswith("compile-package: ok (clio said failed, but the build result is BuildResultType") for l in logs), logs
@@ -1711,6 +1725,31 @@ def test_build_finds_the_site_version_binaries_or_stops_naming_both_places():
         assert site_bin(new) == (new, "8.3.2.4199")  # no project: nothing to match
 
 
+def test_clio_site_bin_reads_clio_appsettings_without_elevation():
+    """S67-T14: iis-clio-root-path + environment.clioName, when that folder holds Terrasoft.Core.dll."""
+    from creatio_schemas.push import clio_site_bin, site_bin
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        bin_dir = _fake_bin(root / "iis" / "dev" / "Terrasoft.WebApp" / "bin", "8.3.2.4199")
+        settings = root / "appsettings.json"
+        project = {"environment": {"clioName": "dev", "platformVersion": "8.3.2"}}
+        settings.write_text(json.dumps({"iis-clio-root-path": str(root / "iis")}), encoding="utf-8")
+        assert clio_site_bin(project, settings) == bin_dir
+        with patch.dict("os.environ", {"LOCALAPPDATA": str(root / "none")}):
+            assert clio_site_bin(project) is None  # no settings file
+        pfile = root / "project.json"
+        pfile.write_text(json.dumps(project), encoding="utf-8")
+        with patch.dict("os.environ", {"LOCALAPPDATA": str(root)}), patch("creatio_schemas.push.iis_webapp_bin", return_value=None):
+            (root / "creatio" / "clio").mkdir(parents=True)
+            (root / "creatio" / "clio" / "appsettings.json").write_text(settings.read_text(), encoding="utf-8")
+            assert site_bin(project=pfile) == (bin_dir, "8.3.2.4199")
+        settings.write_text(json.dumps({"other": 1}), encoding="utf-8")
+        assert clio_site_bin(project, settings) is None  # key missing
+        settings.write_text(json.dumps({"iis-clio-root-path": str(root / "iis")}), encoding="utf-8")
+        assert clio_site_bin({"environment": {"clioName": "nosuch"}}, settings) is None  # folder without the dll
+        assert clio_site_bin({}, settings) is None  # no clioName
+
+
 def test_build_runs_dotnet_with_the_site_bin_and_summarises_msb3245():
     from creatio_schemas.push import build_dll
     with tempfile.TemporaryDirectory() as tmp:
@@ -2005,7 +2044,7 @@ def test_a_lost_compile_answer_is_reconciled_from_the_compile_history():
                 return self.history
             return super().execute_sql_rows(sql)
 
-    quiet = dict(skip_drift=True, skip_sql_dates=True)
+    quiet = dict(skip_drift=True, skip_sql_dates=True, full_rebuild=True)  # the RebuildPackage path (S67-T01)
     with tempfile.TemporaryDirectory() as tmp, patch("creatio_schemas.push._git", return_value=None), \
             patch("creatio_schemas.push.time.sleep"), patch.object(push_module, "COMPILE_WAIT_S", 0):
         pkg = _assembly(Path(tmp))
@@ -2020,6 +2059,184 @@ def test_a_lost_compile_answer_is_reconciled_from_the_compile_history():
         assert push(pkg, "dev", fake, log=logs.append, **quiet) == 1
         assert logs[-2].startswith("compile-package: FAILED state unknown: check the site before pushing again"), logs
         assert [a[0] for a, _ in fake.calls].count("compile-package") == 1
+
+
+def test_an_assembly_package_is_built_by_build_package_not_rebuild_package():
+    """S67-T01: BuildPackage by default, RebuildPackage only on full_rebuild, nothing for Files/cs alone; a lost answer
+    ends on the package's CompilationHistory row (no ODataEntities row, no restart waited for)."""
+    class Site(FakeClio):
+        def __init__(self, answer=None, lost=False, history=()):
+            super().__init__()
+            self.answer, self.lost, self.history = answer, lost, list(history)
+
+        def call_service(self, path, body, timeout_ms=None):
+            if self.lost:
+                self.calls.append((["call-service", path, json.dumps(body)], None))
+                raise RuntimeError("clio call-service wrote no response (environment 'dev'?): [ERR] - A task was canceled.")
+            return self.answer or super().call_service(path, body, timeout_ms)
+
+        def execute_sql_rows(self, sql):
+            if '"CompilationHistory"' in sql:
+                self.calls.append((["sql-rows", sql], None))
+                return self.history
+            return super().execute_sql_rows(sql)
+
+    quiet = dict(skip_drift=True, skip_sql_dates=True)
+    with tempfile.TemporaryDirectory() as tmp, patch("creatio_schemas.push._git", return_value=None),             patch("creatio_schemas.push.time.sleep"):
+        pkg = _assembly(Path(tmp))
+        fake, logs = Site(), []  # Files/cs alone: push-pkg's install loads the dll
+        assert push(pkg, "dev", fake, log=logs.append, **quiet) == 0, logs
+        assert "compile-package: not needed (no schemas: push-pkg installs Files/Bin and reloads it)" in logs, logs
+        add_process(pkg)
+        fake, logs = Site(), []
+        assert push(pkg, "dev", fake, log=logs.append, **quiet) == 0, logs
+        assert any(re.fullmatch(r"compile-package: ok \(BuildPackage, \d+ s\)", l) for l in logs), logs
+        assert ["call-service", push_module.BUILD_PACKAGE_PATH, '{"packageName": "UsrPkg"}'] in [a for a, _ in fake.calls]
+        assert not any(a[0] == "compile-package" for a, _ in fake.calls)
+        assert fake.timeout_ms == push_module.COMPILE_WAIT_S * 1000  # clio's own 60 s would lose a 150 s build's answer
+        fake, logs = Site(), []  # full_rebuild: the old clio compile-package --wait, its cost said
+        assert push(pkg, "dev", fake, log=logs.append, full_rebuild=True, **quiet) == 0, logs
+        assert ["compile-package", "UsrPkg", "-e", "dev", "--wait"] in [a for a, _ in fake.calls]
+        assert not any(a[0] == "call-service" for a, _ in fake.calls)
+        assert "compile-package: ok (full rebuild: RebuildPackage, every schema's client content, minutes)" in logs, logs
+        fake, logs = Site(), []
+        assert push(pkg, "dev", fake, log=logs.append, skip_compile_package=True, **quiet) == 0
+        assert "compile-package: skipped" in logs and not any(a[0] in ("call-service", "compile-package") for a, _ in fake.calls)
+        logs = []
+        assert push(pkg, "dev", Site(), log=logs.append, dry_run=True, **quiet) == 0
+        assert any(l.startswith("  clio call-service --service-path ServiceModel/WorkspaceExplorerService.svc/BuildPackage") for l in logs), logs
+        bad = {"success": False, "buildResult": 1, "message": None, "errors": [
+            {"errorText": "unresolved reference", "fileName": "a.targets", "line": 1, "warning": True},
+            {"errorText": "The name 'UsrHelper' does not exist", "fileName": "UsrService.cs", "line": 12, "warning": False}]}
+        fake, logs = Site(answer=bad), []
+        assert push(pkg, "dev", fake, log=logs.append, **quiet) == 1
+        assert "compile-package: FAILED compile FAILED: UsrService.cs(12): The name 'UsrHelper' does not exist" in logs, logs
+        row = {"project": "UsrPkg.csproj", "at": "2026-12-08 12:27:35", "ok": True}
+        fake, logs = Site(lost=True, history=[row]), []  # a lost answer: the package's row alone ends the poll
+        with patch.object(push_module, "COMPILE_WAIT_S", 0):
+            assert push(pkg, "dev", fake, log=logs.append, **quiet) == 0, logs
+        assert any(l.startswith("compile-package: ok (BuildPackage, answer lost, polled ") for l in logs), logs
+        query = next(a[1] for a, _ in fake.calls if a[0] == "sql-rows" and "CompilationHistory" in a[1])
+        assert "\"CreatedOn\" > (now() at time zone 'utc') - interval '" in query, query
+        assert [a[0] for a, _ in fake.calls].count("call-service") == 1  # never a second build
+        fake, logs = Site(lost=True), []
+        with patch.object(push_module, "COMPILE_WAIT_S", 0):
+            assert push(pkg, "dev", fake, log=logs.append, **quiet) == 1
+        assert logs[-2].startswith("compile-package: FAILED no new CompilationHistory row") and UNKNOWN_TEXT in logs[-2], logs
+
+
+def _site_match_package(root):
+    """UsrPkg: two scripts (one with a `create index`), an object declaring an index, an operation-rights binding."""
+    from creatio_schemas.data import DataBinding
+    from creatio_schemas.sqlscript import SqlScript
+    pkg = package(root)
+    SqlScript.create(pkg, "UsrSame", "select 1;\r\n")
+    SqlScript.create(pkg, "UsrIndexes", 'create index if not exists "IUsrOrderNumber" on "UsrOrder" ("UsrNumber");\r\n'
+                                        'CREATE UNIQUE INDEX "IUsrOrderPair" ON public."UsrOrder" USING btree ("UsrNumber", "UsrCode");\r\n')
+    SqlScript.create(pkg, "UsrGone", "select 2;\r\n")
+    d = pkg / "Schemas" / "UsrOrder"
+    d.mkdir(parents=True)
+    (d / "descriptor.json").write_text(json.dumps({"Descriptor": {"UId": UID2, "Name": "UsrOrder", "ManagerName": "EntitySchemaManager"}}))
+    (d / "metadata.json").write_text(json.dumps({"MetaData": {"Schema": {"UId": UID2, "A2": "UsrOrder", "D2": [
+        {"UId": UID3, "A2": "UsrCode"}, {"UId": UID4, "A2": "UsrAccount", "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2"}],
+        "D6": [{"A2": "IUsrOrderCode", "F4": [{"G1": UID3}, {"G1": UID4}]}, {"A2": "IUsrOrderAccount", "F4": [{"G1": UID4}]}]}}}))
+    DataBinding.create(pkg, "SysEntitySchemaOperationRight_UsrOrder", "SysEntitySchemaOperationRight", ["Id"], [
+        {"Id": UID5, "SubjectSchemaUId": UID2, "SysAdminUnit": (EMPLOYEES, "All employees"), "CanRead": True, "CanAppend": False, "CanEdit": True, "CanDelete": False}])
+    return pkg
+
+
+UID2, UID3, UID4, UID5 = (f"5d2a1c3e-0000-4000-8000-00000000000{n}" for n in (2, 3, 4, 5))
+EMPLOYEES, OTHERS = "a29a3ba5-4b0d-de11-9a51-005056c00008", "5d2a1c3e-0000-4000-8000-000000000009"
+
+
+class _MatchSite:
+    """Site rows for the site-match reads, chosen by the table the SQL reads."""
+
+    def __init__(self, pkg, body_md5=None, extra_index=True, extra_right=True):
+        import hashlib
+        same = hashlib.md5((pkg / "SqlScripts/UsrSame/UsrSame.sql").read_bytes()).hexdigest()
+        idx = hashlib.md5((pkg / "SqlScripts/UsrIndexes/UsrIndexes.sql").read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        self.tables = {
+            "SysPackageSqlScript": [{"name": "UsrSame", "install": 1, "md5": same, "at": "2026-12-08 10:00:00"},
+                                    {"name": "UsrIndexes", "install": 1, "md5": body_md5 or idx, "at": "2000-01-01 00:00:00"},
+                                    {"name": "UsrHandRun", "install": 1, "md5": "0" * 32, "at": "2026-12-08 10:00:00"}],
+            "pg_indexes": [{"table": "UsrOrder", "name": "PK6xByf5wkPd0PPhpVp1ZU8051q4", "def": 'CREATE UNIQUE INDEX "PK6x" ON public."UsrOrder" USING btree ("Id")'},
+                           {"table": "UsrOrder", "name": "I55YvZ9yv1fiJ2GHpcCVqtFClBRI", "def": 'CREATE INDEX "I55" ON public."UsrOrder" USING btree ("UsrAccountId" NULLS FIRST)'},
+                           {"table": "UsrOrder", "name": "IUsrOrderNumber", "def": 'CREATE INDEX "IUsrOrderNumber" ON public."UsrOrder" USING btree ("UsrNumber")'},
+                           {"table": "UsrOrder", "name": "IUsrOrderPair", "def": 'CREATE UNIQUE INDEX "IUsrOrderPair" ON public."UsrOrder" USING btree ("UsrCode")'},
+                           {"table": "UsrOrder", "name": "IUsrOrderCode", "def": 'CREATE INDEX "IUsrOrderCode" ON public."UsrOrder" USING btree ("UsrCode" NULLS FIRST, "UsrAccountId" NULLS FIRST)'}]
+                          + ([{"table": "UsrOrder", "name": "ix_usrorder_status", "def": 'CREATE INDEX ix_usrorder_status ON public."UsrOrder" USING btree ("UsrStatusId")'}] if extra_index else []),
+            "SysEntitySchemaOperationRight": [{"SubjectSchemaUId": UID2, "SysAdminUnit": EMPLOYEES, "CanRead": True, "CanAppend": False, "CanEdit": True, "CanDelete": False}]
+                                             + ([{"SubjectSchemaUId": UID2, "SysAdminUnit": OTHERS, "CanRead": True, "CanAppend": True, "CanEdit": True, "CanDelete": True}] if extra_right else []),
+            "SysEntitySchemaRecordDefRight": [], "SysEntitySchemaColumnRight": [],
+            "SysAdminUnit": [{"id": EMPLOYEES, "name": "All employees"}, {"id": OTHERS, "name": "UsrViewers"}],
+        }
+        self.queries = []
+
+    def __call__(self, sql):
+        self.queries.append(sql)
+        table = re.search(r' from "?(\w+)', sql).group(1)
+        return list(self.tables[table])
+
+
+def test_site_match_compares_scripts_indexes_and_rights_with_the_site():
+    """S67-T06: same / differs / missing / site-only for each of the three kinds, the counts, the site-only lines."""
+    from creatio_schemas.site_match import counts, site_match, site_only
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = _site_match_package(Path(tmp))
+        lines = site_match(pkg, _MatchSite(pkg, body_md5="f" * 32))
+        assert lines == [
+            "script UsrGone: not on site",
+            "script UsrIndexes: differs (body, site older)",
+            "script UsrSame: same",
+            "script UsrHandRun: site-only",
+            "index IUsrOrderCode on UsrOrder: present",
+            "index IUsrOrderAccount on UsrOrder: missing",
+            "index IUsrOrderNumber on UsrOrder: present",
+            "index IUsrOrderPair on UsrOrder: differs (columns: site usrcode, package usrnumber,usrcode)",
+            "index ix_usrorder_status on UsrOrder: site-only",
+            "rights UsrOrder (SysEntitySchemaOperationRight): site has 1 rows the package does not (UsrViewers)",
+        ], lines
+        assert counts(lines) == "scripts 1/4, indexes 2/5, rights 0/1"
+        from creatio_schemas.site_match import _platform  # a hand-made `I<Table>...` name is not the platform's hash
+        assert _platform("I55YvZ9yv1fiJ2GHpcCVqtFClBRI", "UsrOrder") and not _platform("IUsrOrderStatusHandMade", "UsrOrder")
+        assert site_only(lines) == ["script UsrHandRun: site-only", "index ix_usrorder_status on UsrOrder: site-only",
+                                    "rights UsrOrder (SysEntitySchemaOperationRight): site has 1 rows the package does not (UsrViewers)"]
+        site = _MatchSite(pkg, extra_index=False, extra_right=False)  # the repair moved into the package: the scripts' body as the site holds it
+        site.tables["SysEntitySchemaOperationRight"] = []
+        lines = site_match(pkg, site)
+        assert "script UsrIndexes: same" in lines and not any("ix_usrorder_status" in l for l in lines)
+        assert "rights UsrOrder (SysEntitySchemaOperationRight): package has 1 rows the site does not (All employees)" in lines, lines
+        site = _MatchSite(pkg, extra_index=False, extra_right=False)
+        assert site_match(pkg, site)[-1] == "rights UsrOrder (SysEntitySchemaOperationRight): same"
+        assert all('"SysSchema"' not in q for q in site.queries)  # the object is the package's own: its name from the folder
+
+
+def test_the_push_ends_with_the_site_match_step_a_warning_unless_strict():
+    from creatio_schemas.push import site_match_step
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = _site_match_package(Path(tmp))
+        logs = []
+        assert site_match_step(pkg, _MatchSite(pkg), False, False, False, logs.append) == "warn"
+        assert logs[-1].startswith("site matches package: WARN 6 not: script UsrGone: not on site (+5 more) (scripts 2/4, indexes 2/5, rights 0/1)"), logs
+        assert "  index ix_usrorder_status on UsrOrder: site-only" in logs
+        logs = []
+        assert site_match_step(pkg, _MatchSite(pkg), False, False, True, logs.append) == "stop"
+        assert logs[-1] == ("site matches package: FAILED 3 site-only under --strict: script UsrHandRun: site-only "
+                            "(scripts 2/4, indexes 2/5, rights 0/1)"), logs
+        logs = []
+        assert site_match_step(pkg, None, False, True, True, logs.append) == "skipped" and logs == ["site matches package: skipped"]
+        assert site_match_step(pkg, None, True, False, True, logs.append) == "ok" and logs[-1] == "site matches package: dry run"
+        logs, bare = [], Path(tmp) / "bare"
+        bare.mkdir()
+        assert site_match_step(package(bare), None, False, False, True, logs.append) == "ok"
+        assert logs == ["site matches package: not needed (no SQL scripts, objects or rights bindings)"]
+
+        def broken(sql):
+            raise RuntimeError("sql: The operation has timed out")
+        logs = []
+        assert site_match_step(pkg, broken, False, False, True, logs.append) == "warn"
+        assert logs == ["site matches package: WARN not read (sql: The operation has timed out)"]
 
 
 def test_the_transport_comes_from_the_flag_then_the_project_then_clio():
@@ -2097,7 +2314,7 @@ def test_direct_push_reads_schemas_and_compilation_history_while_hashing_through
                 patch.object(DirectTransport, "compilation_history", side_effect=[history, history]) as poll, \
                 patch.object(DirectTransport, "compilation_log", return_value=SUMMARY):
             assert push(pkg, "dev", clio, log=logs.append, transport="direct",
-                        skip_foreign_files=True, skip_stale_bin=True) == 0, logs
+                        skip_foreign_files=True, skip_stale_bin=True, full_rebuild=True) == 0, logs
         assert schema_filters == [
             f"(SysPackage/Id eq {package_id}) and (ModifiedOn gt {stamp})",
             f"SysPackage/Id eq {package_id}",

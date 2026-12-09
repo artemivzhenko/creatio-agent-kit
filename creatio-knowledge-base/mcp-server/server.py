@@ -105,7 +105,7 @@ _register = mcp.tool
 def _role() -> str:
     role = os.environ.get("CREATIO_KB_ROLE", "all").strip().lower() or "all"
     if role != "all" and role not in PROFILES:
-        print(f"creatio-kb: unknown CREATIO_KB_ROLE {role!r}, registering every tool (author, tester or all)", file=sys.stderr)
+        print(f"creatio-kb: unknown CREATIO_KB_ROLE {role!r}, registering every tool (dev, tester or all)", file=sys.stderr)
         return "all"
     return role
 
@@ -947,12 +947,15 @@ def push_package(package: str, env: str, probe: bool = False, dry_run: bool = Fa
                  project: str = "", tasks: str = "", task: str = "", force: bool = False,
                  baseline: str = "", skip_drift: bool = False, skip_foreign_files: bool = False,
                  skip_sql_dates: bool = False, skip_compile_package: bool = False, allow_removed: str = "", page: str = "",
-                 skip_stale_bin: bool = False, build: bool = False) -> str:
+                 skip_stale_bin: bool = False, build: bool = False, full_rebuild: bool = False, strict: bool = False) -> str:
     """Push package: install - load, compile, and optionally probe schemas on a site.
     Install a package with the push CLI's checks around it: drift (schemas modified on the site after the package's last
     commit), dropped dependencies, task ownership (`project` + `task`, or `tasks`), SQL dates, IsChanged cleared, push-pkg,
-    the compilation (the log of push-pkg's own build, then compile-package for an assembly package; never
-    compile-configuration). `probe` also checks objects and SQL scripts; `dry_run` prints the commands and sends nothing.
+    the compilation (the log of push-pkg's own build, then BuildPackage for an assembly package with schemas; never
+    compile-configuration). `full_rebuild`: clio compile-package (RebuildPackage: the client content of every schema plus an
+    application restart, minutes) instead of BuildPackage - never during a task; once at the end, only if the human asks.
+    The last step, `site matches package`, holds the package's SQL scripts, indexes and rights bindings against the site
+    (verify_pushed's lines); a difference is a warning, `strict` stops on a site-only script, index or rights row. `probe` also checks objects and SQL scripts; `dry_run` prints the commands and sends nothing.
     `force`, `baseline` and the `skip_*` flags are the CLI's. The answer is one line per step and `details: <file>`; it
     stops when the install would delete a schema the site or git HEAD has, or would overwrite a force-update binding
     value the site holds otherwise. `allow_removed` ("UsrOrder,UsrShipment"): the schemas a merge took out of this package
@@ -992,7 +995,7 @@ def push_package(package: str, env: str, probe: bool = False, dry_run: bool = Fa
                           baseline=Path(baseline) if baseline else None, skip_drift=skip_drift,
                           skip_foreign_files=skip_foreign_files, skip_sql_dates=skip_sql_dates,
                           skip_compile_package=skip_compile_package, allow_removed=allow_removed.split(","),
-                          skip_stale_bin=skip_stale_bin, build=build, **details)
+                          skip_stale_bin=skip_stale_bin, build=build, full_rebuild=full_rebuild, strict=strict, **details)
     except (OSError, KeyError, ValueError, RuntimeError) as e:
         lines.append(f"error: {e.args[0] if e.args else e}")
         code = 2
@@ -1694,7 +1697,12 @@ def verify_pushed(package: str, env: str, schemas: str = "", bin: str = "", proj
     its generated source is missing or older than its schema, `compile error: CS....` when it does not compile (with `bin`, the
     Creatio assemblies, else the `project` json's `paths.platformBin`); a client schema: `not served: ...` when conf/content/<Schema>.js does not hold the new body (the site's
     client cache). Then one line per schema with its layer order on the site (`<Schema>: pkg1 < pkg2 < Custom`, the last wins;
-    `layers: not read (<reason>)` when the site does not answer). Names only (no UId); `detail=true` lifts the 6000-character cap. Read-only. Ends with `N same, M not`. `env`: a clio name or a project.json path (a package name then resolves through it)."""
+    `layers: not read (<reason>)` when the site does not answer). Then the package beyond its schemas (S67-T06): `script <Name>: same |
+    differs (body|install type[, site older]) | not on site | site-only` (SysPackageSqlScript), `index <Name> on <Table>: present |
+    missing | differs (columns: ...) | site-only` (pg_indexes against the objects' indexes and the scripts' `create index`), `rights
+    <Subject> (<Table>): same | site has N rows the package does not (<roles>) | package has N rows the site does not (<roles>)` (the
+    rights bindings against the live rows). A repair is "installed" only when these lines say same / present. Names only (no UId);
+    `detail=true` lifts the 6000-character cap. Read-only. Ends with `N same, M not; scripts a/b, indexes c/d, rights e/f`. `env`: a clio name or a project.json path (a package name then resolves through it)."""
     _tools_path()
     from creatio_schemas.cli import resolve_package
     from creatio_schemas.describe.layers import order_line, schema_layers as _layers
@@ -1711,7 +1719,13 @@ def verify_pushed(package: str, env: str, schemas: str = "", bin: str = "", proj
         layers = [order_line(_layers(site, n)) for n, _ in results]
     except (OSError, KeyError, ValueError, RuntimeError) as e:
         layers = [f"layers: not read ({str(e.args[0] if e.args else e).splitlines()[-1]})"]
-    text = "\n".join(lines[:-1] + layers + lines[-1:])
+    from creatio_schemas.site_match import counts, site_match
+    try:  # S67-T06: the package beyond its schemas - SQL scripts, indexes, rights bindings
+        beyond = site_match(resolve_package(package, Path(project) if project else None), site.sql)
+        total = f"; {counts(beyond)}"
+    except (OSError, KeyError, ValueError, RuntimeError) as e:
+        beyond, total = [f"scripts, indexes, rights: not read ({str(e.args[0] if e.args else e).splitlines()[-1]})"], ""
+    text = "\n".join(lines[:-1] + layers + beyond + [lines[-1] + total])
     return text if detail else _with_details(text, DETAILS_CAP, "verify_pushed")
 
 

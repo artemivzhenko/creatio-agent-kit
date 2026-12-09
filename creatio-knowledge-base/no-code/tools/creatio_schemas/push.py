@@ -18,6 +18,8 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
+from xml.etree import ElementTree
 
 from .clio import Clio
 from .environment import pin_note, pinned_version
@@ -369,7 +371,7 @@ def fill_dependencies(package: Path, rows_of, add=(), dry_run: bool = False, *, 
     site = {}
     if names:
         quoted = ", ".join("'" + n.replace("'", "''") + "'" for n in dict.fromkeys(names))
-        if transport is not None and transport.name == "direct":
+        if transport is not None and transport.name == "direct" and "SysPackage" in transport.operations:
             literals = ["'" + n.replace("'", "''") + "'" for n in dict.fromkeys(names)]
             rows = transport.packages(" or ".join(f"Name eq {value}" for value in literals))
         else:
@@ -454,17 +456,55 @@ def creatio_bin(package: Path, given=None, project=None) -> Path | None:
     return None
 
 
+def clio_site_bin(project: dict, settings: Path | None = None) -> Path | None:
+    """The bin of the site's clio install: `iis-clio-root-path` of clio's appsettings.json (readable without elevation)
+    plus `environment.clioName`, when that folder holds Terrasoft.Core.dll."""
+    try:
+        if settings is None:
+            settings = Path(os.environ["LOCALAPPDATA"]) / "creatio" / "clio" / "appsettings.json"
+        root = json.loads(settings.read_text(encoding="utf-8-sig")).get("iis-clio-root-path")
+        name = (project.get("environment") or {}).get("clioName")
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None
+    path = Path(root) / name / "Terrasoft.WebApp" / "bin" if root and name else None
+    return path if path and (path / "Terrasoft.Core.dll").is_file() else None
+
+
+def iis_webapp_bin(project: dict, config: Path | None = None) -> Path | None:
+    """Find the bin of the IIS site bound to the project URL's port."""
+    try:
+        url = urlsplit((project.get("environment") or {}).get("url") or "")
+        port = url.port or {"http": 80, "https": 443}[url.scheme]
+        if config is None:
+            config = Path(os.environ["SystemRoot"]) / "System32/inetsrv/config/applicationHost.config"
+        sites = ElementTree.parse(config).findall("./system.applicationHost/sites/site")
+    except (OSError, ValueError, KeyError, ElementTree.ParseError):
+        return None
+    roots = {
+        site.find("./application[@path='/']/virtualDirectory[@path='/']")
+        for site in sites
+        if any(binding.get("bindingInformation", "").rsplit(":", 2)[-2:-1] == [str(port)]
+               for binding in site.findall("./bindings/binding"))
+    }
+    if len(roots) != 1:
+        return None
+    directory = roots.pop()
+    physical_path = directory.get("physicalPath") if directory is not None else None
+    return Path(os.path.expandvars(physical_path)) / "Terrasoft.WebApp" / "bin" if physical_path else None
+
+
 def site_bin(given=None, project=None) -> tuple[Path, str]:
     """The binaries to build the package's dll against and their version (S46-T09): `--bin`, else `paths.platformBin` of
-    project.json; the version is the bin's Terrasoft.Core.dll FileVersion and must start with the project's
-    `environment.platformVersion` (the site's) when the project names one."""
+    project.json, else clio's own install of `environment.clioName`, else the IIS site of the URL's port; the version is the bin's Terrasoft.Core.dll FileVersion and must
+    start with the project's     `environment.platformVersion` (the site's) when the project names one."""
     from .describe.platform import _VERSION_RE
     data = json.loads(Path(project).read_text(encoding="utf-8-sig")) if project else {}
     want = str((data.get("environment") or {}).get("platformVersion") or "")
-    path = given or (data.get("paths") or {}).get("platformBin")
+    path = given or (data.get("paths") or {}).get("platformBin") or clio_site_bin(data) or iis_webapp_bin(data)
     if not path:
-        raise RuntimeError(f"no binaries for the site's version {want or '(unknown)'}: pass --bin <Terrasoft.WebApp/bin> "
-                           "or set paths.platformBin in project.json (--project)")
+        raise RuntimeError(f"no binaries for the site's version {want or '(unknown)'}: pass --bin <Terrasoft.WebApp/bin>, "
+                           "set paths.platformBin in project.json (--project), keep the site under clio's iis-clio-root-path "
+                           "(environment.clioName), or run where applicationHost.config is readable (the IIS site of the URL's port)")
     path = Path(path) if Path(path).is_absolute() or not project else Path(project).resolve().parent / path
     core = path / "Terrasoft.Core.dll"
     m = _VERSION_RE.search(core.read_bytes()) if core.is_file() else None
@@ -635,6 +675,11 @@ COMPILE_LAST_SQL = 'select coalesce(max("CreatedOn")::text, \'\') "at" from "Com
 COMPILE_HISTORY_SQL = ('select "ProjectName" "project", "CreatedOn"::text "at", "Result" "ok" from "CompilationHistory" '
                        "where \"CreatedOn\" > {after} order by \"CreatedOn\"")
 COMPILE_END = "Terrasoft.Configuration.ODataEntities.csproj"
+# S67-T01: clio compile-package = RebuildPackage = BuildAll (the client content of every schema, ~340 s on a 5331-schema site)
+# plus an application restart; BuildPackage builds the package's project (and ODataEntities) only. push-pkg alone installs
+# Files/Bin and reloads it, but a changed script-task process stays unpublished until a package build (P-2.28).
+BUILD_PACKAGE_PATH = "ServiceModel/WorkspaceExplorerService.svc/BuildPackage"
+FULL_REBUILD = "full rebuild: RebuildPackage, every schema's client content, minutes"
 # a compile whose answer was lost: the rows the site wrote since the call began, by the site's own clock (CreatedOn is UTC)
 SINCE_SQL = "(now() at time zone 'utc') - interval '{s} seconds'"
 UNKNOWN = "state unknown: check the site before pushing again"
@@ -717,8 +762,9 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
           project: Path | None = None, tasks: Path | None = None, task: Path | None = None,
           force: bool = False, baseline: Path | None = None, skip_drift: bool = False,
           skip_foreign_files: bool = False, skip_sql_dates: bool = False,
-          skip_compile_package: bool = False, bin_dir: Path | None = None, allow_removed: list[str] | None = None,
-          skip_stale_bin: bool = False, build: bool = False, keep_site: list[str] | None = None, transport: str | None = None) -> int:
+          skip_compile_package: bool = False, full_rebuild: bool = False, bin_dir: Path | None = None, allow_removed: list[str] | None = None,
+          skip_stale_bin: bool = False, build: bool = False, keep_site: list[str] | None = None, transport: str | None = None,
+          skip_site_match: bool = False, strict: bool = False) -> int:
     package = Path(package).resolve()
     allowed = sorted({s.strip() for s in allow_removed or [] if s.strip()})
     try:
@@ -736,7 +782,7 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
         log("push FAILED at transport")
         return 1
     version = via.info()["clio"]
-    direct = via.name == "direct"
+    direct = via.name == "direct" and {"SysPackage", "SysSchema", "CompilationHistory"} <= via.operations  # the OData reads move together
     log(f"clio: {version}")
     if via.name != "clio":
         log(f"transport: {via.name} (push-pkg, compile-package and free SQL through clio)")
@@ -951,7 +997,9 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             if commit is None:
                 return "skipped (no git; schema_impact is the lock between tasks)"
         if task is None:
-            raise RuntimeError("--task is required when a tasks folder is configured; pass a folder name or path")
+            if strict:
+                raise RuntimeError("--task is required under --strict when a tasks folder is configured; pass a folder name or path")
+            return "not checked (no --task; ownership of the files not compared)"
         if dry_run:
             log(f"  git status --porcelain -- {package}")
             return "dry run"
@@ -1066,10 +1114,51 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
         return "ok"
 
     def compile_package():
-        if skip_compile_package:
-            return "skipped"
         if not assembly:
             return "not needed"
+        if full_rebuild:
+            log(f"  {FULL_REBUILD}")
+            return rebuild_package()
+        if skip_compile_package:
+            return "skipped"
+        if not any(package.glob("Schemas/*/descriptor.json")):  # S67-T01: Files/cs alone is loaded by push-pkg's own install
+            return "not needed (no schemas: push-pkg installs Files/Bin and reloads it)"
+        if dry_run:
+            command(["call-service", "--service-path", BUILD_PACKAGE_PATH, "-m", "POST", "-b", json.dumps({"packageName": pkg_name}), "-e", env])
+            return "dry run"
+        return build_package()
+
+    def build_package():
+        """BuildPackage (the package's project, not every schema's client content), waited for up to COMPILE_WAIT_S: a changed
+        script-task process runs only once the call has answered, a few seconds after its CompilationHistory rows. A lost answer
+        is decided by CompilationHistory, ending on the package's row - never on an application restart."""
+        began = time.monotonic()
+        m = waiting(via.call, "POST", BUILD_PACKAGE_PATH, {"packageName": pkg_name}, None, COMPILE_WAIT_S)
+        if m.state == "unknown":
+            detail(f"  {m.output.strip()[:500]}")
+            seconds = int(time.monotonic() - began) + 60  # the rows the site wrote since the call began, by its own clock
+            since = utc_literal(datetime.now(timezone.utc) - timedelta(seconds=seconds)) if direct else SINCE_SQL.format(s=seconds)
+            try:
+                return history(since, "BuildPackage, answer lost")
+            except TimeoutError as exc:
+                raise RuntimeError(f"{exc}; {UNKNOWN}") from None
+        if not m.ok:
+            raise RuntimeError(m.output)
+        try:
+            answer = json.loads(m.output)
+        except ValueError:
+            answer = {}
+        answer = answer if isinstance(answer, dict) else {}
+        errors = [e for e in (answer.get("errors") or []) if isinstance(e, dict) and not e.get("warning")]
+        if errors:
+            first = errors[0]
+            raise RuntimeError(f"compile FAILED: {first.get('fileName', '')}({first.get('line', '')}): {first.get('errorText', '')}"
+                               + (f" (+{len(errors) - 1} more)" if len(errors) > 1 else ""))
+        if answer.get("success") is False:
+            raise RuntimeError(f"BuildPackage: {answer.get('message') or m.output[:200]}")
+        return f"ok (BuildPackage, {int(time.monotonic() - began)} s)"
+
+    def rebuild_package():
         if dry_run:
             command(["compile-package", pkg_name, "-e", env, "--wait"])
             return "dry run"
@@ -1100,7 +1189,7 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             raise RuntimeError(text)
         if m.output.strip():
             log(f"  {m.output.strip().splitlines()[-1]}")
-        return "ok"
+        return f"ok ({FULL_REBUILD})"
 
     def compile_and_poll():
         """compile-package without --wait, then CompilationHistory polled until the package's row, or the ODataEntities row
@@ -1216,7 +1305,7 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
     steps = (("drift", drift), ("package schemas", package_schemas), *((("build", build_step),) if build else ()), ("stale bin", bin_age), ("bindings", bindings), ("dependencies", dependencies),
              ("foreign files", foreign_files), ("sql dates", sql_dates), ("process dates", process_dates),
              ("clear IsChanged", clear), ("push-pkg", install), ("script compile", scripts), ("compilation log", compilation),
-             ("compile-package", compile_package), ("baseline", check_baseline))  # S52: no compile-configuration - push-pkg's own build and compile-package are the whole compile
+             ("compile-package", compile_package), ("baseline", check_baseline))  # S52: no compile-configuration; S67-T01: BuildPackage, RebuildPackage only on --full-rebuild
     def after_push(name):  # the install has landed: the failure line says what state the site is in
         if name not in [n for n, _ in steps][[n for n, _ in steps].index("push-pkg") + 1:]:
             return ""
@@ -1247,11 +1336,53 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             return 1
         log("probes: ok" + (f" ({len(skipped)} skipped: {', '.join(skipped)})" if skipped else ""))
 
+    if site_match_step(package, via.sql, dry_run, skip_site_match, strict, log) == "stop":
+        log("push FAILED at site matches package; the package is on the site (push-pkg ok): move the site-only changes into the package files")
+        return 1
+
     if dry_run:
         log(f"dry run of {pkg_name} -> {env}: {ran} of {len(steps)} steps selected, no writes")
         return 0
     log(f"pushed {pkg_name} to {env} in {int(time.monotonic() - start)} s")
     return 0
+
+
+def site_match_step(package: Path, rows_of, dry_run: bool, skip: bool, strict: bool, log) -> str:
+    """S67-T06: the site against the package beyond schemas (scripts, indexes, rights bindings), one summary line; a difference
+    is a warning (the working copy may be behind the site on purpose), a site-only finding stops under `strict` ("stop")."""
+    from .site_match import counts, site_match, site_only
+    name = "site matches package"
+    if skip:
+        log(f"{name}: skipped")
+        return "skipped"
+    has = (any(package.glob("SqlScripts/*/descriptor.json")) or any(_schemas(package, "EntitySchemaManager"))
+           or any(d.name.startswith(RIGHTS_PREFIXES) for d in package.glob("Data/*")))
+    if not has:
+        log(f"{name}: not needed (no SQL scripts, objects or rights bindings)")
+        return "ok"
+    if dry_run:
+        log(f"{name}: dry run")
+        return "ok"
+    try:
+        lines = site_match(package, rows_of)
+    except (RuntimeError, OSError, ValueError, KeyError) as exc:
+        log(f"{name}: WARN not read ({str(exc)[:200]})")
+        return "warn"
+    bad = [line for line in lines if line.rsplit(": ", 1)[-1] not in ("same", "present")]
+    for line in bad:
+        log(f"  {line}")
+    if not bad:
+        log(f"{name}: ok ({counts(lines)})")
+        return "ok"
+    extra = site_only(bad)
+    if strict and extra:
+        log(f"{name}: FAILED {len(extra)} site-only under --strict: {extra[0]} ({counts(lines)})")
+        return "stop"
+    log(f"{name}: WARN {len(bad)} not: {bad[0]}{' (+%d more)' % (len(bad) - 1) if len(bad) > 1 else ''} ({counts(lines)})")
+    return "warn"
+
+
+RIGHTS_PREFIXES = ("SysEntitySchemaOperationRight", "SysEntitySchemaRecordDefRight", "SysEntitySchemaColumnRight", "SysAdminOperationGrantee")
 
 
 def caption_probe(package: Path, package_uid, rows_of, log) -> list[str]:

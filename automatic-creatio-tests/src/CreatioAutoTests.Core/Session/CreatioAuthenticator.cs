@@ -38,6 +38,12 @@ public sealed class CreatioAuthenticator : IDisposable
     /// <summary>Normalized instance base URL used by REST login and browser contexts.</summary>
     public string BaseUrl { get; }
 
+    /// <summary>The retry of a login that meets the IIS redirect after an application restart.</summary>
+    internal LoginRetry Retry { get; } = new();
+
+    /// <summary>The login retries noted since the last call (one line per user and run); the runner adds them to the case.</summary>
+    public IReadOnlyList<string> TakeRetryNotes() => Retry.Take();
+
     /// <summary>Logs the user in, or returns the cookies obtained earlier in this run.</summary>
     public async Task<AuthenticatedUser> AuthenticateAsync(
         string username,
@@ -71,7 +77,8 @@ public sealed class CreatioAuthenticator : IDisposable
             CookieContainer = cookieContainer,
             UseCookies = true,
             UseDefaultCredentials = false,
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+            AllowAutoRedirect = false
         };
 
         using var client = new HttpClient(handler)
@@ -86,13 +93,29 @@ public sealed class CreatioAuthenticator : IDisposable
             UserPassword = credentials.Password
         });
 
-        using var content = new StringContent(payload, Encoding.UTF8, "application/json");
-
         var authUri = BuildAuthUri();
         _logger.LogDebug("Authenticating {User} at {Uri}.", credentials.Username, authUri);
 
-        using var response = await client.PostAsync(authUri, content, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        // The IIS redirect after an application restart answers the login for a few seconds (LoginRetry).
+        for (var attempt = 0; ; attempt++)
+        {
+            using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+            using var response = await client.PostAsync(authUri, content, cancellationToken).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            if (attempt < LoginRetry.Attempts && LoginRetry.IsLoginRedirect(response.StatusCode, body, anyUnauthorized: true))
+            {
+                await Task.Delay(Retry.Pause, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            if (attempt > 0 && Retry.Note(credentials.Username, "the login answered the IIS redirect " + attempt + " time(s)"))
+            {
+                _logger.LogWarning("Login retried for {User}: {Attempts} time(s).", credentials.Username, attempt);
+            }
+
+            response.EnsureSuccessStatusCode();
+            break;
+        }
 
         var cookies = cookieContainer
             .GetCookies(new Uri(BaseUrl))

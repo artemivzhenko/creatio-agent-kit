@@ -13,7 +13,7 @@ namespace CreatioAutoTests.Frontend.Composite;
 /// Neither implies the other, so all four combinations occur.
 /// </summary>
 [UiElement("DataGrid", HostTag = "crt-data-grid", Options = typeof(DataGridOptions), LabeledByPanel = true)]
-public sealed class DataGrid : FreedomElementBase, IEditableAware, IColumned, IRecordAddable, IRowed, IGridRowsReadable
+public sealed class DataGrid : FreedomElementBase, IEditableAware, IColumned, IRecordAddable, IRowEditable, IRowed, IGridRowsReadable
 {
     /// <summary>
     /// The columns a person sees, and nothing else.
@@ -47,6 +47,16 @@ public sealed class DataGrid : FreedomElementBase, IEditableAware, IColumned, IR
     /// <summary>The row Creatio has just opened for editing.</summary>
     private const string ActiveRowSelector = "[role=\"row\"].crt-data-table-row-active";
 
+    /// <summary>
+    /// The floating "Save all / Discard" bar a grid shows while it holds unsaved edits (8.3.2). It sits over the row being edited and
+    /// takes the pointer events of the cells under it; the first button saves, the second discards, in every language.
+    /// </summary>
+    private const string ChangesPanelSelector = ".crt-data-table-manage-changes-panel";
+
+    private const string ToastSelector = "mat-snack-bar-container, output[data-qa=\"notificationPopup\"].crt-notify-message";
+    private const string MessageSelector = "mat-error, .mat-mdc-form-field-error, [role=\"alert\"], [class*=\"validation-message\"], [class*=\"error-message\"]";
+
+    private const int ToastGoneMs = 15000;
     private const int RowSettleMs = 600;
     private const int CellSettleMs = 300;
 
@@ -257,16 +267,155 @@ public sealed class DataGrid : FreedomElementBase, IEditableAware, IColumned, IR
 
         await Page.WaitForTimeoutAsync(RowSettleMs).ConfigureAwait(false);
 
-        foreach (var assignment in assignments)
-        {
-            await FillCellAsync(row.First, headers[NormalizeLabel(assignment.Column)], assignment)
-                .ConfigureAwait(false);
-        }
+        await FillCellsAsync(row.First, headers, assignments).ConfigureAwait(false);
 
         Logger.LogDebug("Added a row to grid {Code} with {Count} value(s).", Code, assignments.Count);
     }
 
+    /// <summary>
+    /// Fills the cells of an open row. The grid's changes bar is made transparent to the pointer while it is done, because on 8.3.2 it
+    /// floats over the cells of the row being edited and every click on one of them is intercepted by it.
+    /// </summary>
+    private async Task FillCellsAsync(ILocator row, IReadOnlyDictionary<string, int> headers, IReadOnlyList<RecordAssignment> assignments)
+    {
+        await SetChangesPanelPointerAsync("none").ConfigureAwait(false);
+        try
+        {
+            foreach (var assignment in assignments)
+            {
+                await FillCellAsync(row, headers[NormalizeLabel(assignment.Column)], assignment).ConfigureAwait(false);
+            }
+
+            // a lookup cell keeps its editor open after the pick; Enter commits it
+            if (await row.Locator("td.crt-data-table-cell-editing").CountAsync().ConfigureAwait(false) > 0)
+            {
+                await Page.Keyboard.PressAsync("Enter").ConfigureAwait(false);
+                await Page.WaitForTimeoutAsync(CellSettleMs).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            await SetChangesPanelPointerAsync(string.Empty).ConfigureAwait(false);
+        }
+    }
+
+    private Task SetChangesPanelPointerAsync(string value) =>
+        Root.EvaluateAsync("(el, args) => el.querySelectorAll(args[0]).forEach(p => p.style.pointerEvents = args[1])", new[] { ChangesPanelSelector, value });
+
+    /// <inheritdoc />
+    public async Task<string> EditRowAsync(
+        IReadOnlyList<RecordAssignment> cells,
+        IReadOnlyList<RecordAssignment> values,
+        string? expectedRefusal,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await IsEditableAsync(cancellationToken).ConfigureAwait(false))
+        {
+            throw new CommandFailedException("Grid '" + Code + "' does not allow inline editing, so a row cannot be edited in place.");
+        }
+
+        var headers = await ReadHeaderPositionsAsync().ConfigureAwait(false);
+        foreach (var value in values.Where(v => !headers.ContainsKey(NormalizeLabel(v.Column))))
+        {
+            var rendered = await GetColumnsAsync(cancellationToken).ConfigureAwait(false);
+            throw new CommandFailedException("Grid '" + Code + "' has no column '" + value.Column + "'. On screen it shows: " +
+                                             string.Join(", ", rendered.Select(c => "'" + c + "'")) + ".");
+        }
+
+        // a toast of an earlier refusal stays up for seconds and would be read as this save's answer
+        await WaitToastGoneAsync().ConfigureAwait(false);
+        var row = await RequireRowAsync(cells).ConfigureAwait(false);
+        await FillCellsAsync(row, headers, values).ConfigureAwait(false);
+
+        var panel = Root.Locator(ChangesPanelSelector);
+        try
+        {
+            await panel.First.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible, Timeout = TimeoutMs }).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            throw new CommandFailedException("Grid '" + Code + "' shows no Save button after the cells were edited; Creatio renders the column read-only in the list.");
+        }
+
+        await panel.First.Locator("crt-button button").First.ClickAsync(new LocatorClickOptions { Timeout = TimeoutMs }).ConfigureAwait(false);
+
+        // the save ends when the bar goes away (saved) or a refusal is shown (the bar stays, the row is marked); a refusal is read until it holds the expected text
+        var until = DateTime.UtcNow.AddMilliseconds(Math.Min(TimeoutMs, 8000));
+        var shown = string.Empty;
+        while (true)
+        {
+            shown = await ReadRefusalAsync().ConfigureAwait(false);
+            var done = shown.Length > 0 && (expectedRefusal is null || shown.Contains(expectedRefusal, StringComparison.OrdinalIgnoreCase));
+            if (done || await panel.CountAsync().ConfigureAwait(false) == 0 || DateTime.UtcNow >= until)
+            {
+                break;
+            }
+
+            await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (shown.Length > 0 && await panel.CountAsync().ConfigureAwait(false) > 0)
+        {
+            // refused: leave the grid in its saved state
+            await panel.First.Locator("crt-button button").Nth(1).ClickAsync(new LocatorClickOptions { Timeout = TimeoutMs }).ConfigureAwait(false);
+            // the next edit must not save this one again: go on only when the bar is gone
+            await panel.First.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Detached, Timeout = TimeoutMs }).ConfigureAwait(false);
+            await Page.WaitForTimeoutAsync(RowSettleMs).ConfigureAwait(false);
+        }
+        else
+        {
+            await WaitIdleAsync().ConfigureAwait(false);
+        }
+
+        return shown;
+    }
+
+    private async Task WaitToastGoneAsync()
+    {
+        try
+        {
+            await Page.Locator(ToastSelector).First.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Detached, Timeout = ToastGoneMs }).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            Logger.LogDebug("A toast stayed on the page while grid {Code} was edited.", Code);
+        }
+    }
+
+    private async Task WaitIdleAsync()
+    {
+        try
+        {
+            await Page.WaitForLoadStateAsync(LoadState.NetworkIdle, new PageWaitForLoadStateOptions { Timeout = TimeoutMs }).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            Logger.LogDebug("The page did not go idle after grid {Code} was saved.", Code);
+        }
+    }
+
+    /// <summary>What the page shows as a refusal: the toast, a dialog, the messages under controls.</summary>
+    private async Task<string> ReadRefusalAsync()
+    {
+        var parts = new List<string>();
+        try
+        {
+            parts.AddRange(await Page.Locator(MessageSelector).AllInnerTextsAsync().ConfigureAwait(false));
+            parts.AddRange(await Page.Locator(ToastSelector).AllInnerTextsAsync().ConfigureAwait(false));
+        }
+        catch (PlaywrightException)
+        {
+            // the page is moving: the next poll reads again
+        }
+
+        parts.AddRange((await DialogProbe.ReadAsync(Page).ConfigureAwait(false)).Select(d => d.Text));
+        return string.Join(" | ", parts.Select(p => p.Trim()).Where(p => p.Length > 0).Distinct());
+    }
+
     private const string RowSelector = "[role=\"row\"]";
+
+    /// <summary>The table's footer row (8.3.2: the "New" add-row of an editable grid) has a cell and a role=row, but it is no record.</summary>
+    private const string FooterRowSelector = ".cdk-footer-row, .mat-mdc-footer-row";
     private const int RowsShown = 20;
 
     /// <summary>The cells of a row given as <c>Column=Value</c> that a rendered row (caption -> text) matches, or the first column that does not.</summary>
@@ -277,12 +426,12 @@ public sealed class DataGrid : FreedomElementBase, IEditableAware, IColumned, IR
     private async Task<List<Dictionary<string, string>>> ReadRowsAsync()
     {
         var raw = await Root.EvaluateAsync<string[][]>(
-            @"(el, args) => { const [headers, rowSel] = args;
+            @"(el, args) => { const [headers, rowSel, footerSel] = args;
                 const captions = [...el.querySelectorAll(headers)].map(h => (h.innerText || h.textContent || '').trim());
-                return [...el.querySelectorAll(rowSel)].map(r => {
+                return [...el.querySelectorAll(rowSel)].filter(r => !r.matches(footerSel)).map(r => {
                     const cells = [...r.querySelectorAll('[role=""gridcell""], td')].map(c => (c.innerText || c.textContent || '').trim());
                     return cells.length ? [captions.join(''), ...cells] : null; }).filter(r => r); }",
-            new[] { AllColumnHeadersSelector, RowSelector }).ConfigureAwait(false) ?? Array.Empty<string[]>();
+            new[] { AllColumnHeadersSelector, RowSelector, FooterRowSelector }).ConfigureAwait(false) ?? Array.Empty<string[]>();
 
         var rows = new List<Dictionary<string, string>>();
         foreach (var r in raw)
@@ -315,14 +464,14 @@ public sealed class DataGrid : FreedomElementBase, IEditableAware, IColumned, IR
         // first array: the index of the first data column, then the caption of every header cell (positions line up with the cells);
         // then [class, ...cells] per row. The row-number / toolbar cell in front of the data columns is not the row's text.
         var raw = await Root.EvaluateAsync<string[][]>(
-            @"(el, args) => { const [headers, rowSel, dataSel] = args;
+            @"(el, args) => { const [headers, rowSel, dataSel, footerSel] = args;
                 const text = c => (c.innerText || c.textContent || '').trim();
                 const heads = [...el.querySelectorAll(headers)];
-                const rows = [...el.querySelectorAll(rowSel)].map(r => {
+                const rows = [...el.querySelectorAll(rowSel)].filter(r => !r.matches(footerSel)).map(r => {
                     const cells = [...r.querySelectorAll('[role=""gridcell""], td')].map(text);
                     return cells.some(c => c) ? [r.getAttribute('class') || '', ...cells] : null; }).filter(r => r);
                 return [[String(Math.max(0, heads.findIndex(h => h.matches(dataSel)))), ...heads.map(text)], ...rows]; }",
-            new[] { AllColumnHeadersSelector, RowSelector, ColumnHeaderSelector }).ConfigureAwait(false) ?? Array.Empty<string[]>();
+            new[] { AllColumnHeadersSelector, RowSelector, ColumnHeaderSelector, FooterRowSelector }).ConfigureAwait(false) ?? Array.Empty<string[]>();
 
         var firstData = raw.Length > 0 ? int.Parse(raw[0][0]) : 0;
         var captions = raw.Length > 0 ? raw[0].Skip(1).ToArray() : Array.Empty<string>();
@@ -392,7 +541,7 @@ public sealed class DataGrid : FreedomElementBase, IEditableAware, IColumned, IR
         }
 
         // rows with no cell (the header row) are filtered out of ReadRowsAsync the same way, so the index lines up
-        return Root.Locator(RowSelector).Filter(new LocatorFilterOptions { Has = Page.Locator("[role=\"gridcell\"], td") }).Nth(at);
+        return Root.Locator(RowSelector + ":not(.cdk-footer-row):not(.mat-mdc-footer-row)").Filter(new LocatorFilterOptions { Has = Page.Locator("[role=\"gridcell\"], td") }).Nth(at);
     }
 
     /// <summary>
@@ -460,7 +609,9 @@ public sealed class DataGrid : FreedomElementBase, IEditableAware, IColumned, IR
             }
         }
 
-        await input.FillAsync(assignment.Value).ConfigureAwait(false);
+        // typed, not filled: 8.3.2's number editors ignore a value that arrives as one input event and fall back to the old one on Enter
+        await input.PressAsync("Control+A").ConfigureAwait(false);
+        await input.PressSequentiallyAsync(assignment.Value).ConfigureAwait(false);
 
         if (await TryPickSuggestionAsync(assignment).ConfigureAwait(false))
         {

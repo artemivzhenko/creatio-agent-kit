@@ -69,6 +69,13 @@ public static class ODataValues
             return value == "true";
         }
 
+        // A bare date is that date: OData reads "2026-12-08" in the user's time zone and stores the day before at 22:00 (UTC+2, S67-T05);
+        // midnight UTC is what a date column holds.
+        if (System.Text.RegularExpressions.Regex.IsMatch(value, @"^\d{4}-\d\d-\d\d$"))
+        {
+            return value + "T00:00:00Z";
+        }
+
         if (decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out var number))
         {
             return number;

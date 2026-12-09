@@ -235,6 +235,56 @@ public sealed class ExecutionSession : IExecutionSession, IAsyncDisposable
     public Task<long> CountRecordsAsync(string entity, string filter, CancellationToken cancellationToken = default) =>
         Backend.CountAsync(entity, filter, cancellationToken);
 
+    /// <summary>One request of an 'http' step: in the user's session of the run, or anonymous.</summary>
+    public async Task<HttpAnswer> SendHttpAsync(string method, string path, string? user, bool anonymous, string? body, CancellationToken cancellationToken = default)
+    {
+        user ??= _currentUser;
+        if (!anonymous)
+        {
+            return await (user is null ? _backend : _backend.ForUser(user)).SendRawAsync(method, path, body, cancellationToken).ConfigureAwait(false);
+        }
+
+        using var nobody = _backend.Anonymous();
+        return await nobody.SendRawAsync(method, path, body, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The threads of a 'parallel' line: a session each, all signed in before any request goes, so the requests race.</summary>
+    public async Task<IReadOnlyList<HttpAnswer>> SendParallelAsync(string method, IReadOnlyList<(string Path, string? Body)> requests, string? user, bool anonymous,
+        CancellationToken cancellationToken = default)
+    {
+        user ??= _currentUser;
+        var clients = requests.Select(_ => anonymous ? _backend.Anonymous() : _backend.NewSession(user)).ToArray();
+        try
+        {
+            if (!anonymous)
+            {
+                await Task.WhenAll(clients.Select(c => c.AuthenticateAsync(cancellationToken: cancellationToken))).ConfigureAwait(false);
+            }
+
+            return await Task.WhenAll(requests.Select(async (r, i) =>
+            {
+                try
+                {
+                    return await clients[i].SendRawAsync(method, r.Path, r.Body, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+                {
+                    return new HttpAnswer(0, ex.Message, method + " " + r.Path);
+                }
+            })).ConfigureAwait(false);
+        }
+        finally
+        {
+            foreach (var client in clients)
+            {
+                client.Dispose();
+            }
+        }
+    }
+
+    /// <summary>The answers of the last 'parallel' line.</summary>
+    public IList<HttpAnswer> ParallelAnswers { get; } = new List<HttpAnswer>();
+
     /// <summary>Deletes the inserted records the case left, newest first; reports the ones that stayed.</summary>
     public async Task<IReadOnlyList<string>> CleanupAsync(CancellationToken cancellationToken = default)
     {

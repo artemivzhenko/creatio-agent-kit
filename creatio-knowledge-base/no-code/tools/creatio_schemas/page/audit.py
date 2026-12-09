@@ -119,8 +119,16 @@ def audit(pg: PageSchema, show_all: bool = False, t: dict | None = None) -> list
             cols = 0
         put(cols > t["object_columns"], f"object columns {cols} (workspace layers)")
 
+    from .catalog import LIST_TEMPLATES
+    if (pg.descriptor.data.get("Parent") or {}).get("Name") in LIST_TEMPLATES:  # S67-T08: a section's list shows the template's columns
+        own = any(op.get("name") == "DataTable" and (op.get("values") or {}).get("columns") for op in pg.view_config_diff)
+        put(not own, f"list page: DataTable has {'its own' if own else 'no'} columns" + ("" if own else " (pages.py list-columns)"))
+
     handlers = pg.handlers()
     size = sum(len(src.encode("utf-8")) for _, src in handlers)
     timers = sum(len(TIMER.findall(src)) for _, src in handlers)
     put(timers > 0, f"handlers {len(handlers)}, {size} bytes; setTimeout/setInterval {timers}")
+    from .actions import money_handlers  # S67-T09: the server answers a money value, the page never computes one
+    for req in money_handlers(pg):
+        out.append(f"money arithmetic in a page: handler {req} multiplies or divides attributes and rounds (compute it on the server)")
     return out

@@ -131,4 +131,55 @@ public sealed class GridRowTests
         Assert.That(Validate("use tester", "open ItemList", "check AddButton row 1 is \"a\"").Issues[0].Message, Does.Contain("no rows"));
         Assert.That(Validate("use tester", "open ItemList", "check ItemsPanel is before Nope").Issues[0].Message, Does.Contain("Nope"));
     }
+
+    [Test]
+    public void Rows_in_any_order_are_compared_as_a_set_of_the_same_rows()
+    {
+        var rows = new[] { Row("b"), Row("a") };
+
+        Assert.That(GridRowChecks.Evaluate("G", Parse("check G rows are \"a\" \"b\" in any order", out _), rows), Is.Null);
+        Assert.That(GridRowChecks.Evaluate("G", Parse("check G rows are \"a\" \"b\" in any order column Name", out _), rows), Is.Null);
+        Assert.That(GridRowChecks.Evaluate("G", Parse("check G rows are \"a\" in any order", out _), rows), Does.Contain("(in any order)"));
+        Assert.That(GridRowChecks.Evaluate("G", Parse("check G rows are \"a\" \"b\"", out _), rows), Does.Contain("were expected."));
+    }
+
+    [Test]
+    public void In_any_order_belongs_to_rows_are_only()
+    {
+        Parse("check G row 1 is \"a\" in any order", out var error);
+
+        Assert.That(error, Does.Contain("rows are"));
+    }
+
+    [Test]
+    public void Edit_row_splits_the_row_cells_from_the_cells_to_set_and_reads_the_refusal()
+    {
+        var command = new ScriptParser().Parse(new[] { "edit-row G Account=UsrA Status=Draft set Status=Active expect error \"not allowed\"" })[0];
+
+        Assert.That(EditRowShape.TrySplit(command, out var row, out var values, out var expect, out _), Is.True);
+        Assert.That(RecordAssignments.Rejoin(row), Is.EqualTo("Account=UsrA Status=Draft"));
+        Assert.That(RecordAssignments.Rejoin(values), Is.EqualTo("Status=Active"));
+        Assert.That(expect.Expected, Is.True);
+        Assert.That(expect.Text, Is.EqualTo("not allowed"));
+    }
+
+    [TestCase("edit-row G set Status=Active")]
+    [TestCase("edit-row G Account=UsrA set")]
+    [TestCase("edit-row G Account=UsrA Status=Active")]
+    public void Edit_row_needs_both_lists(string line)
+    {
+        var command = new ScriptParser().Parse(new[] { line })[0];
+
+        Assert.That(EditRowShape.TrySplit(command, out _, out _, out _, out var error), Is.False);
+        Assert.That(error, Does.Contain("edit-row"));
+    }
+
+    [Test]
+    public void Edit_row_validates_on_a_grid_and_is_refused_elsewhere()
+    {
+        Assert.That(Validate("use tester", "open ItemList", "edit-row DataGrid Name=a set Status=b").IsValid, Is.True);
+        Assert.That(Validate("use tester", "open ItemList", "edit-row DataGrid Name=a set Status=b expect error \"no\"").IsValid, Is.True);
+        Assert.That(Validate("use tester", "open ItemList", "edit-row AddButton Name=a set Status=b").Issues[0].Message, Does.Contain("cannot be edited"));
+        Assert.That(Validate("use tester", "open ItemList", "edit-row DataGrid Name=a").Issues[0].Message, Does.Contain("edit-row"));
+    }
 }

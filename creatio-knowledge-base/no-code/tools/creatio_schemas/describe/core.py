@@ -195,6 +195,10 @@ def describe_package(package: Path | str, kind: str = "", limit: int = DEFAULT_L
 
     package = Path(package)
     require_package(package)
+    if kind == "sections":
+        from .sections import package_sections
+
+        return "\n".join(["sections", *cut(package_sections(package), limit, offset=offset)])
     idx = PackageIndex(package)
     stale = []
     try:

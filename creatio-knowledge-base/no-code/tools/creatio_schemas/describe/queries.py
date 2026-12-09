@@ -401,6 +401,8 @@ def q_pg_attributes(pg: PageSchema, name, f):
         if f.get("bound") and (f["bound"].lower() == "true") != bound:
             continue
         extra = "collection" if (v or {}).get("isCollection") else ""
+        if isinstance(v, dict) and "value" in v:  # S67-T09: a page attribute with a value
+            extra = "value=" + json.dumps(v["value"], ensure_ascii=False)[:60]
         out.append(f"{k:<30} {path:<30} {extra}")
     return "\n".join(out) or "(no attributes)"
 
@@ -764,7 +766,22 @@ def q_pg_about(pg: PageSchema, name, f):
 PAGE = {"sections": q_sections, "elements": q_pg_elements, "element": q_pg_element, "attributes": q_pg_attributes,
         "attribute": q_pg_attribute, "data-sources": q_pg_sources, "handlers": q_pg_handlers, "handler": q_pg_handler,
         "validators": q_pg_raw("SCHEMA_VALIDATORS"), "converters": q_pg_raw("SCHEMA_CONVERTERS"), "containers": q_pg_containers,
-        "find": q_pg_find, "where": q_pg_where, "map": q_pg_map, "about": q_pg_about}
+        "find": q_pg_find, "where": q_pg_where, "map": q_pg_map, "about": q_pg_about,
+        # S67-T08: a list page's own grid columns, quick filters and default sorting
+        "columns": lambda pg, name, f: _listpage().columns_text(pg), "filters": lambda pg, name, f: _listpage().filters_text(pg),
+        "sorting": lambda pg, name, f: _listpage().sorting_text(pg),
+        # S67-T09: the modules the page imports (SCHEMA_DEPS) with their argument names
+        "deps": lambda pg, name, f: "\n".join(f"{m} as {a or '(no argument)'}" for m, a in _actions().deps(pg)) or "(no SCHEMA_DEPS)"}
+
+
+def _actions():
+    from ..page import actions
+    return actions
+
+
+def _listpage():
+    from ..page import listpage
+    return listpage
 
 # -- dcm ---------------------------------------------------------------------- #
 
@@ -1043,7 +1060,7 @@ def answer(item, topic: str, name: str | None, filters: dict[str, str]) -> str:
     list_topics = {"files", "resource", "columns", "elements", "params", "flows", "rules", "attributes",
                    "handlers", "containers", "stages", "steps", "moves", "members", "operations", "find",
                    "rows", "diff", "methods", "messages", "details", "mixins", "classes", "usings", "regions",
-                   "deps", "sections", "data-sources", "uses", "used-by", "map", "about"}
+                   "deps", "sections", "data-sources", "uses", "used-by", "map", "about", "filters"}
     if filters.get("format") == "json":  # one JSON object is not a list to cut
         return result
     if topic in list_topics or (topic == "resources" and filters.get("culture")):

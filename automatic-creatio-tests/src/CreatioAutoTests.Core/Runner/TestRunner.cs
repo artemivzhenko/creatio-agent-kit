@@ -315,7 +315,16 @@ public sealed class TestRunner
 
         try
         {
-            return await _executor.ExecuteAsync(plan, session, cancellationToken).ConfigureAwait(false);
+            var result = await _executor.ExecuteAsync(plan, session, cancellationToken).ConfigureAwait(false);
+
+            // A login the IIS redirect answered during this case was retried (LoginRetry); the note marks the case.
+            var retried = _backend.TakeRetryNotes().Concat(_authenticator.TakeRetryNotes()).ToArray();
+            if (retried.Length > 0)
+            {
+                result.DevNotes = result.DevNotes.Concat(retried).ToArray();
+            }
+
+            return result;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

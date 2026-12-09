@@ -28,6 +28,50 @@ public sealed class ConfigurationLoaderTests
         Assert.That(error.Message, Does.Contain(loader.Resolve("missing.json")));
     }
 
+    [TestCase("\"example-password\"")]
+    [TestCase("{\"password\":\"example-password\",\"createdContact\":true}")]
+    public void User_passwords_can_be_loaded_from_the_configured_file(string entry)
+    {
+        var loader = WriteExternalUserConfig();
+        File.WriteAllText(loader.Resolve("Configuration/credentials.json"), "{\"UsrTester\":" + entry + "}");
+
+        var environment = loader.Load<EnvironmentConfig>("Configuration/creatio.env.config.json");
+
+        Assert.That(environment.Users.Single().Password, Is.EqualTo("example-password"));
+    }
+
+    [Test]
+    public void A_missing_users_file_names_the_configuration_key()
+    {
+        var loader = WriteExternalUserConfig();
+        var error = Assert.Throws<FileNotFoundException>(
+            () => loader.Load<EnvironmentConfig>("Configuration/creatio.env.config.json"));
+
+        Assert.That(error!.Message, Does.Contain("UsersFile"));
+    }
+
+    [TestCase("{}", "no entry")]
+    [TestCase("{\"UsrTester\":{}}", "no password")]
+    [TestCase("{", "JSON object")]
+    public void An_unusable_users_file_reports_why(string json, string message)
+    {
+        var loader = WriteExternalUserConfig();
+        File.WriteAllText(loader.Resolve("Configuration/credentials.json"), json);
+        var error = Assert.Throws<InvalidOperationException>(
+            () => loader.Load<EnvironmentConfig>("Configuration/creatio.env.config.json"));
+
+        Assert.That(error!.Message, Does.Contain(message));
+    }
+
+    private ConfigurationLoader WriteExternalUserConfig()
+    {
+        var loader = new ConfigurationLoader(_fixtureDirectory);
+        Directory.CreateDirectory(loader.Resolve("Configuration"));
+        File.WriteAllText(loader.Resolve("Configuration/creatio.env.config.json"),
+            """{"UsersFile":"credentials.json","Users":[{"Username":"UsrTester","Password":"@file"}]}""");
+        return loader;
+    }
+
     [Test]
     public void Folders_written_relative_are_relative_to_the_root_not_to_the_working_directory()
     {

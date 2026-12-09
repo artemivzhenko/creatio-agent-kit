@@ -1685,6 +1685,338 @@ def test_add_detail_and_extend_grid_dry_run_write_nothing():
         shutil.rmtree(pkg.parent, ignore_errors=True)
 
 
+# -- S67-T08: a list page's own columns, quick filters, sorting, template elements ------------------------------------- #
+
+LIST = HERE / "fixtures" / "UsrListProbe"  # UsrContract and the two reference list pages: V3 (an 8.3.2 site export), V2 (a kit pilot page)
+LIST_PAGES = ("UsrContractV3_ListPage", "UsrContractV2_ListPage")
+
+
+def _list_copy() -> Path:
+    tmp = Path(tempfile.mkdtemp())
+    shutil.copytree(LIST, tmp / "UsrListProbe")
+    return tmp / "UsrListProbe"
+
+
+def _quiet(argv: list) -> tuple[int, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = main(argv)
+    return code, out.getvalue() + err.getvalue()
+
+
+def test_list_reference_pages_round_trip_byte_identical():
+    for name in LIST_PAGES:
+        page = PageSchema(LIST, name)
+        page.describe()
+        for path, (text, bom) in page.files().items():
+            assert read(path) == ("﻿" if bom else "") + text, f"{name}: {path.name} re-rendered differently"
+
+
+def test_list_columns_replace_the_own_columns_keeping_ids_and_other_ops():
+    from creatio_schemas.page.listpage import list_columns
+    pkg = _list_copy()
+    try:
+        body = pkg / "Schemas" / LIST_PAGES[0] / f"{LIST_PAGES[0]}.js"
+        before = read(body)
+        page = PageSchema(pkg, LIST_PAGES[0])
+        list_columns(page, ["UsrNumber", "UsrStatus", "UsrEndDate"], {"UsrNumber": "No."}, {"UsrEndDate": 140})
+        page.save()
+        page = PageSchema(pkg, LIST_PAGES[0])
+        cols = page.element("DataTable")["values"]["columns"]
+        assert [c["code"] for c in cols] == ["PDS_UsrNumber", "PDS_UsrStatus", "PDS_UsrEndDate"]
+        assert cols[0]["id"] == "e1000001-0001-4000-8000-000000000001" and cols[2]["width"] == 140
+        assert cols[1]["referenceSchemaName"] == "UsrContractStatus" and cols[0]["dataValueType"] == 27
+        attrs = page.attributes["Items"]["viewModelConfig"]["attributes"]
+        assert set(attrs) == {"PDS_UsrNumber", "PDS_UsrStatus", "PDS_UsrEndDate"}
+        assert page.resources.get("LocalizableStrings.PDS_UsrNumber.Value", "en-US") == "No."
+        assert page.resources.get("LocalizableStrings.PDS_UsrStatus.Value", "en-US") == "Status"  # the column's caption
+        assert {"PDS_UsrNumber", "PDS_UsrStatus", "PDS_UsrEndDate"} <= page.own_string_keys() and page.validate() == []
+        text = read(body)
+        for keep in ('"name": "QuickFilterByStatus"', '"name": "MenuItem_ImportFromExcel"', "usr.RunRenewalCheckRequest"):
+            start = before.index(keep)
+            assert before[start - 40:start + 400] in text, f"{keep}: an untouched operation changed"
+    finally:
+        shutil.rmtree(pkg.parent, ignore_errors=True)
+
+
+def test_list_columns_on_a_new_list_page_and_the_refusals():
+    from creatio_schemas.page.listpage import list_columns
+    pkg = _list_copy()
+    try:
+        assert _quiet(["new", str(pkg), "UsrContract_ListPage", "--entity", "UsrContract", "--template", "list"])[0] == 0
+        code, out = _quiet(["list-columns", str(pkg), "UsrContract_ListPage", "--columns", "UsrNumber,UsrOwner",
+                            "--captions", "UsrOwner=Responsible", "--widths", "UsrNumber=90"])
+        assert code == 0 and "2 column(s)" in out, out
+        page = PageSchema(pkg, "UsrContract_ListPage")
+        op = page.element("DataTable")
+        assert op["operation"] == "merge" and op["values"]["columns"][1]["referenceSchemaName"] == "Contact"
+        assert page.resources.get("LocalizableStrings.PDS_UsrOwner.Value", "en-US") == "Responsible"
+        code, out = _quiet(["list-columns", str(pkg), "UsrContract_ListPage", "--columns", "UsrNope"])
+        assert code == 2 and "has no column UsrNope" in out
+        code, out = _quiet(["list-columns", str(pkg), "UsrContract_ListPage", "--columns", "UsrNumber,UsrNumber"])
+        assert code == 2 and "twice" in out
+        assert _quiet(["new", str(pkg), "UsrContract_FormPage", "--entity", "UsrContract", "--fields", "UsrNumber"])[0] == 0
+        try:
+            list_columns(PageSchema(pkg, "UsrContract_FormPage"), ["UsrNumber"])
+            raise AssertionError("a form page was taken for a list page")
+        except ValueError as e:
+            assert "not a list page" in str(e)
+    finally:
+        shutil.rmtree(pkg.parent, ignore_errors=True)
+
+
+def test_quick_filters_lookup_date_registration_and_removal():
+    from creatio_schemas.page.listpage import filters_text
+    pkg = _list_copy()
+    try:
+        name = LIST_PAGES[1]  # already has StatusQuickFilter and AccountQuickFilter registered
+        code, out = _quiet(["add-quick-filter", str(pkg), name, "UsrEndDate", "--caption", "en-US=Ends", "uk-UA=Kinets"])
+        assert code == 0 and "date-range" in out, out
+        page = PageSchema(pkg, name)
+        op = page.element("QuickFilterByUsrEndDate")
+        assert op["parentName"] == "LeftFilterContainerInner" and op["index"] == 4 and op["values"]["config"]["icon"] == "date"
+        assert op["values"]["_filterOptions"]["from"] == "QuickFilterByUsrEndDate_Value"
+        fa = [f["name"] for f in page.attributes["Items"]["modelConfig"]["filterAttributes"]]
+        assert fa[-3:] == ["StatusQuickFilter_Items", "AccountQuickFilter_Items", "QuickFilterByUsrEndDate_Items"] and len(fa) == 7
+        assert page.resources.get("LocalizableStrings.QuickFilterByUsrEndDate_config_caption.Value", "uk-UA") == "Kinets"
+        assert "QuickFilterByUsrEndDate        date-range  UsrEndDate" in filters_text(page)
+        assert _quiet(["remove-quick-filter", str(pkg), name, "UsrEndDate"])[0] == 0  # by the column it filters
+        assert _quiet(["remove-quick-filter", str(pkg), name, "StatusQuickFilter"])[0] == 0  # by its name
+        page = PageSchema(pkg, name)
+        assert not page.has("QuickFilterByUsrEndDate") and not page.has("StatusQuickFilter")
+        fa = [f["name"] for f in page.attributes["Items"]["modelConfig"]["filterAttributes"]]
+        assert "StatusQuickFilter_Items" not in fa and fa[-1] == "AccountQuickFilter_Items"
+        code, out = _quiet(["add-quick-filter", str(pkg), name, "UsrNumber"])
+        assert code == 2 and "lookup or a date" in out
+        code, out = _quiet(["remove-quick-filter", str(pkg), name, "UsrNope"])
+        assert code == 2 and "AccountQuickFilter" in out
+        # a page without filterAttributes of its own: the template's are repeated before the chip's (a merge replaces the array)
+        assert _quiet(["new", str(pkg), "UsrContract_ListPage", "--entity", "UsrContract", "--template", "list"])[0] == 0
+        assert _quiet(["add-quick-filter", str(pkg), "UsrContract_ListPage", "UsrStatus"])[0] == 0
+        page = PageSchema(pkg, "UsrContract_ListPage")
+        assert [f["name"] for f in page.attributes["Items"]["modelConfig"]["filterAttributes"]] == [
+            "FolderTree_active_folder_filter", "Items_PredefinedFilter", "LookupQuickFilterByTag_Items", "SearchFilter_Items",
+            "QuickFilterByUsrStatus_Items"]
+        assert page.element("QuickFilterByUsrStatus")["values"]["config"]["entitySchemaName"] == "UsrContractStatus"
+        assert page.validate() == []
+    finally:
+        shutil.rmtree(pkg.parent, ignore_errors=True)
+
+
+def test_sort_sets_replaces_and_clears():
+    from creatio_schemas.page.listpage import sorting_text
+    pkg = _list_copy()
+    try:
+        name = LIST_PAGES[1]  # sorts by UsrEndDate asc
+        assert sorting_text(PageSchema(pkg, name)) == "Items: UsrEndDate asc"
+        assert _quiet(["sort", str(pkg), name, "UsrStartDate", "desc"])[0] == 0
+        page = PageSchema(pkg, name)
+        assert sorting_text(page) == "Items: UsrStartDate desc"
+        assert page.attributes["Items"]["modelConfig"]["sortingConfig"]["attributeName"] == "ItemsSorting"
+        assert len(page.attributes["Items"]["modelConfig"]["filterAttributes"]) == 6  # the same merge op, its other keys kept
+        assert _quiet(["sort", str(pkg), name, "--none"])[0] == 0
+        assert sorting_text(PageSchema(pkg, name)).startswith("(no sorting")
+        assert _quiet(["sort", str(pkg), name])[0] == 2  # neither a column nor --none
+        assert _quiet(["sort", str(pkg), name, "UsrNope", "asc"])[0] == 2
+        assert _quiet(["sort", str(pkg), LIST_PAGES[0], "UsrEndDate", "desc"])[0] == 0  # a page with no modelConfig merge yet
+        assert sorting_text(PageSchema(pkg, LIST_PAGES[0])) == "Items: UsrEndDate desc"
+    finally:
+        shutil.rmtree(pkg.parent, ignore_errors=True)
+
+
+def test_template_elements_are_addressable_and_listed():
+    from creatio_schemas.page.audit import audit
+    from creatio_schemas.page.listpage import columns_text
+    pkg = _list_copy()
+    try:
+        name = LIST_PAGES[0]
+        assert _quiet(["set-value", str(pkg), name, "AddButton", "caption", "#ResourceString(AddButton_caption)#", "--text", "New contract"])[0] == 0
+        assert _quiet(["set-value", str(pkg), name, "AddButton", "visible", "false"])[0] == 0
+        assert _quiet(["remove", str(pkg), name, "DataImportButton"])[0] == 0
+        page = PageSchema(pkg, name)
+        adds = [op for op in page.view_config_diff if op.get("name") == "AddButton"]
+        assert len(adds) == 1 and adds[0] == {"operation": "merge", "name": "AddButton",
+                                              "values": {"caption": "#ResourceString(AddButton_caption)#", "visible": False}}
+        assert page.view_config_diff[-1] == {"operation": "remove", "name": "DataImportButton"} and page.validate() == []
+        text = page.describe()
+        assert "template ListPageV3Template: DataTable (merge), AddButton (merge), DataImportButton (remove)" in text
+        assert "own: RunRenewalCheckButton, QuickFilterByStatus, QuickFilterByAccount" in text
+        assert _quiet(["remove", str(pkg), name, "DataImportButton"])[0] == 0  # again: still one remove op
+        assert sum(op.get("name") == "DataImportButton" for op in PageSchema(pkg, name).view_config_diff) == 1
+        assert _quiet(["set-value", str(pkg), name, "NoSuchButton", "visible", "false"])[0] == 2
+        assert "PDS_UsrNumber" in columns_text(page) and "DataTable (merge): 7 column(s)" in columns_text(page)
+        assert "list page: DataTable has no columns (pages.py list-columns)" not in audit(page)
+        assert _quiet(["new", str(pkg), "UsrContract_ListPage", "--entity", "UsrContract", "--template", "list"])[0] == 0
+        assert "list page: DataTable has no columns (pages.py list-columns)" in audit(PageSchema(pkg, "UsrContract_ListPage"))
+    finally:
+        shutil.rmtree(pkg.parent, ignore_errors=True)
+
+
+# -- S67-T09: a form's button that calls a service, handlers, deps, attributes, a label, a grid column ------------------ #
+
+def _between(text: str, marker: str) -> str:
+    return re.search(rf"/\*\*{marker}\*/(.*?)/\*\*{marker}\*/", text, re.S).group(1)
+
+
+def test_add_dep_and_add_handler_keep_every_other_byte():
+    pkg = _list_copy()
+    try:
+        name = LIST_PAGES[0]  # a site export with a handler and @creatio-devkit/common as sdk
+        body = pkg / "Schemas" / name / f"{name}.js"
+        before = read(body)
+        code, out = _quiet(["add-dep", str(pkg), name, "@creatio-devkit/common", "other"])
+        assert code == 0 and "as sdk" in out and read(body) == before  # the module is there: its name, nothing written
+        fn = pkg.parent / "fn.js"
+        fn.write_text("async (request, next) => {\n\trequest.$context.UsrSeen = true;\n\treturn next?.handle(request);\n}\n", encoding="utf-8")
+        assert _quiet(["add-handler", str(pkg), name, "crt.HandleViewModelInitRequest", "--from", str(fn)])[0] == 0
+        after = read(body)
+        old_handlers, new_handlers = _between(before, "SCHEMA_HANDLERS"), _between(after, "SCHEMA_HANDLERS")
+        assert new_handlers.startswith(old_handlers[:old_handlers.rstrip().rfind("}") + 1] + ",\n\t\t\t{\n\t\t\t\trequest: \"crt.HandleViewModelInitRequest\",")  # the export is LF
+        assert after.replace(new_handlers, "") == before.replace(old_handlers, "")  # only the handlers section changed
+        page = PageSchema(pkg, name)
+        assert [r for r, _ in page.handlers()] == ["usr.RunRenewalCheckRequest", "crt.HandleViewModelInitRequest"]
+        case = pkg.parent / "case.json"
+        case.write_text(json.dumps({"attributes": {}, "expect": {"attributes": {"UsrSeen": True}}}), encoding="utf-8")
+        assert _quiet(["run-handler", str(pkg), name, "crt.HandleViewModelInitRequest", "--case", str(case)])[0] == 0
+        code, out = _quiet(["add-handler", str(pkg), name, "crt.HandleViewModelInitRequest", "--from", str(fn)])
+        assert code == 2 and "already handles" in out
+        # a page with no deps: both arrays written
+        form = copy()
+        try:
+            assert _quiet(["add-dep", str(form), "UsrOrder_FormPage", "@creatio-devkit/common", "sdk"])[0] == 0
+            text = read(form / "Schemas" / "UsrOrder_FormPage" / "UsrOrder_FormPage.js")
+            assert '/**SCHEMA_DEPS*/["@creatio-devkit/common"]/**SCHEMA_DEPS*/' in text and "/**SCHEMA_ARGS*/(sdk)/**SCHEMA_ARGS*/" in text
+            assert _quiet(["add-dep", str(form), "UsrOrder_FormPage", "@creatio-devkit/flows", "sdk"])[0] == 2  # the name is taken
+            assert _quiet(["add-handler", str(form), "UsrOrder_FormPage", "usr.FirstRequest", "--from", str(fn)])[0] == 0
+            assert [r for r, _ in PageSchema(form, "UsrOrder_FormPage").handlers()] == ["usr.FirstRequest"]
+        finally:
+            shutil.rmtree(form.parent, ignore_errors=True)
+    finally:
+        shutil.rmtree(pkg.parent, ignore_errors=True)
+
+
+def test_set_attribute_add_label_and_grid_column():
+    pkg = _list_copy()
+    try:
+        name = LIST_PAGES[1]  # declares UsrCanAppend with a value
+        assert _quiet(["set-attribute", str(pkg), name, "UsrCanAppend", "--value", "true"])[0] == 0
+        assert _quiet(["set-attribute", str(pkg), name, "UsrNote", "--value", '"draft"'])[0] == 0
+        assert _quiet(["set-attribute", str(pkg), name, "UsrBad", "--value", "draft"])[0] == 2  # not JSON
+        page = PageSchema(pkg, name)
+        assert page.attributes["UsrCanAppend"] == {"value": True} and page.attributes["UsrNote"] == {"value": "draft"}
+        assert sum("UsrCanAppend" in (op.get("values") or {}) for op in page.section("SCHEMA_VIEW_MODEL_CONFIG_DIFF").value) == 1
+        assert _quiet(["grid-column", str(pkg), name, "DataTable", "UsrNumber", "--editable", "--width", "90"])[0] == 0
+        assert _quiet(["grid-column", str(pkg), name, "DataTable", "PDS_UsrStatus", "--readonly", "--caption", "en-US=State"])[0] == 0
+        page = PageSchema(pkg, name)
+        cols = {c["code"]: c for c in page.element("DataTable")["values"]["columns"]}
+        assert "readonly" not in cols["PDS_UsrNumber"] and cols["PDS_UsrNumber"]["width"] == 90 and cols["PDS_UsrStatus"]["readonly"] is True
+        assert page.resources.get("LocalizableStrings.PDS_UsrStatus.Value", "en-US") == "State"
+        code, out = _quiet(["grid-column", str(pkg), name, "DataTable", "UsrNope", "--readonly"])
+        assert code == 2 and "PDS_UsrOwner" in out
+        code, out = _quiet(["grid-column", str(pkg), name, "NoGrid", "UsrNumber", "--readonly"])
+        assert code == 2 and "list-columns" in out
+        form = copy()
+        try:
+            assert _quiet(["add-label", str(form), "UsrOrder_FormPage", "UsrHintLabel", "--text", "en-US=Approve when ready",
+                           "--style", "caption"])[0] == 0
+            page = PageSchema(form, "UsrOrder_FormPage")
+            label = page.element("UsrHintLabel")
+            assert label["values"]["type"] == "crt.Label" and label["values"]["labelType"] == "caption"
+            assert label["values"]["caption"] == "#ResourceString(UsrHintLabel_caption)#" and label["parentName"] == "SideAreaProfileContainer"
+            assert "UsrHintLabel_caption" in page.own_string_keys() and page.validate() == []
+            assert _quiet(["add-label", str(form), "UsrOrder_FormPage", "UsrHintLabel", "--text", "en-US=x"])[0] == 2
+            assert _quiet(["add-label", str(form), "UsrOrder_FormPage", "UsrOther", "--text", "x"])[0] == 2  # no culture
+        finally:
+            shutil.rmtree(form.parent, ignore_errors=True)
+    finally:
+        shutil.rmtree(pkg.parent, ignore_errors=True)
+
+
+def test_add_button_with_a_service_runs_in_the_handler_harness():
+    form = copy()
+    try:
+        page_dir = form / "Schemas" / "UsrOrder_FormPage"
+        code, out = _quiet(["add-button", str(form), "UsrOrder_FormPage", "UsrApproveButton", "--caption", "en-US=Approve",
+                            "--style", "primary", "--service", "UsrOrderService/Approve", "--param", "orderId=$Id", "number=$UsrNumber",
+                            "status=$UsrStatus.value", "force=true", "--confirm", "Comment", "--refresh", "--visible-when", "UsrCanApprove"])
+        assert code == 0 and "POST /rest/UsrOrderService/Approve" in out, out
+        page = PageSchema(form, "UsrOrder_FormPage")
+        button = page.element("UsrApproveButton")["values"]
+        assert button["clicked"] == {"request": "usr.UsrApproveButtonRequest"} and button["visible"] == "$UsrCanApprove"
+        assert button["color"] == "primary" and page.element("UsrApproveButtonInput")["values"]["control"] == "$UsrApproveButtonComment"
+        assert page.attributes["UsrApproveButtonComment"] == {"value": ""}
+        assert {"UsrApproveButton_caption", "UsrApproveButtonInput_label", "UsrApproveButton_required"} <= page.own_string_keys()
+        assert page.validate() == []
+        src = dict(page.handlers())["usr.UsrApproveButtonRequest"]
+        assert 'post("/rest/UsrOrderService/Approve", {orderId: (await context.Id), number: (await context.UsrNumber), ' \
+               'status: (await context.UsrStatus)?.value, force: true, comment})' in src
+        assert "/*CONFIRM*/" not in src and 'dataSourceName: "PDS"' in src
+        strings = {"Strings": {"UsrApproveButton_required": "Fill in Comment first."}}
+        base = {"Id": "5d2a1c3e-0000-4000-8000-000000000001", "UsrNumber": "N-1", "UsrStatus": {"value": "5d2a1c3e-0000-4000-8000-000000000002"},
+                "Resources": strings}
+        url = "POST /rest/UsrOrderService/Approve"
+        cases = [
+            {"name": "no comment: refused in the page", "attributes": {**base, "UsrApproveButtonComment": " "},
+             "expect": {"requests": [{"type": "crt.ShowDialogRequest", "dialogConfig": {"data": {"message": "Fill in Comment first.",
+                                                                                                     "actions": [{"key": "OK", "config": {"color": "primary", "caption": "OK"}}]}}}]}},
+            {"name": "approved: comment cleared, record reloaded", "attributes": {**base, "UsrApproveButtonComment": "fine"},
+             "http": {url: {"status": 200, "body": {"success": True}}},
+             "expect": {"attributes": {"UsrApproveButtonComment": ""},
+                        "requests": [{"type": "http", "url": "/rest/UsrOrderService/Approve",
+                                      "body": {"orderId": base["Id"], "number": "N-1", "status": base["UsrStatus"]["value"], "force": True, "comment": "fine"}},
+                                     {"type": "crt.LoadDataRequest", "dataSourceName": "PDS"}]}},
+            {"name": "refused with 409: the reason shown", "attributes": {**base, "UsrApproveButtonComment": "fine"},
+             "http": {url: {"status": 409, "body": {"error": "The order is not a draft."}}},
+             "expect": {"attributes": {"UsrApproveButtonComment": "fine"},
+                        "requests": [{"type": "http"}, {"type": "crt.ShowDialogRequest", "dialogConfig": {"data": {
+                            "message": "The order is not a draft.", "actions": [{"key": "OK", "config": {"color": "primary", "caption": "OK"}}]}}}]}},
+            {"name": "an HTML fault page: the status shown", "attributes": {**base, "UsrApproveButtonComment": "fine"},
+             "http": {url: {"status": 400, "body": "<html><title>Request Error</title></html>"}},
+             "expect": {"requests": [{"type": "http"}, {"type": "crt.ShowDialogRequest", "dialogConfig": {"data": {"message": "The call failed (400).", "actions": [{"key": "OK", "config": {"color": "primary", "caption": "OK"}}]}}}]}},
+            {"name": "a body that is a JSON string", "attributes": {**base, "UsrApproveButtonComment": "fine"},
+             "http": {url: {"status": 200, "body": "{\"error\": \"Closed.\"}"}},
+             "expect": {"requests": [{"type": "http"}, {"type": "crt.ShowDialogRequest"}]}},
+        ]
+        case = form.parent / "cases.json"
+        case.write_text(json.dumps(cases), encoding="utf-8")
+        code, out = _quiet(["run-handler", str(form), "UsrOrder_FormPage", "usr.UsrApproveButtonRequest", "--case", str(case)])
+        assert code == 0 and out.count("ok") >= 5, out
+        # a plain button (no service), and the refusals
+        code, out = _quiet(["add-button", str(form), "UsrOrder_FormPage", "UsrPlainButton", "--caption", "en-US=Plain"])
+        assert code == 0 and "no handler" in out
+        assert "usr.UsrPlainButtonRequest" not in dict(PageSchema(form, "UsrOrder_FormPage").handlers())
+        assert _quiet(["add-button", str(form), "UsrOrder_FormPage", "UsrBadButton", "--caption", "en-US=Bad", "--refresh"])[0] == 2
+        assert _quiet(["add-button", str(form), "UsrOrder_FormPage", "UsrBadButton", "--caption", "en-US=Bad", "--service", "NoMethod"])[0] == 2
+        # without --param the record id is sent; without --confirm no input
+        assert _quiet(["add-button", str(form), "UsrOrder_FormPage", "UsrRenewButton", "--caption", "en-US=Renew",
+                       "--service", "UsrOrderService/Renew"])[0] == 0
+        page = PageSchema(form, "UsrOrder_FormPage")
+        src = dict(page.handlers())["usr.UsrRenewButtonRequest"]
+        assert '{recordId: (await context.Id)})' in src and "comment" not in src and "LoadDataRequest" not in src
+        assert not page.has("UsrRenewButtonInput") and read(page_dir / "UsrOrder_FormPage.js").count("@creatio-devkit/common") == 1
+    finally:
+        shutil.rmtree(form.parent, ignore_errors=True)
+
+
+def test_audit_flags_money_arithmetic_in_a_handler():
+    from creatio_schemas.page.audit import audit
+    form = copy()
+    try:
+        fn = form.parent / "fn.js"
+        fn.write_text("async (request, next) => {\n\tconst total = (await request.$context.UsrQuantity) * (await request.$context.UsrPrice);\n"
+                      "\trequest.$context.UsrAmount = Math.round(total * 100) / 100;\n\treturn next?.handle(request);\n}\n", encoding="utf-8")
+        assert _quiet(["add-handler", str(form), "UsrOrder_FormPage", "crt.HandleViewModelAttributeChangeRequest", "--from", str(fn)])[0] == 0
+        lines = audit(PageSchema(form, "UsrOrder_FormPage"))
+        assert any(line.startswith("money arithmetic in a page: handler crt.HandleViewModelAttributeChangeRequest") for line in lines), lines
+        plain = form.parent / "plain.js"
+        plain.write_text("async (request, next) => {\n\trequest.$context.UsrCount = Math.round(request.$context.UsrRaw);\n\treturn next?.handle(request);\n}\n",
+                         encoding="utf-8")
+        assert _quiet(["add-handler", str(form), "UsrOrder_FormPage", "usr.CountRequest", "--from", str(plain)])[0] == 0
+        assert sum(line.startswith("money arithmetic") for line in audit(PageSchema(form, "UsrOrder_FormPage"))) == 1
+    finally:
+        shutil.rmtree(form.parent, ignore_errors=True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         fn()

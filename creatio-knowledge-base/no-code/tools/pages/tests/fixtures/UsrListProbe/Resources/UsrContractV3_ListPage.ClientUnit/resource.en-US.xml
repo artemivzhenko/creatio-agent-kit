@@ -1,0 +1,11 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Resources Culture="en-US">
+	<Group Type="String">
+		<Items>
+			<Item Name="Caption" Value="Contracts list page" />
+			<Item Name="LocalizableStrings.QuickFilterByAccount_config_caption.Value" Value="Account" />
+			<Item Name="LocalizableStrings.QuickFilterByStatus_config_caption.Value" Value="Status" />
+			<Item Name="LocalizableStrings.RunRenewalCheckButton_caption.Value" Value="Run renewal check" />
+		</Items>
+	</Group>
+</Resources>

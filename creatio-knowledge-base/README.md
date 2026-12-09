@@ -1,23 +1,23 @@
 # Creatio knowledge base
 
-A curated collection of **177 Creatio development recipes** — Classic UI (7.x), Freedom UI
+A curated collection of **192 Creatio development recipes** — Classic UI (7.x), Freedom UI
 (8.x), C# backend and SQL — plus copyable project templates for Freedom UI and Mobile
 modules, a C# style guide, **a no-code layer** (13 clio block skills with a reference page for
 each of its 261 commands, and 17 Python toolkits that build business processes, rules, objects,
 pages, cases, data bindings and SQL scripts as package files), **a describe layer** that answers
 questions about a package - what it holds, what a schema is, who depends on it, what changed -
-without reading the files, and an MCP server that gives an AI assistant all of it as 66 tools.
-Four agent skills (Claude Code, Codex CLI, GitHub Copilot CLI) turn the tools into roles: an **author** that builds a task and a
+without reading the files, and an MCP server that gives an AI assistant all of it as 29 tools (68 with `KB_TOOLS=flat`).
+Eight agent skills (Claude Code, Codex CLI, GitHub Copilot CLI) turn the tools into roles: an **author** that builds a task and a
 **tester** that proves it, under one task-folder contract.
 
 | Area | Entries |
 | --- | --- |
 | Frontend — Classic UI (7.x) | 61 |
-| Frontend — Freedom UI (8.x) | 44 |
-| Backend — C# | 65 |
-| Backend — SQL (PostgreSQL) | 4 |
+| Frontend — Freedom UI (8.x) | 50 |
+| Backend — C# | 73 |
+| Backend — SQL (PostgreSQL) | 5 |
 | Module templates — Freedom UI component and request handlers, Mobile SDK module | 3 |
-| **Code recipes** | **177** |
+| **Code recipes** | **192** |
 | clio — block skills with verified traps | 13 |
 | clio — command reference (generated from clio's docs) | 261 |
 | Tools — one README per package toolkit, searchable as area `Tools` | 17 |
@@ -53,7 +53,7 @@ python agent_setup.py            # --dry-run prints the commands instead; --agen
 
 Requires Python 3.10+ and at least one agent CLI: Claude Code, Codex CLI or GitHub Copilot CLI. Works on
 Windows, macOS and Linux. The script creates the MCP server's virtual environment, registers `creatio-kb`
-(and `creatio-tests`) with every agent it finds at user scope, copies the four skills into the agent's
+(and `creatio-tests`) with every agent it finds at user scope, copies the skills into the agent's
 personal skills folder, and installs the general tooling used alongside it:
 
 | Tool | Kind | Purpose |
@@ -86,7 +86,7 @@ counter-intuitive in ways that cost hours:
 Writing this from memory produces code that looks right and fails silently. The recipes
 pin down the shape that actually works.
 
-The second problem is context: 177 files do not fit in a model's context window, and
+The second problem is context: 192 files do not fit in a model's context window, and
 loading them wholesale wastes it. Hence the MCP server — the assistant searches for the
 one recipe it needs.
 
@@ -97,21 +97,23 @@ CREATIO_CODE_STYLE.md          C# style and architecture guide, served by get_co
 CREATIO_FRONTEND_CODE_STYLE.md client style guide (Classic UI, Freedom UI, remote modules, mobile), get_code_style(guide="frontend")
 ../agent_setup.py              one-command setup of the MCP servers, the skills and companion tooling for Claude Code, Codex and Copilot
 code/Frontend/ClassicUI/  61   Creatio 7.x — diff, methods, Terrasoft.*
-code/Frontend/FreedomUI/  44   Creatio 8.x — viewConfigDiff, handlers, crt.*, @creatio-devkit
+code/Frontend/FreedomUI/  50   Creatio 8.x — viewConfigDiff, handlers, crt.*, @creatio-devkit
 code/Frontend/RemoteModule/ 2   Freedom UI remote module: view element, request handlers — recipes + template/
 code/Frontend/Mobile/      1   Creatio Mobile SDK handler module — recipe + template/
-code/Backend/C#/          65   ESQ, Select/Insert/Update, event listeners, web services, processes, files, unit tests
-code/Backend/SQL/          4   PostgreSQL diagnostic queries
+code/Backend/C#/          73   ESQ, Select/Insert/Update, event listeners, web services, processes, files, unit tests, rules under parallel writes, refusals with a status
+code/Backend/SQL/          5   PostgreSQL diagnostic queries
 no-code/                       clio for agents: clio-*/SKILL.md per block, reference/<command>.md, tools/sync_clio_docs.py
 no-code/tools/                 the package toolkits (creatio.py front door, creatio_schemas/ library, <tool>/<tool>.py CLIs,
                                describe/ the describe layer, env/ the environment layer, push/, scaffold/, project.py)
 mcp-server/                    the MCP server: recipe search, the describe layer, push and environment tools
 skill/creatio-kb/              agent skill: the habit of consulting the KB and the describe tools before writing
 skill/creatio-loop/            the author/dev/tester contract: the task folder, project.json, the schema lock, proof tiers
-skill/creatio-author/          the author role (the orchestrator): questions, plan.md with acceptance criteria, impact; spawns the dev and the tester, reviews both
+skill/creatio-author/          the author role (the orchestrator): questions, plan.md with acceptance criteria, impact; does the dev's and the tester's work itself by default, spawns them as subagents for a large table or a second site, reviews both
 skill/creatio-dev/             the dev role: builds plan.md's artifacts with the toolkits, pushes, probes, runs the unit tests, fixes the report rows
 skill/creatio-tester/          the tester role: preflight, map, tests of every tier, evidence, the report
 skill/creatio-merge/           the layer merge of objects as one procedure: plan, backup, tests, snapshots, merge, push, verify, tests, report
+skill/creatio-architecture/    package layers: which level and package an artifact goes to, the layer gate, aligning a workspace
+skill/creatio-standards/       the development standard: naming, the task key, the data model, processes, the review checklist
 ```
 
 Each area is split into topic folders. Both UI areas use the same vocabulary wherever the
@@ -163,7 +165,7 @@ whole or one section at a time.
 
 ## Using it with an AI assistant
 
-The MCP server gives the assistant 66 tools in three groups.
+The MCP server gives the assistant 29 tools (68 with `KB_TOOLS=flat`; the tables below show the main flat names, not all 68; [mcp-server/README.md](mcp-server/README.md) is the full list and maps each name to its family) in three groups.
 
 Recipes:
 
@@ -212,7 +214,7 @@ The environment, through a clio environment name, never a private script:
 | `env_call(env, method, path, body?)` | a service or OData call with login and CSRF |
 | `find_record(env, id, ...)`, `record_context(env, entity, id, ...)` | which table holds an Id; a record with its lookups named and its details |
 | `run_process(env, process, params?, results?)`, `process_runs(env, process?, record?, ...)`, `process_error(env, log_id)` | start a process and read its log; what ran around a record's changes; one run's error without stack frames |
-| `run_tests(env, category?, test?)`, `review_download(package, keep?)`, `precommit_check(workspace)` | the in-Creatio tests with counts and the stale-dll warning; a pulled package sorted against HEAD; staged files that must not be committed |
+| `review_download(package, keep?)`, `precommit_check(workspace)` | a pulled package sorted against HEAD; staged files that must not be committed |
 | `role_members`, `user_roles`, `role_diff`, `sys_setting` | role membership (nested roles included) and a setting across environments and bindings |
 | `push_package(package, env, ...)` | install in one command: IsChanged cleared, push-pkg, compilation log, probes of the changed items |
 | `ci_check`, `ci_hierarchy`, `ci_lint`, `ci_build`, `ci_deploy`, `ci_push_all` | the kit's CI pipeline from an agent: the package rules, the install order with the dependency report, the localization and process checks, the build artifact, the deploy of several packages (push, compile, restart, Redis), the push alone with a retry of the failed ones |
@@ -239,12 +241,12 @@ assistant reach for it. `agent_setup.py` copies it into the agent's personal ski
 
 ## The author/tester loop
 
-Three more skills in [skill/](skill/) make two agents work a task against each other without a
+Four more skills in [skill/](skill/) make two agents work a task against each other without a
 human in between: [creatio-loop](skill/creatio-loop/SKILL.md) is the contract - a task folder
 whose files are the protocol (`task.md`, `questions.md`, `plan.md` with acceptance criteria and an
 `## Impact` table, `schemas.json` as the lock between tasks, `report-N.md`, `success-report.md`,
 `failed.md`), `project.json` with the environment and the package, the proof tiers (unit, probe,
-backend over OData, process case, UI case); [creatio-author](skill/creatio-author/SKILL.md) plans and runs the loop with the dev and the tester as subagents, [creatio-dev](skill/creatio-dev/SKILL.md) builds,
+backend over OData, process case, UI case); [creatio-author](skill/creatio-author/SKILL.md) plans and runs the loop (one session by default; the dev and the tester as subagents for a large table or a second site), [creatio-dev](skill/creatio-dev/SKILL.md) builds,
 builds with the toolkits, pushes and probes; [creatio-tester](skill/creatio-tester/SKILL.md)
 reads the plan and `schema_diff`, writes a test of the right tier for every criterion in the
 sibling test framework (`automatic-creatio-tests`, its `creatio-tests` MCP server), keeps the

@@ -964,6 +964,31 @@ def test_mutations_through_call_and_run_process_never_run_twice():
     assert json.loads(open_transport(Clio({"ok": True}), "clio").call("POST", "x").output) == {"ok": True}
 
 
+def test_the_transport_map_names_the_direct_operations():
+    from creatio_schemas.transport import ClioTransport, DirectTransport, OPERATIONS, open_transport, transport_map
+
+    assert set(transport_map(given="direct").values()) == {"direct"} and set(transport_map().values()) == {"clio"}
+    with tempfile.TemporaryDirectory() as tmp:
+        project = Path(tmp) / "project.json"
+        project.write_text(json.dumps({"environment": {"transport": {"default": "clio", "SysPackage": "direct", "restart": "direct"}}}), encoding="utf-8")
+        assert {op for op, k in transport_map(project).items() if k == "direct"} == {"SysPackage", "restart"}
+        site = open_transport(FakeClio(), project=project, environment=lambda: None)
+        assert isinstance(site, DirectTransport) and site.operations == {"SysPackage", "restart"}
+        project.write_text(json.dumps({"environment": {"transport": {"SysPackages": "direct"}}}), encoding="utf-8")
+        try:
+            transport_map(project)
+            raise AssertionError("an unknown operation must be refused")
+        except ValueError as e:
+            assert "SysPackages" in str(e) and all(op in str(e) for op in OPERATIONS)
+        project.write_text(json.dumps({"environment": {"transport": {"default": "ftp"}}}), encoding="utf-8")
+        try:
+            transport_map(project)
+            raise AssertionError("an unknown kind must be refused")
+        except ValueError as e:
+            assert "clio, direct" in str(e)
+    assert isinstance(open_transport(FakeClio(), "clio"), ClioTransport)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         fn()

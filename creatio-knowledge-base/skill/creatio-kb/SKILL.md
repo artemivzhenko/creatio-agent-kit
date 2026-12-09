@@ -91,7 +91,7 @@ package or in Custom, or a push whose changes are not visible - `schema_layers`;
 `process("runs", record=)`; what my edit changed - `diff("schema")`; which lookup value or schema a GUID is -
 `find("uid")`, which lookup holds a status - `find("lookups")`; the rows a lookup holds on the site - `records("lookup")`;
 records of an object with their lookups named - `records("sample")`; text inside schemas - `find("text")`; a column's writers
-- `uses("sets")` (when it lands). A process script body is changed with `proc.py script set`, never by a patch over
+- `uses("sets")`. A process script body is changed with `proc.py script set`, never by a patch over
 the JSON. SQL is for what no tool answers, and a writing statement needs `write=true`. A platform behaviour you are not
 sure of (publish, layers, `IsChanged`, roles, OData paths, Classic DOM) is in `recipe("get", "platform-facts")`, one
 id per fact, with what is not verified at the end.

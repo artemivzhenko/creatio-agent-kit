@@ -11,9 +11,12 @@ only). Every query is in the README.
 
 from __future__ import annotations
 
+import json
+import secrets
+import uuid
 from pathlib import Path
 
-from .records import guid, local_time, names_of, quote
+from .records import GUID_RE, guid, local_time, names_of, quote
 
 USER = 4  # SysAdminUnit.SysAdminUnitTypeValue of a user
 KINDS = {0: "organization", 1: "division", 2: "manager", 4: "user", 6: "functional role"}
@@ -264,3 +267,94 @@ def render_setting(answer: dict) -> str:
     if answer["workspace"] and not answer["bindings"]:
         lines.append("  (no data binding of the workspace carries this setting)")
     return "\n".join(lines)
+
+# -- users: created and removed through the platform's own endpoints ------------------------------------------------
+
+ALL_EMPLOYEES = "a29a3ba5-4b0d-de11-9a51-005056c00008"
+USER_TYPE = "472e97c7-6bd7-df11-9b2a-001d60e938c6"  # SysAdminUnitType lookup row "User"
+ADMIN_SERVICE = "rest/AdministrationService/"
+
+
+def resolve_role(env, role: str) -> str:
+    """The Id of a role given as an Id or a name; an unknown or ambiguous name stops with the candidates."""
+    if GUID_RE.fullmatch(role):
+        return role.lower()
+    rows = env.sql(f'select "Id", "Name" from "SysAdminUnit" where "SysAdminUnitTypeValue" <> {USER} and "Name" ilike {quote("%" + role + "%")}')
+    exact = [r for r in rows if r["Name"].lower() == role.lower()]
+    if len(exact) == 1:
+        return str(exact[0]["Id"]).lower()
+    raise KeyError(f"no role {role!r} (SysAdminUnit.Name); candidates: " + (", ".join(sorted(r["Name"] for r in rows)) or "none"))
+
+
+def licence_rows(env, licence: str | None, like: str | None) -> list[dict]:
+    """The `SysLicUser` rows to write, as {SysLicPackageId, Source}: the ones of user `like`, or one per package named `licence`."""
+    if like:
+        unit = find_user(env, like)
+        return [{"SysLicPackageId": str(r["SysLicPackageId"]), "Source": r.get("Source") or 0}
+                for r in env.sql(f'select "SysLicPackageId", "Source" from "SysLicUser" where "SysUserId" = {quote(guid(unit["Id"]))} and "Active"')]
+    if licence:
+        rows = env.sql(f'select "Id", "Name" from "SysLicPackage" where "Name" ilike {quote("%" + licence + "%")}')
+        exact = [r for r in rows if r["Name"].lower() == licence.lower()] or rows
+        if len(exact) != 1:
+            raise KeyError(f"licence {licence!r} matches {len(exact)} SysLicPackage rows; candidates: " + (", ".join(sorted(r["Name"] for r in rows)) or "none"))
+        return [{"SysLicPackageId": str(exact[0]["Id"]), "Source": 0}]
+    return []
+
+
+def _users_file(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
+
+
+def add_user(env, login: str, roles: list[str], password_file: Path, contact: str | None = None, licence: str | None = None,
+             like: str | None = None, dry_run: bool = False) -> list[str]:
+    """Creates the Contact, the user (`AdministrationService/UpdateOrCreateUser`, which hashes the password), its roles
+    (`AddUserRoles`) and its `SysLicUser` rows; the secret goes only to `password_file`. Returns the steps done (or planned)."""
+    if env.sql(f'select 1 as "x" from "SysAdminUnit" where "Name" = {quote(login)}'):
+        raise ValueError(f"{login!r} already exists (SysAdminUnit.Name)")
+    role_ids = [rid for rid in dict.fromkeys(resolve_role(env, r) for r in roles) if rid != ALL_EMPLOYEES]
+    lics = licence_rows(env, licence, like)
+    steps = [f"contact {contact or login}", f"user {login} (UpdateOrCreateUser)", f"roles {len(role_ids)} (AddUserRoles)", f"licence rows {len(lics)}"]
+    if dry_run:
+        return ["dry run: " + s for s in steps]
+    users = _users_file(password_file)
+    entry = users.get(login)
+    password = (entry.get("password") if isinstance(entry, dict) else entry) or secrets.token_urlsafe(12)
+    contact_id, user_id = str(uuid.uuid4()), str(uuid.uuid4())
+    users[login] = {"password": password, "contactId": contact_id, "createdContact": True, "userId": user_id}
+    password_file.parent.mkdir(parents=True, exist_ok=True)
+    password_file.write_text(json.dumps(users, indent=2), encoding="utf-8")  # before the call: a half-made user keeps its secret
+    env.odata_insert("Contact", {"Id": contact_id, "Name": contact or login})
+    body = {"Id": user_id, "Name": login, "Contact": contact_id, "SysAdminUnitType": USER_TYPE, "ConnectionType": 0, "Active": True, "UserPassword": password}
+    _need(env.call_service(ADMIN_SERVICE + "UpdateOrCreateUser", {"roleId": ALL_EMPLOYEES, "jsonObject": json.dumps(body)}), "UpdateOrCreateUser")
+    if role_ids:
+        _need(env.call_service(ADMIN_SERVICE + "AddUserRoles", {"roleIds": json.dumps(role_ids), "userId": user_id}), "AddUserRoles")
+    for row in lics:
+        env.sql_exec('insert into "SysLicUser" ("Id", "SysLicPackageId", "SysUserId", "Active", "Source") values '
+                     f"({quote(str(uuid.uuid4()))}, {quote(row['SysLicPackageId'])}, {quote(user_id)}, true, {int(row['Source'])})")
+    return steps
+
+
+def _need(r, what: str):
+    if not r.ok:
+        raise RuntimeError(f"{what}: HTTP {r.status} {r.text[:200]}")
+    return r
+
+
+def remove_user(env, login: str, password_file: Path | None = None) -> list[str]:
+    """Deletes the rows `add_user` wrote; the contact only when the password file says the tool created it."""
+    rows = env.sql(f'select "Id", "ContactId" from "SysAdminUnit" where "Name" = {quote(login)} and "SysAdminUnitTypeValue" = {USER}')
+    if not rows:
+        raise KeyError(f"no user {login!r} (SysAdminUnit.Name)")
+    uid = guid(str(rows[0]["Id"]))
+    users = _users_file(password_file) if password_file else {}
+    entry = users.get(login)
+    contact = entry.get("contactId") if isinstance(entry, dict) and entry.get("createdContact") else None
+    for table, col in (("SysLicUser", "SysUserId"), ("SysUserInRole", "SysUserId"), ("SysAdminUnitInRole", "SysAdminUnitId")):
+        env.sql_exec(f'delete from "{table}" where "{col}" = {quote(uid)}')
+    env.sql_exec(f'delete from "SysAdminUnit" where "Id" = {quote(uid)}')
+    if contact:
+        env.sql_exec(f'delete from "Contact" where "Id" = {quote(guid(contact))}')
+    if entry is not None:
+        users.pop(login)
+        password_file.write_text(json.dumps(users, indent=2), encoding="utf-8")
+    return ["user rows deleted", "contact deleted" if contact else "contact kept (not created by add-user)"]

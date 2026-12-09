@@ -67,6 +67,9 @@ public sealed class TestCaseResult
     /// <summary>One line per dev-only action (<c>seed</c>, <c>fire-timer</c>) the case took; the text report prints them.</summary>
     public IReadOnlyList<string> DevNotes { get; set; } = Array.Empty<string>();
 
+    /// <summary>Whether a login of the case met the IIS redirect after a restart and was retried (a <c>login retried:</c> note); the report says <c>PASS (login retried)</c>.</summary>
+    public bool LoginRetried => DevNotes.Any(n => n.StartsWith("login retried:", StringComparison.Ordinal));
+
     /// <summary>Screenshot of the page at the first failed command, or null.</summary>
     public string? Screenshot { get; set; }
 

@@ -125,7 +125,7 @@ public sealed class TextReportWriter : IReportWriter
 
         foreach (var testCase in result.Cases)
         {
-            builder.AppendLine((testCase.Success ? "PASS  " : "FAIL  ") + testCase.Name +
+            builder.AppendLine((testCase.Success ? testCase.LoginRetried ? "PASS (login retried)  " : "PASS  " : "FAIL  ") + testCase.Name +
                                "   (" + testCase.Duration.TotalSeconds.ToString("0.00") + "s)" + Labels(testCase));
 
             if (!testCase.IsValid)
