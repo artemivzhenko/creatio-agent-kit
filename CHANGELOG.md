@@ -19,8 +19,12 @@ Stories S64, S65, S67 and the tails of S53-S57 closed; S32, S53 T03-T05, S56 T06
 ### Knowledge
 - 13 facts: who may start a process and the process-start right, rights refusals over OData and DataService, the OData
   right per role, parallel writes without a transaction, the 302 after a restart, section visibility rows, the timer zone,
-  test users (S67). 183 fact records, 169 verified.
-- Two recipes: refusing a service call with a status and a reason; enforcing a rule over several rows under parallel writes (192 recipes).
+  test users (S67). 185 fact records, 171 verified (with the two of pull request 1).
+- Two recipes: refusing a service call with a status and a reason; enforcing a rule over several rows under parallel writes (194 recipes with the two SQL recipes of pull request 1).
+- Rights definitions by package SQL script (pull request 1, HubertPacia): two PostgreSQL recipes that write column
+  rules (`SysEntitySchemaColumnRight`) and default record rules (`SysEntitySchemaRecordDefRight`) per object, facts
+  P-3.19 and P-3.20 (8.3.4), the standards skill narrowed to "no record right by SQL", `objects.py set` with
+  repeated `--on`/`--off` adding up.
 - `SECURITY.md` and `THREAT-MODEL.md` final: MIT, fully open, GitHub private vulnerability reporting, 7 / 14 / 90 days (S56-T07).
 
 ### Toolkits and the dev DSL

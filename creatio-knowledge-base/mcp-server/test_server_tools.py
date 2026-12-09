@@ -1707,9 +1707,10 @@ print(json.dumps(schema))
 
 def test_ten_knowledge_base_questions_return_their_fact_ids():
     import kb_score
-    questions = {q[0]: q for q in kb_score.load(Path(__file__).resolve().parent.parent.parent / "dev" / "benchmark" / "kb-questions.md")}
-    if not questions:  # the kitchen (dev/) is gitignored: a clone without it has no question file
+    path = Path(__file__).resolve().parent.parent.parent / "dev" / "benchmark" / "kb-questions.md"
+    if not path.exists():  # the kitchen (dev/) is gitignored: a clone without it has no question file
         return
+    questions = {q[0]: q for q in kb_score.load(path)}
     for qid in ("Q03", "Q04", "Q06", "Q12", "Q16", "Q17", "Q19", "Q22", "Q26", "Q28"):
         _, kind, question, expect = questions[qid]
         fact_ids, recipes, _ = kb_score.ask(question)

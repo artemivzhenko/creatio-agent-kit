@@ -1,6 +1,6 @@
 # Creatio knowledge base
 
-A curated collection of **192 Creatio development recipes** — Classic UI (7.x), Freedom UI
+A curated collection of **194 Creatio development recipes** — Classic UI (7.x), Freedom UI
 (8.x), C# backend and SQL — plus copyable project templates for Freedom UI and Mobile
 modules, a C# style guide, **a no-code layer** (13 clio block skills with a reference page for
 each of its 261 commands, and 17 Python toolkits that build business processes, rules, objects,
@@ -17,7 +17,7 @@ Eight agent skills (Claude Code, Codex CLI, GitHub Copilot CLI) turn the tools i
 | Backend — C# | 73 |
 | Backend — SQL (PostgreSQL) | 5 |
 | Module templates — Freedom UI component and request handlers, Mobile SDK module | 3 |
-| **Code recipes** | **192** |
+| **Code recipes** | **194** |
 | clio — block skills with verified traps | 13 |
 | clio — command reference (generated from clio's docs) | 261 |
 | Tools — one README per package toolkit, searchable as area `Tools` | 17 |
@@ -86,7 +86,7 @@ counter-intuitive in ways that cost hours:
 Writing this from memory produces code that looks right and fails silently. The recipes
 pin down the shape that actually works.
 
-The second problem is context: 192 files do not fit in a model's context window, and
+The second problem is context: 194 files do not fit in a model's context window, and
 loading them wholesale wastes it. Hence the MCP server — the assistant searches for the
 one recipe it needs.
 
