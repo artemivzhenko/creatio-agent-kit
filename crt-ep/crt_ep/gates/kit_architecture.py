@@ -5,12 +5,19 @@
 Errors: a file Python cannot parse, or two files for one module; an import outside the layer table, of an unknown module, of anything that
 is neither the standard library nor this package, or of `*`; the current tree imported outside the bridge, or a name the bridge itself only
 imported; an import cycle between modules or between folders; an edit of `sys.path`; a use of `sys.modules`, which hands out a module without an
-import; a private name taken from another folder; mutable module state nobody owns.
+import; a private name taken from another folder; mutable module state nobody owns; a pure layer that reaches the outside; an exception
+without a card or without a use.
 Warnings: a function too long, with too many parameters or branches (`if`, conditional expression, loop, `except`, `case`); an import of a
 computed name, which no rule here can judge.
 
-The layer of a module is the longest key of the table its name starts with. A name taken through a re-export is judged by the module that
-defines it as well. Every mention of `sys.path` is taken for an edit: whoever holds the list can change it.
+The layer of a module is that of its folder: the longest key of the table that fits. `domain.*` makes every folder in `domain` a layer of its
+own. A layer may import itself and what its line lists, with all below it; of a folder it lies in itself, only the modules directly there and
+never its neighbours. A name taken through a re-export is judged by the module that defines it as well. Every mention of `sys.path` is taken for an edit: whoever holds the list can change it.
+
+A pure layer uses `pure.library` and no other part of the standard library: modules that only compute on what they are given. `open`, `input`,
+`print` and `breakpoint` are errors there wherever their value is used. Not seen: an object from outside handed in and asked to act
+(`path.read_text()`); the clock and random numbers of an allowed module (`datetime.now()`, `uuid.uuid4()`); a module the standard library
+itself passes on (`contextlib.os`, `json.codecs`).
 
 Mutable module state is, at the level of a module or a class: a container created empty; anything that a function, or another module,
 writes; a function under `functools.cache` or `lru_cache`. A filled table nobody writes is a constant. A local variable with the name of a
@@ -41,6 +48,7 @@ WRITERS = {"add", "append", "appendleft", "clear", "difference_update", "discard
            "pop", "popitem", "popleft", "remove", "reverse", "setdefault", "sort", "symmetric_difference_update", "update"}
 PAST_THE_IMPORTS = {"sys.path": "an edit of sys.path", "site.addsitedir": "an edit of sys.path",
                     "sys.modules": "sys.modules is a way round the imports: import the module"}
+OUTSIDE = {"open", "input", "print", "breakpoint"}
 BRANCHES = (ast.If, ast.IfExp, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.match_case)
 
 
@@ -54,7 +62,10 @@ def check(folder: Path, config: dict) -> tuple[list[str], list[str]]:
     uses = [use for module in modules.values() for use in graph.uses_of(module)]
     root = folder.name
 
-    errors += _outside_the_table(modules, root, config["layers"])
+    excepted = {(f"{root}.{entry['from']}", f"{root}.{entry['to']}") for entry in config["exceptions"]}
+    used = set()
+
+    errors += _outside_the_table(modules, config["layers"])
     for use in uses:
         where = f"{modules[use.source].path}:{use.line}: "
         if graph.is_missing(use, modules, root):
@@ -62,9 +73,20 @@ def check(folder: Path, config: dict) -> tuple[list[str], list[str]]:
             continue
         problems = [_foreign(use, root, config["bridge"]), _past_the_imports(use), _star(use), _out_of_the_bridge(use, modules, names, root, config["bridge"])]
         targets = _targets(use, modules, names)
-        problems += [_wrong_layer(use.source, module, root, config["layers"]) for module, _ in targets]
+        for module, _ in targets:
+            wrong = _wrong_layer(modules[use.source], modules[module], config["layers"])
+            if wrong and (use.source, module) in excepted:
+                used.add((use.source, module))
+            else:
+                problems.append(wrong)
         problems += [_private(use, module, rest, modules) for module, rest in targets]
+        if _is_pure(use.source, root, config["pure"]):
+            problems += _impure(use, graph.origins(use.target, modules, names), config["pure"]["library"])
         errors += [where + problem for problem in problems if problem]
+    errors += [f"{module.path}:{node.lineno}: {node.id} reaches the outside, and this layer is pure" for module in modules.values()
+               if _is_pure(module.name, root, config["pure"]) for node in ast.walk(module.tree)
+               if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in OUTSIDE]
+    errors += _config_errors(config, graph.packages_of(modules), root, excepted - used)
     errors += _cycles(modules, graph.edges_of(modules, uses))
     errors += _unowned_state(modules, names, root, config["state_owners"])
 
@@ -88,24 +110,55 @@ def _is_under(name: str, prefix: str) -> bool:
     return f"{name}.".startswith(f"{prefix}.")
 
 
-def _layer(module: str, root: str, layers: dict[str, list[str]]) -> str | None:
-    keys = [key for key in layers if _is_under(module, f"{root}.{key}")]
-    return max(keys, key=len, default=None)
+def _fits(key: str, parts: list[str]) -> bool:
+    """The key and the folder agree as far as the shorter one goes; `*` agrees with any folder."""
+    return all(name in ("*", part) for name, part in zip(key.split("."), parts))
 
 
-def _outside_the_table(modules: dict[str, Module], root: str, layers: dict[str, list[str]]) -> list[str]:
+def _layer(module: Module, layers: dict[str, list[str]]) -> tuple[str, list[str]]:
+    """(the layer of the module's folder, what it may import), or ("", []) when the table has none."""
+    parts = module.package.split(".")[1:]
+    for key in sorted(layers, key=lambda key: (key.count("."), "*" not in key), reverse=True):
+        depth = key.count(".") + 1
+        if depth <= len(parts) and _fits(key, parts):
+            return ".".join(parts[:depth]), layers[key]
+    return "", []
+
+
+def _outside_the_table(modules: dict[str, Module], layers: dict[str, list[str]]) -> list[str]:
     """A module without a layer. The `__init__` files above the layers may exist; `_wrong_layer` lets them import nothing."""
-    above = {name for name in modules if any(_is_under(f"{root}.{key}", name) for key in layers)}
+    above = {name for name, module in modules.items() if name == module.package and any(_fits(key, name.split(".")[1:]) for key in layers)}
     return [f"{module.path}:1: {name} is in no layer of the table" for name, module in modules.items()
-            if name not in above and _layer(name, root, layers) is None]
+            if name not in above and not _layer(module, layers)[0]]
 
 
-def _wrong_layer(source: str, target: str, root: str, layers: dict[str, list[str]]) -> str | None:
-    layer = _layer(source, root, layers)
-    allowed = [layer, *layers[layer]] if layer else []
-    if any(_is_under(target, f"{root}.{key}") for key in allowed):
-        return None
-    return f"{source} ({layer or 'no layer'}) may not import {target}"
+def _wrong_layer(source: Module, target: Module, layers: dict[str, list[str]]) -> str | None:
+    layer, listed = _layer(source, layers)
+    name, its_layer = target.name.partition(".")[2], _layer(target, layers)[0]
+    for allowed in [layer, *listed] if layer else []:
+        around = _is_under(layer, allowed)  # the layer itself or a folder it lies in: its neighbours there stay closed
+        if its_layer == allowed if around else _is_under(name, allowed):
+            return None
+    return f"{source.name} ({layer or 'no layer'}) may not import {target.name}"
+
+
+def _config_errors(config: dict, folders: list[str], root: str, unused: set[tuple[str, str]]) -> list[str]:
+    where = f"{CONFIG.name}: "
+    errors = [f"{where}the pure layer {name} does not exist" for name in config["pure"]["layers"] if f"{root}.{name}" not in folders]
+    errors += [f"{where}the exception {entry['from']} -> {entry['to']} names no card that removes it" for entry in config["exceptions"] if not (entry.get("until") or "").strip()]
+    return errors + [f"{where}no import needs the exception {source} -> {target} any more" for source, target in sorted(unused)]
+
+
+def _is_pure(name: str, root: str, pure: dict[str, list[str]]) -> bool:
+    return any(_is_under(name, f"{root}.{layer}") for layer in pure["layers"])
+
+
+def _impure(use: Use, origins: set[tuple[str, tuple[str, ...]]], library: list[str]) -> list[str]:
+    """The parts of the standard library a use stands for, directly or through a re-export, that are not on the list."""
+    outside = [origin for origin, _ in sorted(origins) if origin.split(".")[0] in sys.stdlib_module_names
+               and not (use.how == "attribute" and origin == use.target)]  # `os.getcwd()`: the import of `os` was judged
+    return [f"{origin} is not on the list of pure modules, and this layer is pure" for origin in outside
+            if not any(_is_under(origin, name) for name in library)]
 
 
 def _foreign(use: Use, root: str, bridge: dict[str, str]) -> str | None:
@@ -295,11 +348,13 @@ def _large_functions(module: Module, limits: dict[str, int]) -> Iterator[str]:
 
 
 def main() -> int:
-    errors, warnings = check(PACKAGE, json.loads(CONFIG.read_text(encoding="utf-8")))
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    errors, warnings = check(PACKAGE, config)
     for line in warnings:
         print(f"warning  {line}")
     for line in errors:
         print(f"ERROR    {line}")
+    print(f"exceptions for first copies: {len(config['exceptions'])}")
     print(f"architecture: {len(errors)} errors, {len(warnings)} warnings")
     return 1 if errors else 0
 

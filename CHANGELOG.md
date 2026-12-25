@@ -10,6 +10,7 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 - `crt-ep/`: the package `crt_ep` with its first folders, still empty; the architecture check (`python -m crt_ep.gates.kit_architecture`:
   layers, cycles between modules and between folders with imports inside functions counted, private names, module state, `sys.path`);
   the parity runner (`parity/run.py`); `crt-ep/tests.py` runs them all and is one line of the root `tests.py`. Nothing changes for users.
+- The structure of `crt_ep` is DDD (S75-T02): `shared`, `domain`, `application`, `infrastructure`, `interfaces`; the check keeps every adapter and every kind apart and the first three layers pure.
 
 ### Partial answers (S72)
 

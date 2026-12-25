@@ -34,7 +34,7 @@ The model of a Creatio application stands in the middle and knows nothing of fil
 ```
 crt-ep/
   crt_ep/
-    shared/           graphs, text, errors: no Creatio word
+    shared/           graphs, text, TOON, errors: no Creatio word, no file
     domain/           the model of an application
       package/          a package, its dependencies, its identity
       schema/           what every schema has: identity, layers, captions, the metadata diff, the platform's constants
@@ -46,8 +46,8 @@ crt-ep/
       knowledge/        recipes, code style, facts
       describe/ generate/ merge/ delivery/ ...    (later stages)
     infrastructure/   the ports made real
-      files/            Creatio's files: bytes, encoding, folders; one folder per kind (stage 2)
-      formats/          TOON, the C# outline
+      files/            Creatio's files: bytes, encoding, folders; what all kinds share lies directly here,
+                        and one folder per kind, C# first, the others in stage 2
       index/            the disk scan, the SQLite store
       site/             a site, clio, a local installation
       legacy/           the bridge, until stage 2
@@ -65,19 +65,20 @@ Folders appear with their first module, not before.
 |---|---|---|
 | `shared` | algorithms and primitives | nothing of the platform |
 | `domain` | structure, properties **and rules** of packages and schemas | `shared` |
-| `application` | use cases and their ports | `domain`, `shared` |
+| `application` | use cases and their ports; a port knows no use case | `domain`, `shared` |
 | `infrastructure` | files, store, site; implements the ports | `domain`, `shared`, `application.ports` |
-| `interfaces` | arguments in, text out; puts the parts together at the start | all of them |
+| `interfaces` | arguments in, text out; puts the parts together at the start | all of them; `interfaces/text` only `application`, `domain`, `shared` |
 | `gates` | - | the standard library |
 
-**`shared` and `domain` are pure.** They never touch a file, a database, a process or the network. The check enforces it: `os`, `pathlib`, `io`, `sqlite3`, `subprocess`, `urllib`, `http`, `socket`, `shutil`, `tempfile` and `open` are errors there.
+**`shared`, `domain` and `application` are pure.** They never touch a file, a database, a process or the network. A use case that opened SQLite itself would walk past its own port. The check enforces it with a list of the
+standard modules that only compute; everything else, and `open`, `input` and `print`, is an error there.
 
 ### Rules of the model
 
 1. **A rule lives beside the structure it protects.** "A replacing layer points at its base", "a package graph has no cycle", "an existing identity is never replaced" are in `domain`, once. A use case asks; it does not know the rule again.
 2. **What is not understood is kept.** The model carries unknown parts of a file and gives them back. A schema that is read and written without a change is equal byte for byte.
 3. **A kind is one folder in `domain` and one in `infrastructure/files`.** One kind does not import another; what they share is in `domain/schema`. So several kinds can be moved at the same time, by different people.
-4. **The command line and the server are equal.** Both call the same use case; neither calls the other.
+4. **The command line and the server are equal.** Both call the same use case; neither imports the other. What both need lies directly in `interfaces` or in `interfaces/text`.
 5. **The index is not the model.** It is a read copy built from it, and it can be deleted at any time.
 6. **Words** come from the dictionary of the architecture plan. One thing, one name, in the code and in the documents.
 
@@ -177,7 +178,7 @@ Creatio's data types and identifiers, and those go to `domain/schema`. Three imp
 | filters take an error type from the describe layer | the error type moves to `shared/errors.py` |
 
 - Pure already, straight to their place: the text helpers to `shared`; the metadata diff, expressions and filters to `domain`.
-- Mixed with files, to `infrastructure` first: the file helpers, resources, the schema base, SQL scripts, the C# outline.
+- Mixed with files, to `infrastructure/files` first: the file helpers, resources, the schema base, SQL scripts, TOON, the C# outline.
 - **Then the pattern of the whole platform is made on one example**, the schema base: the model (`domain/schema`) and what reads and writes it (`infrastructure/files`). Every kind of stage 2 follows it, so it is reviewed as a design and not only as code.
 - Copy with parity: read and write back every file of the test packages, unchanged; the same TOON, filter and expression results.
 - One place each for: the name rule, the default platform version, the platform's constant identifiers, the `project.json` reader.
