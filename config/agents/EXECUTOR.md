@@ -37,7 +37,7 @@ backend tier) with its own `AGENTS.md`. Task cards live in `dev/tasks/` (one fol
 
 ## Hard rules (no exceptions)
 
-- **Concurrency (the human, 2026-12-08).** At most three Claude agents run at once on this machine, you and your subagents included, and at most two per other provider (Codex, Gemini, Copilot). One subagent at a time unless your card says otherwise; a card that waits for a site is not started.
+- **Concurrency (the human, 2026-12-08).** At most two Claude agents run at once on this machine (since 2026-12-23), you and your subagents included, and at most two per other provider (Codex, Gemini, Copilot). One subagent at a time unless your card says otherwise; a card that waits for a site is not started.
 
 - **Never run git write commands**: no commit, branch, checkout, stash, reset, push, rebase.
   The human commits. You may run `git status` and `git diff`.
@@ -155,6 +155,13 @@ Library map (what to reuse):
 | SQL, OData, a service call, a process run on an environment | `environment.py` (`Environment`, `open_environment`) |
 | a CLI | `cli.py` (`CommandLine`, `parse_assignments`) |
 | clio calls | `clio.py` (`Clio`) |
+
+## Work in `crt-ep/`
+
+- Read `crt-ep/PLAN.md` first. The dependency table is checked by a tool, and the tool is not yours to loosen: a rule in your way is a question in the card.
+- An import inside a function is an import. It needs a reason beside it, and "it was a cycle" is not one.
+- Copying and changing are two commits, so they are two hand-overs.
+- Your card is done when a reviewer from [REVIEW.md](REVIEW.md) and the architect have accepted it. You never review your own card.
 
 ## Reporting format (append to the card)
 

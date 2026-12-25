@@ -526,7 +526,8 @@ def test_apply_folder_dry_run_then_apply_then_rerun_is_empty():
         assert "  + column UsrOrder.UsrStatus Lookup -> UsrOrderStatus indexed" in lines
         assert "  + rule Ship date required" in lines and "  + element Decide" in lines
         assert any(line.startswith("dry run: nothing written; files that would change: ") for line in lines)
-        assert "schemas: 6 - object 3, rules 2, process 1" in lines and str(Path(tmp)) not in text.replace(package.as_posix(), "")
+        assert "schemas: 6 - object 3, rules 2, process 1" in lines
+        assert str(Path(tmp)) not in text.replace(package.as_posix(), "").replace(source.as_posix(), "")  # the hints name the two files given
         lines, _, ok = project.apply_folder(package, FOLDER, dry_run=False, project=source)
         assert ok and lines[lines.index("processes/UsrOrderApproval.process.toon") - 1] == "  + rule Ship date required"
         written = files_of(package)

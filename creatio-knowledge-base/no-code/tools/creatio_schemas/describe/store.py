@@ -231,6 +231,27 @@ def save_package(path: Path, folder: str, data: dict) -> None:
         con.close()
 
 
+def forget_touched(path: Path, folder: str, names: frozenset[str]) -> None:
+    """Take `names` out of the package head's `touched` (a name another process added meanwhile stays). A store that cannot be
+    written keeps them: the next call tells the other packages again."""
+    try:
+        con = connect(path)
+    except (OSError, sqlite3.OperationalError):
+        return
+    try:
+        with con:
+            con.execute("begin immediate")
+            row = con.execute("select head from packages where name = ?", (folder,)).fetchone()
+            head = json.loads(row[0]) if row else {}
+            left = sorted(set(head.pop("touched", ())) - names)
+            if row:
+                con.execute("update packages set head = ? where name = ?", (json.dumps(head | ({"touched": left} if left else {}), ensure_ascii=False), folder))
+    except sqlite3.OperationalError:
+        pass
+    finally:
+        con.close()
+
+
 def format_of(path: Path) -> str | None:
     """The `meta` format of the store at `path`; None when there is no file or no table yet. A corrupt file raises
     `sqlite3.DatabaseError`."""

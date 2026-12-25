@@ -13,7 +13,7 @@ BASE_COLUMNS = {"Id": ("Guid", None), "CreatedOn": ("DateTime", None), "CreatedB
                 "ModifiedBy": ("Lookup", "Contact"), "ProcessListeners": ("Integer", None)}
 DIFF_LINE_RE = re.compile(r"^([=+\-~]) (MetaData\.Schema\S*)(?: (.*))?$")
 
-_CACHE: dict[Path, tuple[tuple, list[dict]]] = {}
+_CACHE: dict[Path, tuple[tuple, list[dict], dict]] = {}  # resolved packages folder -> (fingerprint, schemas, by_key); the path is in the key: a copied folder has the same times
 
 
 def _fingerprint(root: Path) -> tuple:
@@ -81,7 +81,7 @@ class Package:
 
     def created_in_uid(self) -> str:
         """A5 (CreatedInPackageId) as the package's existing schemas carry it; the package UId when it has none."""
-        for meta in self.path.glob("Schemas/*/metadata.json"):
+        for meta in sorted(self.path.glob("Schemas/*/metadata.json")):
             hit = re.search(r'"A5": "([0-9a-f-]{36})"|MetaData\.Schema\.A5 "([0-9a-f-]{36})"', read_text(meta)[0][:2000])
             if hit:
                 return hit.group(1) or hit.group(2)
@@ -104,10 +104,10 @@ class Workspace:
 
     def __init__(self, package: Path):
         self.root = Path(package).parent
-        fp = _fingerprint(self.root)
-        
-        if fp and fp in _CACHE:
-            cached_schemas, by_key = _CACHE[fp]
+        key, fp = self.root.resolve(), _fingerprint(self.root)
+        cached = _CACHE.get(key)
+        if fp and cached and cached[0] == fp:
+            _, cached_schemas, by_key = cached
             self.schemas = list(cached_schemas)
         else:
             self.schemas: list[dict] = []
@@ -116,29 +116,37 @@ class Workspace:
                     d = load_json(read_text(desc)[0])["Descriptor"]
                 except (ValueError, KeyError):
                     continue
-                uid = d["UId"].lower()
+                uid, parent = d["UId"].lower(), d.get("Parent") or {}
                 self.schemas.append({"name": d["Name"], "uid": uid, "manager": d.get("ManagerName"), "dir": desc.parent,
                                      "base": (d.get("Parent") or {}).get("UId", uid).lower() if d.get("ExtendParent") else uid,
+                                     "parent": ((parent.get("UId") or "").lower(), (parent.get("Name") or "").lower()),
                                      "caption": d.get("Caption", d["Name"])})
             Workspace.scans += 1
             by_key = _by_key(self.schemas)
             if fp:
-                _CACHE[fp] = (self.schemas, by_key)
+                _CACHE[key] = (fp, self.schemas, by_key)
         self._by_key = (self.schemas, by_key)  # shared by every Workspace of the root: who_sets opens one per process
 
     @staticmethod
     def forget(root: Path | None = None) -> None:
         """Clear the cache (all roots when root is None)."""
-        global _CACHE
         if root is None:
             _CACHE.clear()
         else:
-            root = Path(root).resolve()
-            fp = _fingerprint(root)
-            if fp and fp in _CACHE:
-                del _CACHE[fp]
+            _CACHE.pop(Path(root).resolve(), None)
 
     # -- schemas ------------------------------------------------------------- #
+
+    def with_descendants(self, names: frozenset[str]) -> frozenset[str]:
+        """`names` (lower case) plus every object that inherits from one of them, at any depth. A parent is matched by UId
+        (it may be renamed) or by name (it may be gone)."""
+        objects = [s for s in self.schemas if s["manager"] == "EntitySchemaManager"]
+        out, size = set(names), -1
+        while size != len(out):
+            size = len(out)
+            uids = {u for s in objects if s["name"].lower() in out for u in (s["uid"], s["base"])}
+            out |= {s["name"].lower() for s in objects if s["parent"][0] in uids or s["parent"][1] in out}
+        return frozenset(out)
 
     def find(self, name_or_uid: str, manager: str | None = None) -> list[dict]:
         """Every copy of a schema (own and replacing), matched by name, UId or base UId."""

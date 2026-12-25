@@ -1354,6 +1354,68 @@ def test_incremental_index_equals_a_full_rebuild():
                 assert rows(ws) == rows(fresh), (seq, step, op, target.name)
 
 
+def test_a_column_read_through_a_child_object_follows_its_base():
+    """E007: a query names only the child; the base's column is renamed or the base goes. Every entry point is tried first after
+    the edit (the workspace, one package), because the first refresh is the only one that sees the changed files."""
+    import json
+    import tempfile
+    from creatio_schemas import EntitySchema
+    from creatio_schemas.describe.index import Indexed, PackageIndex, index_path
+    from creatio_schemas.workspace import Workspace
+
+    query = 'class {0} {{ void Run() {{ var s = new Select(uc).Column("UsrInherited").From("UsrLabGrandchild") as Select; }} }}'
+
+    def rename(base):
+        meta = base / "metadata.json"
+        meta.write_bytes(meta.read_bytes().replace(b'"UsrInherited"', b'"UsrRenamed"'))
+
+    def edges(ws):
+        con = store.connect(index_path(ws / "packages" / "UsrBasePkg"), write=False)
+        try:
+            return sorted(map(str, con.execute("select package, node, to_name, to_uid, via, detail from edges"))), \
+                [json.loads(h) for (h,) in con.execute("select head from packages")]
+        finally:
+            con.close()
+
+    from creatio_schemas.describe import store
+    with tempfile.TemporaryDirectory() as tmp:
+        origin = Path(tmp) / "origin"
+        for name in ("UsrBasePkg", "UsrOtherPkg"):
+            pkg = origin / "packages" / name
+            (pkg / "Files" / "cs").mkdir(parents=True)
+            (pkg / "descriptor.json").write_text(json.dumps({"Descriptor": {"UId": f"5d2a1c3e-0000-4000-8000-0000000000{len(name):02}", "Name": name}}), encoding="utf-8")
+            (pkg / "Files" / "cs" / f"{name}Reader.cs").write_text(query.format(name + "Reader"), encoding="utf-8")
+        base_pkg = origin / "packages" / "UsrBasePkg"
+        for name, parent in (("UsrLabBase", "BaseEntity"), ("UsrLabChild", "UsrLabBase"), ("UsrLabGrandchild", "UsrLabChild")):
+            Workspace.forget()
+            schema = EntitySchema.create(base_pkg, name, name, parent=parent)
+            if name == "UsrLabBase":
+                schema.add_column("UsrInherited", "ShortText")
+            schema.save()
+        Workspace.forget()
+        Indexed(origin)
+        assert not any("UsrInherited?" in e for e in edges(origin)[0])
+        one = lambda *names: lambda ws: [PackageIndex(ws / "packages" / n).refresh() for n in names]  # noqa: E731
+        for change, edit in (("rename", rename), ("delete", shutil.rmtree)):
+            for first, call in (("workspace", lambda ws: None), ("base package", one("UsrBasePkg")), ("both packages", one("UsrBasePkg", "UsrOtherPkg")),
+                                ("index", lambda ws: index_workspace(ws / "packages"))):
+                ws = Path(tmp) / f"{change}-{first}"
+                shutil.copytree(origin, ws)
+                Workspace.forget()
+                edit(ws / "packages" / "UsrBasePkg" / "Schemas" / "UsrLabBase")
+                call(ws)
+                Indexed(ws)
+                got, heads = edges(ws)
+                fresh = Path(tmp) / f"{change}-{first}-fresh"
+                shutil.copytree(ws, fresh, ignore=shutil.ignore_patterns(".creatio-index"))
+                Workspace.forget()
+                Indexed(fresh)
+                assert got == edges(fresh)[0], (change, first)
+                if change == "rename":
+                    assert sum("UsrInherited?" in e for e in got) == 2, (first, got)  # the reader of each package
+                assert not any(h.get("touched") for h in heads), (change, first)  # handled once, not on every later call
+
+
 def test_uids_resolve_both_ways_and_name_a_text():
     from creatio_schemas.describe.uids import resolve
     from creatio_schemas.process import ProcessSchema
@@ -3678,7 +3740,7 @@ def test_find_text_over_the_indexed_files():
         assert find_text(pkg, '"A2": "UsrAmount"', kind="page").startswith("no line matches")  # the kind filter
         ctx = find_text(pkg, '"A2": "UsrAmount"', kind="object", context=1).splitlines()
         assert [l.split(") ", 1)[1][:3] for l in ctx[1:4]] == ["55-", "56:", "57-"] and len(ctx) == 7, ctx
-        res = next((pkg / "Resources").rglob("resource.en-US.xml"))
+        res = pkg / "Resources" / "UsrOrder.Entity" / "resource.en-US.xml"  # the one resource file with Value="Order"
         res.write_text(res.read_text(encoding="utf-8-sig").replace('Value="Order"', 'Value="UsrOnlyInResources"', 1), encoding="utf-8")
         assert find_text(pkg, "UsrOnlyInResources").startswith("no line matches")  # resource XML is skipped by default
         assert find_text(pkg, "UsrOnlyInResources", kind="resource").startswith("1 lines match")

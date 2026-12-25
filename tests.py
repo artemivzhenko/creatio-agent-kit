@@ -70,7 +70,7 @@ def main(argv: list[str]) -> int:
         jobs.append((f"config/hooks/{script} over the tree", ROOT, [script] if (HOOKS / script).is_file() else []))
     dotnet = shutil.which("dotnet")
     project = ROOT / "automatic-creatio-tests" / "tests" / "CreatioAutoTests.Tests"
-    jobs.append(("dotnet test CreatioAutoTests.Tests", ROOT, [dotnet, "test", str(project), "--nologo", "-v", "q"] if dotnet else []))
+    jobs.append(("dotnet test CreatioAutoTests.Tests", ROOT, [dotnet, "test", str(project), "--nologo", "-v", "q", "--logger", "console;verbosity=normal"] if dotnet else []))
     jobs = [j for j in jobs if not words or any(w in j[0] for w in words)]
     if listing:
         print("\n".join(j[0] for j in jobs))

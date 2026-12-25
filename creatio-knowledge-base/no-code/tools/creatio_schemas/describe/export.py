@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .core import describe_package, describe_schema
 from .deps import Edge
-from .index import PackageIndex, packages_of
+from .index import Indexed, PackageIndex
 
 EXPORT_DIR = ".creatio-export"
 PACKAGE_FILE = "_package.md"
@@ -53,9 +53,8 @@ def _item_text(idx: PackageIndex, name: str, entry: dict, users: dict[str, list[
 def export(path: Path | str, out: Path | str | None = None) -> str:
     """Write the snapshot of every package under `path` into `out` (default: default_out(path)); one summary line back."""
     out = Path(out) if out else default_out(path)
-    indexes = [PackageIndex(p) for p in packages_of(path)]
-    for idx in indexes:
-        idx.refresh()
+    ws = Indexed(path)  # held to the end: its indexes read the store through its connection
+    indexes = ws.indexes
     users: dict[str, list[str]] = {}  # target name -> the dependents lines, over every package (as `dependencies` prints them)
     for idx in indexes:
         pkg = idx.data.get("package", idx.package.name)

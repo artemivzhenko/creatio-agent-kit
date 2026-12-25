@@ -225,6 +225,31 @@ def test_apply_in_order_and_the_first_stop():
     assert code == 1 and lines == ["application.toon:17 lock UsrNoCode/UsrShipment_FormPage is written and not in the task's schemas.json"], lines
 
 
+def test_validate_never_answers_a_copy_from_another_folder():
+    """validate makes two copies of the packages folder in the process that already read the original (E007): every Workspace
+    lists the folders of its own root, and the original answers from itself afterwards."""
+    from unittest.mock import patch
+    from creatio_schemas.workspace import Workspace
+    root = _copy()
+    spec.scaffold(root / "tasks" / "ok", rows_of=_rows, run=_fake_clio)
+    assert spec.apply(root / "tasks" / "ok")[1] == 0
+    ws = root / "ws" / "packages"
+    Workspace.forget()
+    Workspace(ws / "UsrNoCode")
+    real, opened = Workspace.__init__, []
+
+    def spy(self, package):
+        real(self, package)
+        opened.append((self.root, [s["dir"] for s in self.schemas]))
+
+    with patch.object(Workspace, "__init__", spy):
+        lines, code = spec.validate(root / "tasks" / "ok")
+        Workspace(ws / "UsrNoCode")
+    assert code == 0 and len({r for r, _ in opened}) >= 3, (lines, opened)  # the scratch copy, the kept copy, the original
+    assert all(d.is_relative_to(r) for r, dirs in opened for d in dirs), opened
+    shutil.rmtree(root.parent, ignore_errors=True)
+
+
 def test_cli_validate():
     from spec.spec import main
     assert main(["validate", str(FIXTURES / "tasks" / "ok")]) == 0

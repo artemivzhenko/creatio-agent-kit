@@ -781,8 +781,8 @@ def test_compile_script_reads_csc_errors_of_the_process_source_only():
         refs = Path(tmp) / "ref" / "v4.8"  # the .NET Framework reference assemblies exist only on Windows
         refs.mkdir(parents=True)
         (refs / "mscorlib.dll").write_bytes(b"")
-        out = ("C:\\t\\UsrProcess.cs(9,4): error CS0103: The name 'UsrMissingHelper' does not exist in the current context\n"
-               "C:\\t\\UsrHelper.cs(3,1): error CS0246: The type or namespace name 'Other' could not be found\n")
+        out = ("C:/t/UsrProcess.cs(9,4): error CS0103: The name 'UsrMissingHelper' does not exist in the current context\n"
+               "C:/t/UsrHelper.cs(3,1): error CS0246: The type or namespace name 'Other' could not be found\n")  # a path form both OSes split
         done = subprocess.CompletedProcess([], 1, out, "")
         with patch.object(push_module, "_csc", return_value=Path("csc.dll")), patch.object(push_module, "REFERENCE_ROOT", refs.parent), \
                 patch.object(push_module.subprocess, "run", return_value=done):

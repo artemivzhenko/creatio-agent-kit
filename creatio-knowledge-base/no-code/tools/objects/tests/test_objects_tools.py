@@ -8,6 +8,7 @@ UsrOrderStatus and UsrPkg.
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -290,6 +291,28 @@ def test_workspace_cache_reuses_scan_with_unchanged_fingerprint():
         
         ws4 = Workspace(pkg)
         assert Workspace.scans == 3, "should rescan after forget"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        Workspace.forget()
+
+
+def test_workspace_cache_tells_two_copies_apart():
+    """A copied packages folder keeps every folder time (E007): each copy answers from its own files, in any order."""
+    from creatio_schemas.workspace import _fingerprint
+    tmp = copy()
+    try:
+        first, second = tmp / "a" / "packages", tmp / "b" / "packages"
+        for root in (first, second):
+            shutil.copytree(tmp / "UsrPkg", root / "UsrPkg")
+        for d in [p for p in first.rglob("*") if p.is_dir()] + [first]:  # the same times, whatever the file system did to the copies
+            os.utime(second / d.relative_to(first), ns=(d.stat().st_atime_ns, d.stat().st_mtime_ns))
+        assert _fingerprint(first) == _fingerprint(second)
+        Workspace.forget()
+        for root in (first, second, first):
+            assert all(s["dir"].is_relative_to(root) for s in Workspace(root / "UsrPkg").schemas), root
+        Workspace.scans = 0
+        Workspace(first / ".." / "packages" / "UsrPkg")
+        assert Workspace.scans == 0, "one folder, two spellings: one entry"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         Workspace.forget()

@@ -147,6 +147,15 @@ transitions with no gateway after the start. 8.2.3, run (S46-T11, three process 
 
 **P-1.20 A refused process start is HTTP 200 with `success: false`, not an HTTP error:** `RunProcess` answers `{"processId":"00000000-0000-0000-0000-000000000000","processStatus":0,"success":false,"errorInfo":{"errorCode":"SecurityException","message":"You don't have permissions to run this business process"}}`; `GET <Process>/Execute` for the same user closes the connection (a client sees a reset, no status); no task was created in either case. A test asserts `success` false and the message, never the status. 8.3.2, run (S67-T03). used by: -.
 
+**P-1.21 A process that writes the column it is started by starts itself again; the platform has no guard.** Start on modified, column
+`UsrCounter`, filter `UsrCounter < 5`, body `UsrCounter + 1`: writing 1 gave four runs and the value 5, writing 4 one run, writing 7 none. The runs
+are nested: each next run starts and ends inside the one before. End such a chain with the start filter or do not watch the written column. 8.2.3,
+run, four rounds. used by: -.
+
+**P-1.22 `new Update(...).Execute()` raises no entity event and starts no record signal; `Entity.Save` does both, and the signal process runs inside
+the save.** The same column, the same step: `Save` gave `Saving`, `Updated`, one process run, then `Saved` (after the process's own write); `Update` gave no listener event and no
+run. A `Save` that changes no value gives `Saving` only and no run. `Insert` and `Delete` queries were not run. 8.2.3, run, four rounds. used by: -.
+
 ## Schemas, packages, layers
 
 **P-2.1 Replacing layers apply in package-dependency order, the `Custom` package last.** A copy in `Custom` (never in

@@ -40,6 +40,7 @@ from typing import NamedTuple
 from .files import new_uid, write_text
 from .schema import Descriptor
 from .toon import ToonError, read_blocks
+from .workspace import Workspace
 
 BLOCKS = {"application": 5, "packages": 3, "requirements": 3, "spec": 3, "contracts": 10, "tests": 2}
 CONTRACT_KINDS = {"service", "listener", "js-module", "sql-script"}
@@ -340,6 +341,7 @@ def run_rows(ctx: Context, env: str | None = None, *, first_stop: bool, keep: Pa
             shutil.copytree(work, keep, dirs_exist_ok=True)
         return Run(lines, stops, written, changed, applied)
     finally:
+        Workspace.forget(work)
         shutil.rmtree(tmp, ignore_errors=True)
 
 

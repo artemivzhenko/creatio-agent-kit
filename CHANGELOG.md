@@ -3,7 +3,20 @@
 The kit has no numbered releases before 1.0.0; `alpha-kit` (2026-11-21) is the first tag. Versions follow semver loosely:
 a minor version is a round of stories, a patch is a fix. Each entry names the stories under `dev/tasks/done/`.
 
-## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone)
+## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
+
+### Two index defects fixed before the port
+
+- A column renamed or removed in a base object now re-reads the queries that name only a child object, at any depth; before, such a
+  broken query still looked valid. A change found while one package is described alone also reaches the other packages now: the
+  changed names stay in the package's head until every package was told. `export` refreshes the whole workspace the same way.
+  The index format is 8: every workspace is rebuilt once, which also clears entries left stale by the old rule.
+- The in-process schema cache is keyed by the packages folder and its times, not by the times alone: a copy of a workspace in one
+  process (`spec validate` makes two) no longer answers from the folder it was copied from.
+
+### The training ground (S71)
+
+- `no-code/tools/measure/observed_coverage.py` (S71-T03): how much of a module of an existing packages folder the kit's generators regenerate byte for byte from what its readers read (`--module <objects>`; rows per kind: match / differs / no generator; the top differing files; the share of files matched). The first stage-2 baseline on the synthetic legacy project: 37 % and 58 % for two modules, all of it C# and SQL bodies.
 
 ### A clean clone (S70)
 - `.gitattributes` (`text=auto`, CRLF only for the Classic UI fixtures compared byte for byte, binaries marked) and the
@@ -25,6 +38,9 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
   rulebook `config/agents/EXECUTOR.md`, the agent briefs and headless runners (from the kitchen), the hooks settings example
   and `switch_tools.py`. The kitchen `dev/` stays out of the repository whole; `tests.py` and the CI run the hooks' tests
   and the hooks over the tree (the names hook is a skip without the private list).
+- After the second CI run: the package index walks its folders sorted by name (ext4 lists in hash order, NTFS by name,
+  and the first schema of a name wins in `find`); three tests no longer depend on listing order or a Windows path form;
+  `dotnet test` names its failed tests in the runner's output.
 - After the first CI run: `tests.py` hands the suites the temp folder in its long form (a hosted Windows runner's TEMP is an
   8.3 short name and the tests compare resolved paths), names the hook skip by its command, and prints the failed .NET test
   names; three tests no longer assume Windows (the `py -3` fallback, the .NET Framework reference assemblies, clio's settings

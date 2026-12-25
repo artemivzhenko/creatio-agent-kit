@@ -30,7 +30,7 @@ from .core import DEFAULT_LIMIT, _caption, cut, kind_of, missing_schema_descript
 from .deps import Edge, Resolver, deps_of
 
 INDEX_DIR = ".creatio-index"
-INDEX_FORMAT = 7  # 3: typed `deps` edges per item (describe/deps.py); 4: the text extractors (S20-T02); 5: parse_diff forms, located errors (S22-T03); 6: captions in the package's primary culture (S31-T01); 7: SQL in C# strings, page handlers, `uncovered` (S64-T05)
+INDEX_FORMAT = 8  # 3: typed `deps` edges per item (describe/deps.py); 4: the text extractors (S20-T02); 5: parse_diff forms, located errors (S22-T03); 6: captions in the package's primary culture (S31-T01); 7: SQL in C# strings, page handlers, `uncovered` (S64-T05); 8: `touched` in the head, and stores left stale by E007's inherited columns are rebuilt
 TYPE_NAME_RE = re.compile(r"\b(?:class|interface|struct|enum|record)\s+(\w+)")
 # Identifiers and GUIDs: the two ways a file names another schema.
 TOKEN_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z_][A-Za-z0-9_]{2,}")  # GUID first: one may start with a letter
@@ -88,7 +88,7 @@ ITEM_NAME_RE = re.compile(r'<Item Name="')
 def culture_counts(package: Path) -> dict[str, int]:
     """Resource keys per culture, summed over the package's `Resources/*/resource.<culture>.xml`."""
     counts: dict[str, int] = {}
-    for path in (package / "Resources").glob("*/resource.*.xml") if (package / "Resources").is_dir() else []:
+    for path in sorted((package / "Resources").glob("*/resource.*.xml")) if (package / "Resources").is_dir() else []:
         try:
             n = len(ITEM_NAME_RE.findall(read_text(path)[0]))
         except (OSError, UnicodeDecodeError):
@@ -217,13 +217,13 @@ class PackageIndex:
 
     def _scan(self) -> dict[str, dict[str, dict[str, list[int]]]]:
         """One `os.scandir` walk of Schemas, SqlScripts, Resources and Data: {top folder: {child folder: {package-relative
-        path: [size, mtime_ns]}}}, the children in directory order, each child's files in the order `sorted(rglob)` gave
-        them (the order the entries and their `files` rows always had)."""
+        path: [size, mtime_ns]}}}, the children sorted by name (a directory's own order differs between file systems, and
+        the first schema of a name wins in `find`), each child's files in the order `sorted(rglob)` gave them."""
         found = {}
         for top in ("Schemas", "SqlScripts", "Resources", "Data"):
             children = found[top] = {}
             try:
-                tops = list(os.scandir(self.package / top))
+                tops = sorted(os.scandir(self.package / top), key=lambda e: e.name)
             except (FileNotFoundError, NotADirectoryError):
                 continue
             for child in tops:
@@ -232,7 +232,7 @@ class PackageIndex:
                 files, stack = [], [(child.path, f"{top}/{child.name}")]
                 while stack:  # rglob does not follow a linked folder; is_file follows a linked file
                     folder, rel = stack.pop()
-                    for e in os.scandir(folder):
+                    for e in sorted(os.scandir(folder), key=lambda e: e.name):
                         if e.is_dir(follow_symlinks=False):
                             stack.append((e.path, f"{rel}/{e.name}"))
                         elif e.is_file():
@@ -286,9 +286,9 @@ class PackageIndex:
             self._names[s["name"].lower()] = s["name"]
             self._names[s["uid"]] = s["name"]
             self._names[s["base"]] = s["name"]  # a lookup points at the base UId of a replacing schema
-        for pkg in self.package.parent.iterdir():
+        for pkg in sorted(self.package.parent.iterdir()):
             if (pkg / "SqlScripts").is_dir():
-                for d in (pkg / "SqlScripts").iterdir():
+                for d in sorted((pkg / "SqlScripts").iterdir()):
                     if (d / "descriptor.json").is_file():
                         self._names[d.name.lower()] = d.name
             for cs in csharp_files(pkg):  # a plain C# file is referred to by the types it declares
@@ -435,7 +435,9 @@ class PackageIndex:
 
         An item whose text names a schema that was added, removed or (an object) changed is read again, so its edges
         resolve as a full rebuild would (S64-T05): those of this package, and `touched` - the lower-case names another
-        package's refresh left in its `touched`."""
+        package's refresh left in its `touched`. A changed object stands for its descendants too: a query that names only a
+        child reads the base's columns (E007). `self.touched` is kept in the package's head until `_spread` has told every
+        other package, so a refresh of one package alone does not use the change up."""
         t0 = time.time()
         from .registry import KINDS  # the kinds and their order: a registry change must re-read every item (R01 finding 1)
 
@@ -457,7 +459,7 @@ class PackageIndex:
             if rebuild or label not in stored or stored[label] != files_now[label]:
                 todo_data.append(name)
                 changes["added" if label not in stored else "changed"].append(label)
-        self.touched = frozenset()
+        self.touched = pending = frozenset(self.head.get("touched", ()))
         if not any(changes.values()) and not self._format_mismatch and not touched:
             return changes
         schemas, data = self.data.get("schemas", {}), self.data.get("data", {})
@@ -473,10 +475,12 @@ class PackageIndex:
         self._load_names()
         for name in changes["removed"]:
             (data if name.startswith("Data/") else schemas).pop(name.removeprefix("Data/"), None)
+        own = frozenset()
         if not rebuild:
-            self.touched = frozenset(n.lower() for n in changes["added"] + changes["removed"] if not n.startswith("Data/")) | frozenset(
+            own = frozenset(n.lower() for n in changes["added"] + changes["removed"] if not n.startswith("Data/")) | frozenset(
                 n.lower() for n in changes["changed"] if (schemas.get(n) or {}).get("kind") == "object")
-        names, old_refs = self.touched | touched, {}
+        self.touched = pending | own
+        names, old_refs = self._resolver.ws.with_descendants(own | touched), {}
         if rebuild or changes["added"] or changes["removed"] or touched:
             # The set of names changed: every item may now refer to a new name, or to one that is gone.
             todo = dict(todo_schemas)
@@ -501,6 +505,7 @@ class PackageIndex:
                      "depends_on": [d["Name"] for d in desc.get("DependsOn", [])],
                      "culture": self._culture, "cultures": dict(sorted(counts.items())),
                      "built": time.strftime("%Y-%m-%dT%H:%M:%S"), "seconds": round(time.time() - t0, 2),
+                     **({"touched": sorted(self.touched)} if self.touched else {}),
                      "schemas": dict(sorted(schemas.items())), "data": dict(sorted(data.items()))}
         store.save_package(self.path, self.package.name, self.data)
         self._log_errors()
@@ -601,6 +606,19 @@ def _touched_by_others(indexes: list) -> list[frozenset[str]]:
     return [frozenset().union(*(t for j, t in enumerate(touched) if j != i)) for i in range(len(indexes))]
 
 
+def _spread(indexes: list, refresh=lambda idx, touched: idx.refresh(touched=touched)) -> None:
+    """The second pass: what one package changed re-reads the items of the others that name it. When every package of the
+    workspace took part and every row was saved (`refresh` did not answer False), the names leave the heads."""
+    told = [getattr(idx, "touched", frozenset()) for idx in indexes]
+    if not any(told):
+        return
+    saved = [refresh(idx, touched) is not False for idx, touched in zip(indexes, _touched_by_others(indexes)) if touched]
+    if all(saved) and {idx.package.name for idx in indexes} >= {p.name for p in packages_of(indexes[0].package.parent)}:
+        for idx, names in zip(indexes, told):
+            if names:
+                store.forget_touched(idx.path, idx.package.name, names)
+
+
 class Indexed:
     """The packages a path means with every index refreshed; the workspace-wide lookups are statements over their rows
     in the store (S26-T02). `:pkgs` in a statement is the JSON list of the call's package folders."""
@@ -613,15 +631,9 @@ class Indexed:
         shared = self.con if len({index_path(p) for p in self.pkgs}) == 1 else None
         self.indexes = [PackageIndex(p, shared) for p in self.pkgs]
         self.stale: list[str] = []  # the first line of every answer when the store could not take the fresh rows
-        for second in (False, True):  # the second pass: what one package changed re-reads the items of the others that name it
-            others = _touched_by_others(self.indexes)
-            for idx, touched in zip(self.indexes, others):
-                if second and not touched:
-                    continue
-                try:
-                    idx.refresh(touched=touched) if second else idx.refresh()
-                except (sqlite3.OperationalError, PermissionError) as exc:  # a read-only checkout: `idx.data` is fresh, unsaved
-                    self.stale = [f"(index stale: built from disk - the store cannot be written here: {exc})"]
+        for idx in self.indexes:
+            self._refresh(idx)
+        _spread(self.indexes, self._refresh)
         self.db, self._scratch = self.indexes[0].path if self.indexes else None, None
         if self.stale:  # the statements read a throwaway store of the fresh data
             if self.con is not None:
@@ -634,6 +646,13 @@ class Indexed:
         self.rank = {p.name: i for i, p in enumerate(self.pkgs)}
         self.dir = {p.name: p for p in self.pkgs}
         self.name = {idx.package.name: idx.head.get("package", idx.package.name) for idx in self.indexes}  # folder -> package name
+
+    def _refresh(self, idx: PackageIndex, touched: frozenset[str] = frozenset()) -> bool:
+        try:
+            idx.refresh(touched=touched) if touched else idx.refresh()
+        except (sqlite3.OperationalError, PermissionError) as exc:  # a read-only checkout: `idx.data` is fresh, unsaved
+            self.stale = [f"(index stale: built from disk - the store cannot be written here: {exc})"]
+        return not self.stale
 
     @staticmethod
     def _reader(path: Path) -> sqlite3.Connection | None:
@@ -729,9 +748,7 @@ def index_workspace(path: Path | str, rebuild: bool = False, stats: bool = False
             out.append(f"    unreadable ({len(broken)}): " + "; ".join(f"{n} - {err[:100]}" for n, err in broken[:5])
                        + (f" ... +{len(broken) - 5} (describe_package kind=error lists all)" if len(broken) > 5 else "")
                        + f"; errors.log: {idx.path.parent / 'errors.log'}")
-    for idx, touched in zip(built, _touched_by_others(built)):  # what one package changed re-reads the items of the others that name it
-        if touched:
-            idx.refresh(touched=touched)
+    _spread(built)
     platform_dir = platform.project_platform(pkgs[0]) if pkgs else None
     if platform_dir is not None:  # S31-T09: the install's captions, once per path, version and cultures
         try:
