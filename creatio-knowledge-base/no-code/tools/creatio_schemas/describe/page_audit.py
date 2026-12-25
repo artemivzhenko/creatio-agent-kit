@@ -4,6 +4,7 @@ from ..page.audit import audit
 from ..page.fold import fold
 from ..page.schema import JSON_SECTIONS, PageSchema, _Section
 from .core import resolve_package
+from .index import _unreadable_line
 from .merge import CLIENT, _descriptor, _freedom_files, layers_in_order
 
 
@@ -39,5 +40,7 @@ def audit_page(path, name: str, show_all: bool = False) -> str:
             page = PageSchema(copies[0], name)
         else:
             notes.append(f"{name}: folded layers in {', '.join(p.name for p in copies)}")
-    lines = audit(page, show_all)
-    return "\n".join(notes + lines + [f"{name}: {len(lines)} " + ("count(s)" if show_all else "finding(s)")])
+    skipped = {}
+    lines = audit(page, show_all, skipped=skipped)
+    tail = _unreadable_line(skipped=skipped)
+    return "\n".join(notes + lines + [f"{name}: {len(lines)} " + ("count(s)" if show_all else "finding(s)")] + tail)

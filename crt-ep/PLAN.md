@@ -7,18 +7,18 @@ Status: plan, 2026-12-25. No code yet.
 
 ## What stage 1 delivers
 
-A foundation other blocks can stand on: **the folder with an enforced dependency rule, the kernel, and a workspace index that is
+A foundation other blocks can stand on: **the folder with an enforced structure, the ground of the domain model, and a workspace index that is
 provably correct after every change.**
 
 At the end of the stage:
 
-1. `crt_ep.kernel` and `crt_ep.index` exist, installed with `pip install -e`, with no import that points upward.
+1. `shared`, the ground of `domain` and the index exist, installed with `pip install -e`, with no import that points upward.
 2. After every step of any supported sequence of changes the incremental index equals a full rebuild.
 3. The dependencies the index finds on the test workspace equal a list written by hand, not by the code under test.
 4. The answers are the same as the current tree's, except where a named defect was fixed.
 
 What stage 1 does **not** deliver: nothing changes for users of the kit. The MCP servers and the command line tools stay on the
-current tree until every block is ported and one switch is made.
+current tree until the new server is solid and the owner connects it.
 
 ## Why these three blocks first
 
@@ -27,53 +27,72 @@ index is wrong, each of them is wrong in its own way. Today, in 300 random chang
 and 19 of 20 change sequences ended up different from a rebuild at some step. A model that records what each result was computed
 from missed none.
 
-## The layers
+## The structure: DDD
+
+The model of a Creatio application stands in the middle and knows nothing of files, sites or commands. Everything else depends on it.
 
 ```
 crt-ep/
-  PLAN.md
-  pyproject.toml
   crt_ep/
-    kernel/
-      algorithms/   graphs
-      base/         files, text, errors
-      formats/      TOON, C# outline
-      creatio/      platform constants, metadata diff, expressions, filters, resources, schema base, SQL scripts, packages
-    index/      scan, symbols, build, store, read, answers, coordinator, workspace, ports
-    site/       only what fills the index from a site or a local installation
-    gates/      the check of this folder's own architecture
+    shared/           graphs, text, errors: no Creatio word
+    domain/           the model of an application
+      package/          a package, its dependencies, its identity
+      schema/           what every schema has: identity, layers, captions, the metadata diff, the platform's constants
+      expressions/      conditions, filters, meta paths
+      object/ process/ page/ rules/ data/ ...     one folder per kind (stage 2)
+    application/      use cases, one folder per context
+      ports/            what the use cases need from outside
+      index/            symbols, build, coordinator, queries
+      knowledge/        recipes, code style, facts
+      describe/ generate/ merge/ delivery/ ...    (later stages)
+    infrastructure/   the ports made real
+      files/            Creatio's files: bytes, encoding, folders; one folder per kind (stage 2)
+      formats/          TOON, the C# outline
+      index/            the disk scan, the SQLite store
+      site/             a site, clio, a local installation
+      legacy/           the bridge, until stage 2
+    interfaces/       how it is called
+      cli/  mcp/        two equal doors to the same use cases
+      text/             results as text, one renderer for both
+    gates/            the check of this structure
   tests/
-  parity/       the current tree and crt_ep on the same input
+  parity/             the current tree and crt_ep on the same input
 ```
 
-Further layers (kinds, delivery, merge, spec, testing, knowledge, doors) are added by their own stages, not as empty folders now.
+Folders appear with their first module, not before.
 
-| Layer | May import |
-|---|---|
-| `kernel` | the standard library; inside it only the edges below |
-| `kernel.algorithms` | nothing of the platform: no Creatio word, no file, no format |
-| `kernel.base` | nothing of the platform |
-| `kernel.formats` | `kernel.base` |
-| `kernel.creatio` | the other three |
-| `site` | `kernel`; its two index passes also `index.store` |
-| `index` | `kernel`; the kinds of schemas only through `index/ports.py` |
-| `gates` | the standard library |
+| Layer | Holds | May import |
+|---|---|---|
+| `shared` | algorithms and primitives | nothing of the platform |
+| `domain` | structure, properties **and rules** of packages and schemas | `shared` |
+| `application` | use cases and their ports | `domain`, `shared` |
+| `infrastructure` | files, store, site; implements the ports | `domain`, `shared`, `application.ports` |
+| `interfaces` | arguments in, text out; puts the parts together at the start | all of them |
+| `gates` | - | the standard library |
 
-A module enters `kernel` only when two layers above it need it and it decides nothing about an application. "Several places use it" is not
-enough: such code belongs to the layer whose knowledge it holds.
+**`shared` and `domain` are pure.** They never touch a file, a database, a process or the network. The check enforces it: `os`, `pathlib`, `io`, `sqlite3`, `subprocess`, `urllib`, `http`, `socket`, `shutil`, `tempfile` and `open` are errors there.
 
-Inside `index/`: `build` never sees the store, `store` never sees the meaning of a row, `read` never refreshes, and only `coordinator`
-knows the order of a refresh.
+### Rules of the model
+
+1. **A rule lives beside the structure it protects.** "A replacing layer points at its base", "a package graph has no cycle", "an existing identity is never replaced" are in `domain`, once. A use case asks; it does not know the rule again.
+2. **What is not understood is kept.** The model carries unknown parts of a file and gives them back. A schema that is read and written without a change is equal byte for byte.
+3. **A kind is one folder in `domain` and one in `infrastructure/files`.** One kind does not import another; what they share is in `domain/schema`. So several kinds can be moved at the same time, by different people.
+4. **The command line and the server are equal.** Both call the same use case; neither calls the other.
+5. **The index is not the model.** It is a read copy built from it, and it can be deleted at any time.
+6. **Words** come from the dictionary of the architecture plan. One thing, one name, in the code and in the documents.
+
+Inside `infrastructure` one adapter does not import another: `files`, `index` and `site` meet only in a use case. For the first copies there are named exceptions; each has the step that removes it.
 
 ## Rules of the move
 
 1. **Copy, prove, then change.** Every module first arrives as it is, with its tests, and gives the same results as the original. Only then
-   is it refactored. Never both in one commit.
+   is it refactored. Never both in one commit. A module that mixes the model with files **lands in `infrastructure`**; its model is then taken out
+   into `domain`. So the domain never holds mixed code, not even for a day.
 2. **The current tree is frozen.** Only a defect that blocks live work is fixed there, and the same fix lands here.
 3. **The dependency rule is a test from the first file.** It has no list of tolerated old violations. The one temporary exception is named below.
 4. **Correct before fast.** No optimisation may change the meaning, the completeness or the trustworthiness of an answer. An
    uncertain dependency is shown as uncertain, never dropped.
-5. **No features.** A new capability waits for the switch.
+5. **No features.** A new capability waits until the new server is connected.
 6. **No new dependencies.** Standard library, plain functions, dataclasses and small protocols. No container, no plugin loader.
 
 ## The one temporary bridge
@@ -81,13 +100,13 @@ knows the order of a refresh.
 The index cannot be separated completely in this stage. To describe a schema it calls the readers of objects, pages, rules and processes, and
 those move in stage 2. They also open the current tree's own workspace scan, which has its own cache.
 
-So `index/ports.py` names what the index needs (`kinds`, and `build_item`, which gives an entry and its inputs), and one file, `index/legacy_kinds.py`, implements it
+So `application/ports` names what the index needs (`kinds`, and `build_item`, which gives an entry and its inputs), and one file, `infrastructure/legacy/kinds.py`, implements it
 with the current tree. Four conditions keep the bridge honest:
 
 - it is the only file in `crt_ep` that may import the current tree, and the architecture check enforces that;
 - the coordinator drops the old workspace cache together with its own, so that both see the same files;
 - **it returns the inputs of every result, not only the result** (below);
-- stage 2 replaces the file and changes nothing else in `index/`.
+- stage 2 replaces the file and changes nothing else in the index.
 
 ### The contract of the bridge: every input is reported
 
@@ -108,7 +127,7 @@ Five points where the work can stop and still be worth something. Each has one c
 
 | Checkpoint | After | It proves alone | Evidence |
 |---|---|---|---|
-| A. The ground | steps 0 and 1 | the rules are enforced, the kernel equals the original | the check, the kernel parity |
+| A. The ground | steps 0 and 1 | the rules are enforced, the ground equals the original, the pattern model / files stands on one example | the check, the parity |
 | B. The equal index | step 2 | a second index gives the same answers and reports its inputs | answer parity, the completeness test, **the first shadow run** |
 | C. The judge | steps 3 and 4 | every wrong answer of today is known by name; six parts, same answers | the list of known differences, the second shadow run |
 | D. The correct index | step 5 | no unexplained difference after any change | the list is empty but for the fast mode, the hand-written list, the third shadow run |
@@ -146,17 +165,20 @@ Each step ends with a commit that is complete on its own. A step starts only whe
 
 **Exit:** a planted violation of each error fails the check, and one of each warning is printed. A planted difference fails the parity runner. The old suites are still green.
 
-### Step 1. The kernel
+### Step 1. The ground of the model
 
 About 2,100 lines, nearly independent already. One module is split when it is cleaned, because it mixes levels: the file helpers also hold
-Creatio's data types and identifiers, and those go to `creatio/`. Three imports point upward, and they are the design work of this step:
+Creatio's data types and identifiers, and those go to `domain/schema`. Three imports point upward, and they are the design work of this step:
 
 | Import today | In `crt_ep` |
 |---|---|
 | the diff module takes its parser from the workspace module | the parser moves into the diff module |
 | the schema base opens a workspace by itself | the workspace is handed in by the caller |
-| filters take an error type from the describe layer | the error type moves to `kernel/base/errors.py` |
+| filters take an error type from the describe layer | the error type moves to `shared/errors.py` |
 
+- Pure already, straight to their place: the text helpers to `shared`; the metadata diff, expressions and filters to `domain`.
+- Mixed with files, to `infrastructure` first: the file helpers, resources, the schema base, SQL scripts, the C# outline.
+- **Then the pattern of the whole platform is made on one example**, the schema base: the model (`domain/schema`) and what reads and writes it (`infrastructure/files`). Every kind of stage 2 follows it, so it is reviewed as a design and not only as code.
 - Copy with parity: read and write back every file of the test packages, unchanged; the same TOON, filter and expression results.
 - One place each for: the name rule, the default platform version, the platform's constant identifiers, the `project.json` reader.
 - Reading a file reports its encoding in the result; the global list of old encodings goes.
@@ -191,10 +213,10 @@ Written **before** the index is taken apart, because it judges everything after.
 
 ### Step 4. The index in six parts
 
-- `scan`, `symbols`, `build`, `store`, `read` and `coordinator`, plus the text answers.
+- The copy landed in `infrastructure/index` whole. Now it goes to its layers: `scan`, `store` and the SQL queries stay; `symbols`, `build` and the `coordinator` become use cases in `application/index`; the text answers go to `interfaces/text`; the rules of identity to `domain/schema`.
 - Nothing is improved here: the same answers, the same list of known differences.
 
-**Exit:** the answers still byte-equal, the list unchanged, the check at zero for `index/`.
+**Exit:** the answers still byte-equal, the list unchanged, the check at zero, the named exceptions for the first copies gone.
 
 ### Step 5. Correctness
 
@@ -254,7 +276,7 @@ green. An optimisation without a clear gain is dropped.
 | The bridge spreads and stage 2 becomes harder | one file, enforced; its list of names is reviewed at the exit |
 | The proof shows more defects than step 5 covers | step 5 fixes the listed ones; a new class goes to the owner first |
 | The two trees drift apart | the freeze; a fix goes into both the same day |
-| The work is not visible to users for a long time | early internal use, below; blocking defects are still fixed in the current tree |
+| The work is not visible to users for a long time | the shadow runs and the new server's own tests give evidence early; blocking defects are still fixed in the current tree |
 
 ## Three kinds of "the same"
 
@@ -264,17 +286,23 @@ green. An optimisation without a clear gain is dropped.
 | facts equal | the same knowledge, in another order or with other generated identifiers | incremental against rebuild; later the generators, where 16 of 26 files already differ in bytes and not in meaning |
 | equal to a hand-written list | the knowledge is right | step 5; the only one of the three that finds an error both sides share |
 
-## Internal use before the switch
+## The new server beside the old one
 
-There is one public switch, at the end. Before it, a finished part is used by the team, with a command of its own, read-only, and no flags in the
-server:
+`crt-ep-mcp` is a server of its own, not a new version of the old one. It grows with the platform; the old server stays as it is, works for everybody, and gets only fixes of blocking defects.
 
-| When | What |
+| Part of `crt-ep-mcp` | Where it comes from |
 |---|---|
-| from step 2 on | shadow runs |
-| end of stage 1 | the new index answers `python -m crt_ep.index` for the team |
-| stage 2 | the new `describe` beside the old one on real tasks, differences collected |
-| each later stage | its part the same way, first where it only reads |
+| recipes, code style, platform facts | the texts stay in `creatio-knowledge-base/`, both servers read them; the code that searches them is `application/knowledge` |
+| tools for projects: describe, find, dependencies, generate, merge, push | only `crt_ep` |
+| what is not ported yet | absent. No tool of the new server calls the old library |
+
+- **The guarantee is the process.** The server starts without the current tree on its path, so an old module cannot be imported by accident. A test calls every tool and looks at the loaded modules.
+- **One honest exception.** Until stage 2 the index reads schemas through the bridge. A tool that does is marked `bridged` in the server's overview, and the test allows it by name. The list is empty at the end of stage 2.
+- **Nobody connects it until the owner says it is solid.** Until then it runs in tests and in shadow runs beside the old one. So there are never two servers with the same tools in front of an agent.
+- **Solid** means: every tool a project needs is there; its answers equal the old server's, or the difference is a named fix; no tool is `bridged`; one real task is done from start to end on a test site; the owner has read the report.
+- Tools that only read come first. Tools that write come with a whole kind of schema, never half of one.
+
+Then the owner connects the new server and disconnects the old one. That is the switch, and going back is the same step in the other direction.
 
 ## Room for what comes later
 
@@ -289,4 +317,4 @@ New capabilities wait outside this stage, in an order that builds nothing twice:
 - **Typed impact on the facts the index already has** can come right after stage 1: it only reads edges.
 - **Behavioural edges and rings come after the readers of objects, processes and C# have moved** (stage 2), because they change those readers.
 
-Stage 2 moves the kinds of schemas and removes the bridge. Then come site access, delivery, merge, specification and the checks, the doors, and one switch.
+Stage 2 moves the kinds of schemas and removes the bridge: first **one** kind, the object, from the file to the command, to prove the pattern; then the others side by side. Then come site access, delivery, merge, specification and the checks. Each adds its tools to the new server, until it is solid.

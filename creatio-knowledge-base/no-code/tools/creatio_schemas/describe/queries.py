@@ -20,6 +20,7 @@ from ..rules import RuleSchema
 from ..sqlscript import SqlScript
 from ..usertask import UserTaskSchema
 from .core import DEFAULT_LIMIT, GenericItem, QueryError, cut
+from .index import UNREADABLE, _take_unreadable_line, _unknown_schemas, _unreadable_line
 
 
 def _match(value: str | None, wanted: str | None) -> bool:
@@ -278,6 +279,7 @@ def q_p_elements(p: ProcessSchema, name, f):
 
 
 def q_p_element(p: ProcessSchema, name, f):
+    skipped = {}
     e = p.element(_need(name, "element"))
     lines = [f"{e['A2']} [{_el_kind(e)}] caption={p.resources.get(f'BaseElements.{e['A2']}.Caption')!r} at {e.get('BL3')}"]
     for par in p.element_params(e):
@@ -294,7 +296,7 @@ def q_p_element(p: ProcessSchema, name, f):
                 elif par["A2"] == values_param and (par.get("L8") or {}).get("GS2"):
                     lines.append(f"    values: {p.describe_record_values(e)}")
             except (ValueError, KeyError):
-                pass
+                skipped[f"{p.name}.{e['A2']}.{par['A2']}"] = "process"
     by_uid = {x["UId"]: x["A2"] for x in p.elements}
     for fl in p.flows():
         if fl.get("CI1") == e["UId"] or fl.get("CI2") == e["UId"]:
@@ -308,7 +310,7 @@ def q_p_element(p: ProcessSchema, name, f):
         lines.append(f"    script: {len(e.get('CH1', ''))} chars (ask 'script {e['A2']}')")
     if p.describe_signal(e):
         lines.append(f"    {p.describe_signal(e)}")
-    return "\n".join(lines)
+    return "\n".join(lines + _unreadable_line(skipped=skipped))
 
 
 def q_p_params(p: ProcessSchema, name, f):
@@ -630,7 +632,7 @@ def q_pg_map(pg: PageSchema, name, f):
     return "\n".join(lines)
 
 
-def _rules_naming(pg: PageSchema, addon: str, needles: set[str]) -> tuple[str, list[tuple[str, str, bool]], int] | None:
+def _rules_naming(pg: PageSchema, addon: str, needles: set[str], skipped: dict) -> tuple[str, list[tuple[str, str, bool]], int] | None:
     """(addon name, [(rule name, caption, enabled)] of the rules that name a needle, all rules) for `<addon>` of the workspace, or None."""
     from .core import open_item
 
@@ -643,8 +645,8 @@ def _rules_naming(pg: PageSchema, addon: str, needles: set[str]) -> tuple[str, l
                 if any(re.search(rf"(?<![\w.]){re.escape(n)}(?!\w)", text) for n in needles):
                     found.append((rule["BR3"], rs.caption(rule) or "", rule.get("BR4", True)))
             return addon, found, len(rs.rules)
-        except Exception:
-            continue
+        except UNREADABLE:
+            skipped[f"{hit['dir'].parent.parent.name}/{addon}"] = "rules"
     return None
 
 
@@ -658,7 +660,7 @@ def _handler_lines(src: str, needles: set[str]) -> tuple[list[int], list[int]]:
     return sorted(set(reads)), sorted(set(writes))
 
 
-def _test_files(pg: PageSchema, words: list[str]) -> list[tuple[str, int, str]]:
+def _test_files(pg: PageSchema, words: list[str], skipped: dict) -> list[tuple[str, int, str]]:
     """(file, line, text) of the first line of each framework case that holds one of `words`; the folder is project.json paths.testFramework."""
     root = pg.package.parent.parent if pg.package.parent.name == "packages" else pg.package.parent
     try:
@@ -674,6 +676,7 @@ def _test_files(pg: PageSchema, words: list[str]) -> list[tuple[str, int, str]]:
             try:
                 lines = read_text(path)[0].splitlines()
             except (OSError, UnicodeDecodeError):
+                skipped[path.relative_to(base).as_posix()] = "test"
                 continue
             hit = next(((i, t.strip()) for i, t in enumerate(lines, 1) for w in words if w and w.casefold() in t.casefold() and not t.lstrip().startswith("#")), None)
             if hit:
@@ -711,9 +714,10 @@ def q_pg_about(pg: PageSchema, name, f):
                         target["values"] += [k.get("caption") or k.get("value") for k in de.get("keys", []) if isinstance(k, dict)]
                         target["rows"] = target.get("rows", 0) + de.get("rows", 0)
             out["lookup"] = target
-    out["page_rules"] = _rules_naming(pg, pg.name + "BusinessRule", needles)
+    skipped = _unknown_schemas(pg.workspace, pg.workspace.root.iterdir())
+    out["page_rules"] = _rules_naming(pg, pg.name + "BusinessRule", needles, skipped)
     if entity:
-        out["object_rules"] = _rules_naming(pg, entity + "BusinessRule", needles)
+        out["object_rules"] = _rules_naming(pg, entity + "BusinessRule", needles, skipped)
     for req, src in pg.handlers():
         reads, writes = _handler_lines(src, needles)
         if reads or writes:
@@ -722,9 +726,9 @@ def q_pg_about(pg: PageSchema, name, f):
     out["validators"] = sorted((attrs.get("validators") or {}).keys()) if isinstance(attrs.get("validators"), dict) else []
     values_text = json.dumps(pg.element(key).get("values") or {}, ensure_ascii=False) if pg.has(key) else ""
     out["converters"] = sorted(set(re.findall(r"\|\s*([A-Za-z_][\w.]*)", values_text)))
-    out["tests"] = [{"file": p, "line": n, "text": t} for p, n, t in _test_files(pg, [caption or "", column or "", key])]
+    out["tests"] = [{"file": p, "line": n, "text": t} for p, n, t in _test_files(pg, [caption or "", column or "", key], skipped)]
     if f.get("format") == "json":
-        return json.dumps({**where, "lookup_target": out["lookup"],
+        return json.dumps({**where, **({"skipped": sorted(skipped)} if skipped else {}), "lookup_target": out["lookup"],
                            "page_rules": out["page_rules"] and {"addon": out["page_rules"][0], "rules": [dict(zip(("name", "caption", "enabled"), r)) for r in out["page_rules"][1]]},
                            "object_rules": out["object_rules"] and {"addon": out["object_rules"][0], "rules": [dict(zip(("name", "caption", "enabled"), r)) for r in out["object_rules"][1]]},
                            "handlers": out["handlers"], "validators": out["validators"], "converters": out["converters"], "tests": out["tests"]},
@@ -759,8 +763,8 @@ def q_pg_about(pg: PageSchema, name, f):
         touched = True
         lines.append(f"  test {t_['file']}:{t_['line']}  {t_['text']}")
     if not touched:
-        lines.append(f"  nothing touches {key} beyond the page")
-    return "\n".join(lines)
+        lines.append(f"  references to {key} not found in what could be read" if skipped else f"  nothing touches {key} beyond the page")
+    return "\n".join(lines + _unreadable_line(skipped=skipped))
 
 
 PAGE = {"sections": q_sections, "elements": q_pg_elements, "element": q_pg_element, "attributes": q_pg_attributes,
@@ -982,7 +986,10 @@ def q_c_callers(c, name, f):
 
     key = _need(name, "callers")
     hits = callers(c, key)
-    return "\n".join(cut(hits, int(f.get("limit", DEFAULT_LIMIT)), offset=int(f.get("offset", 0)))) if hits else f"nothing calls {key} in the workspace"
+    skipped = _unknown_schemas(c.workspace, c.workspace.root.iterdir())
+    absence = f"calls to {key} not found in what could be read" if skipped else f"nothing calls {key} in the workspace"
+    lines = cut(hits, int(f.get("limit", DEFAULT_LIMIT)), offset=int(f.get("offset", 0))) if hits else [absence]
+    return "\n".join(lines + _unreadable_line(skipped=skipped))
 
 
 def q_c_outline(c, name, f):
@@ -1015,14 +1022,15 @@ def q_c_where(c, name, f):
             return where(c, name, culture)
         except KeyError as exc:
             raise QueryError(exc.args[0]) from None
+    skipped = {}
     if c.kind == "detail":
-        lines = shown_on(c.package, c.name)
+        lines = shown_on(c.package, c.name, skipped)
     elif c.kind == "section":
         lines = [f"section of {c.entity}" if c.entity else "section of no object"]
     else:
         lines = opens_from(c.package, c.name, c.descriptor.data.get("UId"), culture, _env(f), f.get("env", ""))
-    pages = pages_of(c.package, c.entity) if c.entity and c.kind != "edit page" else None
-    return "\n".join(lines + ([pages] if pages else []))
+    pages = pages_of(c.package, c.entity, skipped=skipped) if c.entity and c.kind != "edit page" else None
+    return "\n".join(lines + ([pages] if pages else []) + _unreadable_line(skipped=skipped))
 
 
 def q_c_map(c, name, f):
@@ -1060,9 +1068,13 @@ def answer(item, topic: str, name: str | None, filters: dict[str, str]) -> str:
     list_topics = {"files", "resource", "columns", "elements", "params", "flows", "rules", "attributes",
                    "handlers", "containers", "stages", "steps", "moves", "members", "operations", "find",
                    "rows", "diff", "methods", "messages", "details", "mixins", "classes", "usings", "regions",
-                   "deps", "sections", "data-sources", "uses", "used-by", "map", "about", "filters"}
+                   "deps", "sections", "data-sources", "uses", "used-by", "map", "filters"}
     if filters.get("format") == "json":  # one JSON object is not a list to cut
         return result
+    if topic == "about":
+        lines = result.splitlines()
+        tail = _take_unreadable_line(lines)
+        return "\n".join([_limited(lines, filters)] + tail)
     if topic in list_topics or (topic == "resources" and filters.get("culture")):
         return _limited(result.splitlines(), filters)
     return result

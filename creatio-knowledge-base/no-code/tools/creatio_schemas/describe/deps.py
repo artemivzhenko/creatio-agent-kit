@@ -525,20 +525,24 @@ def deps_of(item, resolver: Resolver, kind: str) -> list[Edge]:
 def dependencies(path: Path | str, name: str, direction: str = "both", kind: str = "", via: str = "", limit: int | None = None, offset: int = 0) -> str:
     """`depends on` and `dependents` of a schema over every package of the workspace, from the indexes."""
     from .core import DEFAULT_LIMIT, cut
-    from .index import Indexed, _unreadable_line
+    from .index import Indexed, _index_skips, _partial, _unreadable_line
     limit = DEFAULT_LIMIT if limit is None else limit
     ws = Indexed(path)
     own = [(f, n, json.loads(e)) for f, n, e in ws.rows("select package, name, entry from nodes where {pkgs} and name = :n collate nocase "
                                                          "order by kind = 'data', name", n=name)]
+    skipped = _index_skips(ws, "deps_error")
+    partial = _partial(skipped, "dependencies", kind)
+    tail = _unreadable_line(skipped=skipped, question="dependencies", kind=kind)
     if not own:
-        return "\n".join(ws.stale + [f"no schema named {name} in {', '.join(p.name for p in ws.pkgs)}"])
+        absence = f"{name}: not found in what could be read" if partial else f"no schema named {name} in {', '.join(p.name for p in ws.pkgs)}"
+        return "\n".join(ws.stale + [absence] + tail)
     out = []
     for folder, n, e in own:
         out.append(f"{n}  {e.get('kind', 'data')} in {ws.name[folder]}")
     if direction in ("both", "out"):
         edges = [Edge.from_dict(d) for _, _, e in own for d in e.get("deps", [])]
         edges = [e for e in edges if (not kind or e.to_kind == kind) and (not via or e.via == via)]
-        out.append("depends on:" if edges else "depends on: nothing typed" + (f" of kind {kind}" if kind else ""))
+        out.append("depends on:" if edges else "depends on: not found in what could be read" if partial else "depends on: nothing typed" + (f" of kind {kind}" if kind else ""))
         out += cut([f"  {e.line()}" for e in sorted(edges, key=lambda e: (e.to_kind, e.to_name.lower(), e.via))], limit, offset=offset)
     if direction in ("both", "in"):
         users = []
@@ -546,9 +550,9 @@ def dependencies(path: Path | str, name: str, direction: str = "both", kind: str
             if (not kind or from_kind == kind) and (not via or e.via == via):
                 where = "" if any(folder == o for o, _, _ in own) else f", {ws.name[folder]}"
                 users.append(f"  {from_kind} {from_name}{where}  {e.via}" + (": " + ", ".join(e.detail) if e.detail else "") + ("" if e.ref == "uid" else f"  [{e.ref}]"))
-        out.append("dependents:" if users else "dependents: nothing typed in the workspace" + (f" of kind {kind}" if kind else ""))
+        out.append("dependents:" if users else "dependents: not found in what could be read" if partial else "dependents: nothing typed in the workspace" + (f" of kind {kind}" if kind else ""))
         out += cut(sorted(users), limit, offset=offset)  # an offset applies to each of the two lists
-    return "\n".join(ws.stale + out + _unreadable_line(ws.indexes))
+    return "\n".join(ws.stale + out + tail)
 
 
 class _NoPackages:
@@ -572,7 +576,7 @@ def impact(path: Path | str, schemas: list[str], tasks: Path | str | None = None
     process, rules ...) - a lookup of a hundred dependents is read one kind at a time."""
     from ..tasks import active_locks
     from .core import DEFAULT_LIMIT, cut
-    from .index import Indexed
+    from .index import Indexed, _index_skips, _partial, _unreadable_line
     limit = DEFAULT_LIMIT if limit is None else limit
     try:
         ws = Indexed(path)
@@ -585,12 +589,15 @@ def impact(path: Path | str, schemas: list[str], tasks: Path | str | None = None
             current = re.sub(r"^/([a-zA-Z])/", r"\1:/", current)
         folder = Path(current).resolve()
         current = folder.name if folder.parent == Path(tasks).resolve() else None
+    skipped = _index_skips(ws, "deps_error")
+    partial = _partial(skipped, "dependencies", kind)
+    tail = _unreadable_line(skipped=skipped, question="dependencies", kind=kind)
     changes, affects = active_locks(tasks, current) if tasks else ({}, {})
     rows, conflicts, all_dependents = [], 0, []
     for schema in schemas:
         key = schema.lower()
         own = ws.rows("select package, name, kind from nodes where {pkgs} and name = :n collate nocase order by kind = 'data', name", n=schema)
-        head = f"{own[0][1]}  {own[0][2]} in {ws.name[own[0][0]]}" if own else f"{schema}  (not in the workspace)"
+        head = f"{own[0][1]}  {own[0][2]} in {ws.name[own[0][0]]}" if own else f"{schema}  (not found in what could be read)" if partial else f"{schema}  (not in the workspace)"
         notes = []
         if key in changes:
             notes.append(f"CONFLICT: task {changes[key]} changes it")
@@ -609,16 +616,17 @@ def impact(path: Path | str, schemas: list[str], tasks: Path | str | None = None
                 all_dependents.append(fn)
         rows.append((head, notes, lines))
     out = []
+    absence = "not found in what could be read" if partial else "none typed"
     if md:
         out += ["## Impact", "", "| Schema | Dependents | Other active tasks |", "|---|---|---|"]
         for head, notes, lines in rows:
             name = head.split("  ")[0]
             others = "; ".join(notes + [l.split(" - ")[1] + f" ({l.split(' (')[0]})" for l in lines if " - task " in l]) or "-"
-            out.append(f"| `{name}` | {', '.join(l.split(' - task ')[0] for l in cut(lines, limit)) or 'none typed'} | {others} |")
+            out.append(f"| `{name}` | {', '.join(l.split(' - task ')[0] for l in cut(lines, limit)) or absence} | {others} |")
     else:
         for head, notes, lines in rows:
             out.append(head + (f"  [{'; '.join(notes)}]" if notes else ""))
-            out.append(f"  dependents ({len(lines)}):" if lines else "  dependents: none typed in the workspace")
+            out.append(f"  dependents ({len(lines)}):" if lines else f"  dependents: {absence}" if partial else "  dependents: none typed in the workspace")
             out += ["    " + l for l in cut(lines, limit)]
     uncovered: dict[str, list[str]] = {}  # an item that computes an object's name may depend on these schemas unseen
     for _, area, node in ws.rows("select package, to_name, node from edges where {pkgs} and via = 'uncovered' order by node"):
@@ -629,4 +637,4 @@ def impact(path: Path | str, schemas: list[str], tasks: Path | str | None = None
     out.append(f"affects: {', '.join(all_dependents) if all_dependents else '(none)'}")
     out.append(f"{len(all_dependents)} dependents of {len(schemas)} schema(s); {conflicts} conflict(s) with other active tasks"
                + ("" if tasks else " (no tasks folder given: locks not checked)"))
-    return "\n".join(ws.stale + out), conflicts
+    return "\n".join(ws.stale + out + tail), conflicts

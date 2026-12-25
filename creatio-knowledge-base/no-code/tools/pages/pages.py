@@ -341,14 +341,18 @@ def from_schema(_, a):
 
 
 def audit(page, a):
+    from creatio_schemas.describe.index import _unreadable_line
     from creatio_schemas.page.audit import audit as run
 
-    lines = run(page, a.all)
+    skipped = {}
+    lines = run(page, a.all, skipped=skipped)
     for line in lines:
         print(line)
     if page.replacing:
         print(f"# a replacing copy of {page.replacing}: the counts cover this layer only")
     print(f"{page.name}: {len(lines)} " + ("count(s)" if a.all else "finding(s)"))
+    for line in _unreadable_line(skipped=skipped):
+        print(line)
     return 1 if lines and not a.all else 0
 
 

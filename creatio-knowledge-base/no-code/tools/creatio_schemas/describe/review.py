@@ -162,7 +162,7 @@ def _column_names(text: str) -> set[str]:
     return {json.loads(v)["A2"] for op, path, v in parse_diff(text) if op in "+=" and path == "MetaData.Schema.D2" and v.startswith("{")}
 
 
-def site_clashes(workspace: Path, rel: str, notes: list[str]) -> list[str]:
+def site_clashes(workspace: Path, rel: str, notes: list[str], skipped: dict | None = None) -> list[str]:
     """S31-T12: a staged object whose new columns (against HEAD) or whose new schema the last `index --env` pass found on the site."""
     from .site import NO_PASS, column_clash, schema_clash
 
@@ -172,7 +172,16 @@ def site_clashes(workspace: Path, rel: str, notes: list[str]) -> list[str]:
     package, name = workspace / "packages" / parts[1], parts[3]
     try:
         desc = json.loads(_git(workspace, ["show", f":./packages/{parts[1]}/Schemas/{name}/descriptor.json"]).lstrip("\ufeff"))["Descriptor"]
-    except (RuntimeError, ValueError, KeyError):
+    except RuntimeError:
+        return []  # metadata alone need not belong to a staged object
+    except (ValueError, KeyError):
+        from .index import _unreadable_line
+
+        path = "/".join(parts[:4] + ["descriptor.json"])
+        if skipped is None:
+            notes.extend(_unreadable_line(skipped={path: "?"}))
+        else:
+            skipped[path] = "?"
         return []
     if desc.get("ManagerName") != "EntitySchemaManager":
         return []
@@ -294,17 +303,18 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
     default_config = workspace / "architecture.json"
     if config or default_config.is_file():
         config_path = workspace / config if config else default_config
-        out.extend(arch_problems(workspace / "packages", config_path))
+        out.extend(arch_problems(workspace / "packages", config_path, notes))
     elif notes is not None:
         notes.append("no architecture.json - the layer gate did not run")
     lookups = None
     references = None
+    skipped = {}
     checked_sql = set()
     secrets = secrets_hook()
     for rel in staged:
         parts, low = rel.split("/"), rel.lower()
         out += setting_bindings(workspace, rel, allowed)
-        out += site_clashes(workspace, rel, notes if notes is not None else [])
+        out += site_clashes(workspace, rel, notes if notes is not None else [], skipped)
         note = rights_note(workspace, rel, tasks)
         if note and notes is not None:
             notes.append(note)
@@ -340,7 +350,7 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
                 columns = lint.object_columns(read_schema_file(rel.removesuffix("descriptor.json") + "metadata.json"))
                 if not name.endswith("Lookup"):
                     if references is None:
-                        references = lint.lookup_references(workspace, schema_paths, read_schema_file)
+                        references = lint.lookup_references(workspace, schema_paths, read_schema_file, skipped)
                     findings.extend(lint.lookup_suffix(rel, name, descriptor, references))
             findings.extend(lint.default_name(rel, name, columns, prefix))
             findings.extend(lint.process_suffix(rel, name, descriptor))
@@ -358,7 +368,7 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
             findings.extend(lint.task_key(rel, name, description))
         elif len(parts) == 5 and parts[2] == "Schemas" and parts[4] == "metadata.json":
             text = _git(workspace, ["show", f":./{rel}"]).lstrip("\ufeff")
-            findings.extend(lint.script_task_too_long(rel, text))
+            findings.extend(lint.script_task_too_long(rel, text, skipped))
         elif len(parts) == 5 and parts[2] == "SqlScripts" and database in (None, "PostgreSQL"):
             descriptor = "/".join(parts[:4] + ["descriptor.json"])
             if low.endswith(".sql"):
@@ -376,6 +386,10 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
                 out.append(finding)
             elif notes is not None:
                 notes.append(finding)
+    if skipped and notes is not None:
+        from .index import _unreadable_line
+
+        notes.extend(_unreadable_line(skipped=skipped))
     return out
 
 

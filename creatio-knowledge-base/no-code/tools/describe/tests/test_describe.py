@@ -614,7 +614,7 @@ def test_broken_items_cost_one_line_each():
         shutil.copytree(CS / "Files", pkg / "Files", dirs_exist_ok=True)
         (pkg / "Data" / "UsrEmpty").mkdir()
         shutil.copy(pkg / "Data" / "UsrStatus" / "descriptor.json", pkg / "Data" / "UsrEmpty" / "descriptor.json")
-        (pkg / "Data" / "UsrEmpty" / "data.json").write_bytes(b"")  # an empty data.json
+        (pkg / "Data" / "UsrEmpty" / "data.json").write_bytes(b" ")  # whitespace is malformed JSON
         (pkg / "Data" / "UsrNoDescriptor").mkdir()  # a Data folder without its descriptor
         (pkg / "Data" / "UsrNoDescriptor" / "data.json").write_text("{}", encoding="utf-8")
         cs = pkg / "Files" / "cs"
@@ -1041,7 +1041,7 @@ def test_export_writes_a_file_per_item_and_removes_the_gone_ones():
         shutil.copytree(DATA, pkg)
         (pkg / "Data" / "UsrEmpty").mkdir()
         shutil.copy(pkg / "Data" / "UsrStatus" / "descriptor.json", pkg / "Data" / "UsrEmpty" / "descriptor.json")
-        (pkg / "Data" / "UsrEmpty" / "data.json").write_bytes(b"")
+        (pkg / "Data" / "UsrEmpty" / "data.json").write_bytes(b" ")
         out = Path(tmp) / "export"
         export(pkg, out)
         assert (out / "UsrPkg" / "Data" / "UsrEmpty.md").read_text(encoding="utf-8").startswith("Data/UsrEmpty: cannot read: ") and \
@@ -3987,6 +3987,7 @@ def _writes_workspace(root: Path) -> Path:
                                             'void Notify() { MsgChannelUtilities.PostMessageToAll("UsrOrderChanged", "{}"); } }\n', encoding="utf-8")
     page = pkg / "Schemas" / "UsrOrder_FormPage"
     page.mkdir(parents=True)
+    (page / "descriptor.json").write_bytes(b'{"Descriptor":{"Name":"UsrOrder_FormPage","ManagerName":"ClientUnitSchemaManager","UId":"5d2a1c3e-0000-4000-8000-000000000001"}}')
     (page / "UsrOrder_FormPage.js").write_text('define("UsrOrder_FormPage", [], function() { return { handlers: [{ request: "x", handler: async (request) => {\n'
                                               '  request.$context.UsrStatus = null;\n  Terrasoft.ServerChannel.on("UsrOrderChanged", (msg) => { if (msg.Header.Sender === "UsrOrderChanged") {} });\n} }] }; });\n',
                                               encoding="utf-8")
@@ -4315,7 +4316,7 @@ def test_a_commented_block_in_a_page_and_a_binding_without_rows_do_not_break_the
         assert marker in body
         page.write_text(body.replace(marker, marker + '\n\t/* {\n\t\t"operation": "insert", "name": "UsrOldField",\n\t\t"values": { "type": "crt.Input", "label": "a // b" }\n\t}, */\n\t// "operation": "remove", "name": "UsrGone",\n', 1), encoding="utf-8")
         desc = json.loads((DATA / "Data" / "SysSettings_UsrMaxRows" / "descriptor.json").read_text(encoding="utf-8-sig"))
-        for name, data_text in (("UsrNullRows", '{"PackageData": null}'), ("UsrNoDataFile", None), ("UsrBlankFile", "")):
+        for name, data_text in (("UsrNullRows", '{"PackageData": null}'), ("UsrNoDataFile", None), ("UsrBlankFile", " ")):
             folder = pkg / "Data" / name
             folder.mkdir(parents=True)
             desc["Descriptor"]["Name"] = name
@@ -6455,6 +6456,408 @@ def test_merge_package_folds_rules_into_the_definition_and_checks_fold_order_by_
                 assert f"note    order   {obj}: UsrSynthDomainB folds after the target, disjoint - fine" in lines, text
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def _partial_tail(text, name):
+    tail = text.splitlines()[-1]
+    assert "partial: skipped " in tail and name in tail and text.count("partial: skipped ") == 1, text
+
+
+def test_partial_writer_search_keeps_readable_packages_and_legacy_text():
+    from tempfile import TemporaryDirectory
+    from creatio_schemas.describe.writes import who_sets, who_reads_message, find_in_processes
+    from creatio_schemas.describe.index import find_text
+
+    with TemporaryDirectory() as tmp:
+        root = _writes_workspace(Path(tmp))
+        pkg = root / "packages/UsrPkg"
+        other = root / "packages/UsrTests"
+        _layer_workspace(root, {"UsrTests": ([], {})})
+        broken = other / "Schemas/UsrShipment"
+        broken.mkdir(parents=True)
+        (broken / "descriptor.json").write_bytes(b"{")
+        body = pkg / "Files/cs/UsrOrderListener.cs"
+        body.write_bytes(body.read_bytes() + b"// \xc0")
+        text = who_sets(root, "UsrOrder.UsrStatus")
+        assert "UsrOrderListener.cs" in text and "script " in text
+        _partial_tail(text, "UsrTests/UsrShipment")
+        _partial_tail(find_text(root, "SetColumnValue"), "UsrShipment")
+        _partial_tail(find_in_processes(root, "MarkDone"), "UsrShipment")
+        body.write_bytes(b"\x98")
+        text = who_reads_message(pkg, "UsrOrderChanged")
+        assert "subscribe" in text
+        _partial_tail(text, body.name)
+        assert "not found in what could be read" in who_reads_message(pkg, "UsrMissing")
+        assert "not found in what could be read" in find_text(pkg, "UsrMissing")
+
+
+def test_partial_process_values_filters_and_columns():
+    from tempfile import TemporaryDirectory
+    from unittest.mock import MagicMock
+    from creatio_schemas import ProcessSchema
+    from creatio_schemas.describe.columns_check import columns_check
+    from creatio_schemas.describe.queries import q_p_element
+    from creatio_schemas.describe.writes import who_sets, find_in_processes
+    from creatio_schemas.describe.uids import resolve
+
+    with TemporaryDirectory() as tmp:
+        pkg = _writes_workspace(Path(tmp)) / "packages/UsrPkg"
+        name = "UsrNotify_Process"
+        ps = ProcessSchema(pkg, name)
+        uid = ps.element("SetStatus")["UId"]
+        ps.element_param(ps.element("SetStatus"), "RecordColumnValues")["L8"]["GS2"] = "{"
+        ps.element_param(ps.element("ReadOrders"), "DataSourceFilters")["L8"]["GS2"] = '{"items":{"a":{"comparisonType":[]}}}'
+        ps.save()
+        text = find_in_processes(pkg, "MarkDone")
+        assert "script line" in text
+        _partial_tail(text, name)
+        text = who_sets(pkg, "UsrOrder.UsrAmount = 5")
+        assert "not found in what could be read" in text and "nothing sets" not in text
+        _partial_tail(text, name)
+        _partial_tail(columns_check(pkg, None, name)[0], name)
+        ps.site = MagicMock()
+        ps.site.names.return_value = {}
+        _partial_tail(q_p_element(ps, "SetStatus", {"env": "dev"}), "RecordColumnValues")
+        (pkg / "Schemas" / name / "metadata.json").write_bytes(b"{")
+        _partial_tail(who_sets(pkg, "UsrOrder.UsrStatus"), name)
+        _partial_tail(find_in_processes(pkg, "UsrMissing"), name)
+        _partial_tail(find_in_processes(pkg, name), name)
+        _partial_tail(resolve(pkg, uid), name)
+        (pkg / "Schemas" / name / "metadata.json").write_bytes(b"null")
+        text = resolve(pkg, uid)
+        assert "not found in what could be read" in text
+        _partial_tail(text, name)
+
+
+def test_partial_page_audit_and_about():
+    from tempfile import TemporaryDirectory
+    from creatio_schemas.describe.page_audit import audit_page
+    from creatio_schemas.rules import RuleSchema
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = _captioned_page(root)
+        name = "UsrOrder_FormPage"
+        RuleSchema.create(pkg, name).save()
+        addon = name + "BusinessRule"
+        (pkg / "Schemas" / addon / "metadata.json").write_bytes(b"{")
+        text = audit_page(pkg, name, True)
+        assert "object columns" in text
+        _partial_tail(text, addon)
+        (root / "project.json").write_bytes(b'{"paths":{"testFramework":"UsrTests"}}')
+        cases = root / "UsrTests/Cases"
+        cases.mkdir(parents=True)
+        (cases / "UsrOrder.act").write_bytes(b"\x98")
+        text = describe_item(pkg, name, "about UsrName")
+        assert "not found in what could be read" in text and "UsrOrder.act" in text
+        _partial_tail(text, addon)
+        _partial_tail(describe_item(pkg, name, "about UsrName limit=1"), addon)
+        (pkg / "Schemas/UsrOrder/metadata.json").write_bytes(b"{")
+        text = audit_page(pkg, name, True)
+        assert "object columns 0" not in text
+        _partial_tail(text, "UsrOrder")
+        from creatio_schemas.describe.uids import resolve
+        from creatio_schemas.workspace import Workspace
+        (pkg / "Schemas" / addon / "descriptor.json").write_bytes(b"{")
+        Workspace.forget(pkg.parent)  # simulate the next CLI invocation after the external edit
+        _partial_tail(resolve(pkg, addon), addon)
+        _partial_tail(audit_page(pkg, name, True), addon)
+
+
+def test_partial_caption_and_dependency_search():
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    from creatio_schemas.describe import caption_search
+    from creatio_schemas.describe.deps import dependencies, impact
+    from creatio_schemas.describe.index import _unreadable_line
+
+    with TemporaryDirectory() as tmp:
+        pkg = _captioned_page(Path(tmp))
+        with patch.object(caption_search, "captions_of", side_effect=ValueError()):
+            text = caption_search.resolve_caption(pkg, "UsrName", culture="all")
+            assert "UsrOrder.UsrName" in text
+            _partial_tail(text, "UsrOrder")
+            text = caption_search.resolve_caption(pkg, "UsrMissing", "lookup", "all")
+            assert "outside scope" in text and "partial:" not in text
+        name = "UsrOrder_FormPage"
+        (pkg / "Schemas" / name / "descriptor.json").write_bytes(b"{")
+        for text in (dependencies(pkg, "UsrOrder", "in", "page"), impact(pkg, ["UsrOrder"], kind="page")[0],
+                     impact(pkg, ["UsrOrder"], kind="page", md=True)[0], dependencies(pkg, "UsrMissing"),
+                     find_schema(pkg, "UsrMissing"), caption_search.resolve_caption(pkg, "UsrMissing")):
+            assert "not found in what could be read" in text, text
+            _partial_tail(text, name)
+        assert "outside scope" in _unreadable_line(skipped={name: "page"}, question="rules")[0]
+        assert "partial:" in _unreadable_line(skipped={name: "?"}, question="rules")[0]
+        assert "UsrOrder5" not in _unreadable_line(skipped={f"UsrOrder{i}": "object" for i in range(6)})[0]
+
+
+def test_partial_sections_and_classic_page():
+    from tempfile import TemporaryDirectory
+    from creatio_schemas.describe.sections import opens_from, shown_on, pages_of
+    from creatio_schemas.describe.columns_check import columns_check
+
+    with TemporaryDirectory() as tmp:
+        pkg = shutil.copytree(PAGES, Path(tmp) / "packages/UsrPkg")
+        data = pkg / "Data/UsrShipment"
+        data.mkdir(parents=True)
+        (data / "descriptor.json").write_bytes(b"{")
+        _partial_tail("\n".join(opens_from(pkg, "UsrOrder_FormPage", "5d2a1c3e-0000-4000-8000-000000000001")), "UsrShipment")
+        _partial_tail(pages_of(pkg, "UsrOrder"), "UsrShipment")
+        _partial_tail(describe_schema(pkg, "UsrOrder", 1), "UsrShipment")
+        folder = pkg / "Schemas/UsrOrder_FormPage"
+        body = folder / "UsrOrder_FormPage.js"
+        body.write_bytes(body.read_bytes() + b"// UsrDetail")
+        (folder / "properties.json").write_bytes(b"{")
+        _partial_tail("\n".join(shown_on(pkg, "UsrDetail")), folder.name)
+        (folder / "descriptor.json").unlink()
+        _partial_tail(columns_check(pkg, None, folder.name)[0], folder.name)
+
+
+def test_partial_merge_and_prefix_checks():
+    import json
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    from creatio_schemas.describe.architecture import Config, arch_check
+    from creatio_schemas.describe.merge import merge_plan
+
+    with TemporaryDirectory() as tmp:
+        root = _layer_workspace(Path(tmp), {"UsrPkg": ([], {}), "UsrTests": (["UsrPkg"], {})})
+        pkg = root / "packages/UsrPkg"
+        for i, folder in enumerate((pkg, pkg.parent / "UsrTests")):
+            _object_layer(folder, "Contact", [(f"UsrName{i}", f"5d2a1c3e-0000-4000-8000-00000000000{i}", SHORT_TEXT)])
+        body = pkg / "UsrOrder.cs"
+        body.write_bytes(b"UsrName0")
+        assert "reference from below" in merge_plan(root)[0]
+        read = Path.read_text
+
+        def denied(path, *args, **kwargs):
+            if path == body:
+                raise OSError()
+            return read(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", denied):
+            text = merge_plan(root)[0]
+            assert "Contact object" in text
+            _partial_tail(text, body.name)
+        folder = pkg / "Schemas/Contact"
+        (folder / "metadata.json").write_bytes(b"{")
+        data = pkg / "Data/UsrOrder"
+        data.mkdir(parents=True)
+        (data / "descriptor.json").write_bytes(b"{")
+        config = Config({"levels": [{"level": 1, "package": "UsrPkg"}], "rules": [{"id": "prefix", "kind": "prefix", "prefix": "Usr"}]})
+        report, code = arch_check(pkg.parent, config, as_json=True)
+        assert "UsrPkg/Contact" in json.loads(report)["skipped"]
+        (root / "architecture.json").write_bytes(json.dumps(config.data).encode())
+        problems, notes = _lint_precommit(root, {})
+        assert not problems and code == 0, problems
+        _partial_tail("\n".join(notes), "Contact")
+        text = arch_check(pkg.parent, config)[0]
+        assert "Data/UsrOrder" in text
+        _partial_tail(text, "Contact")
+        (folder / "descriptor.json").write_bytes(b"{")
+        text, conflicts = merge_plan(root)
+        _partial_tail(text, "Contact")
+        assert conflicts and "Contact: not planned, UsrPkg cannot be read" in text and "0 conflicts" not in text
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            assert main(["merge-plan", str(root), "Contact"]) == 2
+        assert "UsrPkg cannot be read" in err.getvalue()
+
+
+def test_partial_staged_checks():
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    from creatio_schemas.describe import review
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        rel = "packages/UsrPkg/Schemas/UsrOrder/metadata.json"
+        notes = []
+        with patch.object(review, "_git", return_value="{"):
+            review.site_clashes(root, rel, notes)
+        _partial_tail("\n".join(notes), "descriptor.json")
+        broken = root / "packages/UsrPkg/Schemas/UsrShipment/descriptor.json"
+        broken.parent.mkdir(parents=True)
+        broken.write_bytes(b"{")
+        broken.with_name("metadata.json").write_bytes(b"+ MetaData.Schema.D2 {}")
+        target = rel.replace("metadata.json", "descriptor.json")
+        _, notes = _lint_precommit(root, {target: '{"Descriptor":{"SchemaType":"EntitySchema"}}', rel: "+ MetaData.Schema.D2 {}"})
+        _partial_tail("\n".join(notes), "UsrShipment")
+        _, notes = _lint_precommit(root, {rel: "{"})
+        _partial_tail("\n".join(notes), "metadata.json")
+
+
+def test_partial_json_shapes():
+    import json
+    from tempfile import TemporaryDirectory
+    from creatio_schemas.describe.page_audit import audit_page
+    from creatio_schemas.describe.writes import find_in_processes, who_sets
+    from creatio_schemas.rules import RuleSchema
+
+    with TemporaryDirectory() as tmp:
+        pkg = _writes_workspace(Path(tmp) / "UsrTests") / "packages/UsrPkg"
+        pages = _captioned_page(Path(tmp))
+        name = "UsrOrder_FormPage"
+        RuleSchema.create(pages, name).save()
+        addon = name + "BusinessRule"
+        process = "UsrNotify_Process"
+        for path, item in ((pkg / "Schemas" / process / "metadata.json", process),
+                           (pkg / "Data/UsrStatus/data.json", "UsrStatus"),
+                           (pages / "Schemas" / addon / "properties.json", addon),
+                           (pages / "Schemas" / addon / "metadata.json", addon)):
+            original = path.read_bytes()
+            for value in (b"{", b"null", b"[]", b'{"MetaData":{"Schema":null}}', b'"UsrOrder"'):
+                path.write_bytes(value)
+                if item == addon:
+                    _partial_tail(audit_page(pages, name), addon)
+                    _partial_tail(describe_item(pages, name, "about UsrName"), addon)
+                    assert json.loads(describe_item(pages, name, "about UsrName format=json"))["skipped"] == ["UsrPkg/" + addon]
+                else:
+                    if item == "UsrStatus":
+                        assert "skipped" not in who_sets(pkg, "UsrOrder.UsrAmount")
+                    else:
+                        _partial_tail(who_sets(pkg, "UsrOrder.UsrAmount"), item)
+                    _partial_tail(find_in_processes(pkg, "MarkDone"), item)
+            path.write_bytes(original)
+        (pages / "Schemas" / addon / "descriptor.json").write_bytes(b"{")
+        text = describe_package(pages, "rules")
+        assert "rules items not found in what could be read" in text
+        _partial_tail(text, addon)
+
+
+def test_leftover_folders_preserve_healthy_answers():
+    from tempfile import TemporaryDirectory
+    from creatio_schemas.describe.columns_check import columns_check
+    from creatio_schemas.describe.page_audit import audit_page
+
+    with TemporaryDirectory() as tmp:
+        pkg = _captioned_page(Path(tmp))
+        name = "UsrOrder_FormPage"
+
+        def answers():
+            return [describe_package(pkg), describe_schema(pkg, "UsrOrder"), audit_page(pkg, name),
+                    describe_item(pkg, name, "about UsrName format=json"), columns_check(pkg, None, "UsrDraft")[0]]
+
+        before = answers()
+        assert all("skipped" not in text for text in before)
+        for top in ("Data", "Schemas"):
+            (pkg / top / "UsrDraft/UsrEmpty").mkdir(parents=True)
+        scratch = pkg.parent / "UsrTests/Schemas/UsrDraft"
+        scratch.mkdir(parents=True)
+        (scratch / "metadata.json").write_bytes(b"{")
+        assert answers() == before
+
+
+def test_unfinished_add_data_has_no_column_references():
+    from tempfile import TemporaryDirectory
+    from creatio_schemas import ProcessSchema
+    from creatio_schemas.describe.columns_check import columns_check
+
+    with TemporaryDirectory() as tmp:
+        pkg = shutil.copytree(OBJECTS, Path(tmp) / "packages/UsrPkg")
+        ps = ProcessSchema.create(pkg, "UsrDraft_Process", "UsrDraft", ["en-US"])
+        ps.add_element("addData", "UsrAdd", "UsrAdd", after="StartEvent1", before="TerminateEvent1")
+        ps.save()
+        assert columns_check(pkg, None, ps.name) == ("every column reference exists on the site", 0)
+
+
+def test_unknown_schema_counts_for_each_question():
+    import json
+    from tempfile import TemporaryDirectory
+    from creatio_schemas.describe.deps import dependencies
+    from creatio_schemas.describe.queries import q_c_callers
+    from creatio_schemas.describe.writes import find_in_processes, who_sets
+    from creatio_schemas.workspace import Workspace
+    from types import SimpleNamespace
+    import subprocess
+
+    with TemporaryDirectory() as tmp:
+        pkg = _writes_workspace(Path(tmp)) / "packages/UsrPkg"
+        name = "UsrNotify_Process"
+        desc = pkg / "Schemas" / name / "descriptor.json"
+        data = json.loads(desc.read_bytes())
+        shutil.rmtree(pkg / "Schemas/UsrOrder_FormPage")
+        del data["Descriptor"]["ManagerName"]
+        for missing in (False, True):
+            if missing:
+                desc.unlink()
+            else:
+                desc.write_bytes(json.dumps(data).encode())
+            Workspace.forget(pkg.parent)
+            client = SimpleNamespace(workspace=Workspace(pkg))
+            cli = subprocess.run([sys.executable, "-I", str(TOOLS / "process/proc.py"), "find", str(pkg), "UsrMissing"],
+                                 capture_output=True, text=True, check=True)
+            for text in (find_in_processes(pkg, "UsrMissing"), who_sets(pkg, "UsrOrder.UsrAmount = 5"),
+                         dependencies(pkg, "UsrOrder", "in", "process"), describe_package(pkg, "rules"),
+                         q_c_callers(client, "UsrMissing", {}), cli.stdout):
+                _partial_tail(text, name)
+                assert "skipped 1 unreadable items" in text, text
+                assert "not found in what could be read" in text, text
+
+
+def test_format_eight_rebuilds_unclassified_schema():
+    import json
+    from tempfile import TemporaryDirectory
+    from creatio_schemas.describe import store
+
+    with TemporaryDirectory() as tmp:
+        pkg = _writes_workspace(Path(tmp)) / "packages/UsrPkg"
+        shutil.rmtree(pkg / "Schemas/UsrOrder_FormPage")
+        name = "UsrNotify_Process"
+        path = pkg / "Schemas" / name / "descriptor.json"
+        desc = json.loads(path.read_bytes())
+        del desc["Descriptor"]["ManagerName"]
+        path.write_bytes(json.dumps(desc).encode())
+        idx = PackageIndex(pkg)
+        idx.refresh()
+        old = store.load_package(idx.path, pkg.name)
+        old["format"] = 8
+        entry = old["schemas"][name]
+        entry.pop("error")
+        entry["kind"] = "schema"
+        store.save_package(idx.path, pkg.name, old)
+        _partial_tail(describe_package(pkg, "rules"), name)
+        assert store.load_package(idx.path, pkg.name)["format"] == INDEX_FORMAT > 8
+
+
+def test_binding_scope_and_zero_bytes():
+    from tempfile import TemporaryDirectory
+    from creatio_schemas.describe.deps import dependencies
+    from creatio_schemas.describe.writes import find_in_processes, who_sets
+    from creatio_schemas.describe.index import lookups
+
+    with TemporaryDirectory() as tmp:
+        pkg = _writes_workspace(Path(tmp)) / "packages/UsrPkg"
+        shutil.rmtree(pkg / "Schemas/UsrOrder_FormPage")
+        rows = pkg / "Data/UsrStatus/data.json"
+        rows.write_bytes(b"")
+        assert "skipped" not in find_in_processes(pkg, "UsrMissing")
+        assert "Data/UsrStatus (0 rows)" in lookups(pkg)
+        rows.write_bytes(b"{")
+        _partial_tail(find_in_processes(pkg, "UsrMissing"), "UsrStatus")
+        _partial_tail(lookups(pkg), "UsrStatus")
+        from unittest.mock import patch
+        with patch("creatio_schemas.workspace.Workspace.lookup_rows", side_effect=TypeError("a binding of another shape")):
+            out = who_sets(pkg, "UsrOrder.UsrAmount")  # no caption, but the writer is there and the answer is complete
+            assert out.startswith("process  UsrPkg / UsrNotify_Process / SetStatus") and "skipped" not in out, out
+        for text in (dependencies(pkg, "UsrOrder", "in", "process"), describe_package(pkg, "rules")):
+            assert "outside scope: skipped 1 unreadable items" in text, text
+
+
+def test_impact_counts_extractor_errors_and_keeps_affects_parseable():
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    from creatio_schemas.describe.deps import impact
+
+    with TemporaryDirectory() as tmp:
+        pkg = shutil.copytree(OBJECTS, Path(tmp) / "packages/UsrPkg")
+        def broken(*args):
+            raise ValueError()
+
+        with patch("creatio_schemas.describe.index.deps_of", broken):
+            text, code = impact(pkg, ["UsrMissing"])
+        assert code == 0 and "affects: (none)" in text.splitlines()
+        _partial_tail(text, "UsrOrder")
 
 
 if __name__ == "__main__":

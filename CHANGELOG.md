@@ -5,6 +5,19 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+### The platform's folder (S75)
+
+- `crt-ep/`: the package `crt_ep` with its first folders, still empty; the architecture check (`python -m crt_ep.gates.kit_architecture`:
+  layers, cycles between modules and between folders with imports inside functions counted, private names, module state, `sys.path`);
+  the parity runner (`parity/run.py`); `crt-ep/tests.py` runs them all and is one line of the root `tests.py`. Nothing changes for users.
+
+### Partial answers (S72)
+
+- Searches, page audits, dependency reports and merge plans now name unreadable items and qualify missing results.
+  Readable matches remain visible. Complete answers keep their previous text.
+  A merge plan asked for a schema with an unreadable layer stops and names the layer. The index format is 9: every workspace is
+  indexed once again on the first call.
+
 ### Two index defects fixed before the port
 
 - A column renamed or removed in a base object now re-reads the queries that name only a child object, at any depth; before, such a

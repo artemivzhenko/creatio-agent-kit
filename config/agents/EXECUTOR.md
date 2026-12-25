@@ -159,6 +159,8 @@ Library map (what to reuse):
 ## Work in `crt-ep/`
 
 - Read `crt-ep/PLAN.md` first. The dependency table is checked by a tool, and the tool is not yours to loosen: a rule in your way is a question in the card.
+- The platform is DDD. `domain` holds the structure and the rules of packages and schemas and is pure; use cases are in `application`; files, SQLite and sites in `infrastructure`; the command line and the server in `interfaces`.
+  Mixed old code lands in `infrastructure` and never in `domain`.
 - An import inside a function is an import. It needs a reason beside it, and "it was a cycle" is not one.
 - Copying and changing are two commits, so they are two hand-overs.
 - Your card is done when a reviewer from [REVIEW.md](REVIEW.md) and the architect have accepted it. You never review your own card.

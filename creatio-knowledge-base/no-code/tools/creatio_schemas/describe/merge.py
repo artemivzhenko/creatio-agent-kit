@@ -28,7 +28,7 @@ from pathlib import Path
 from ..files import read_text
 from ..text import mask
 from .core import DEFAULT_LIMIT, cut
-from .index import packages_of
+from .index import UNREADABLE, _item_folder, _recognised, _unreadable_line, packages_of
 from .layers import _runtime_order, schema_layers
 
 
@@ -171,18 +171,25 @@ class _Ctx:
     direct: dict[str, set[str]]
     own: dict[str, str]  # object name -> the workspace package holding its own (not replacing) copy
     keys: dict[tuple[str, str], int]  # (schema folder name, manager) -> replacing copies in the workspace
+    unreadable: dict = field(default_factory=dict)
     texts: dict[str, list] = field(default_factory=dict)  # package -> [(file, relative path, text)], read once per context
 
 
 def _context(workspace: Path | str) -> _Ctx:
     folders, reach, direct = _graph(workspace)
-    own, keys = {}, {}
+    own, keys, unreadable = {}, {}, {}
     for pkg_name, pkg in folders.items():
-        for path in (pkg / "Schemas").glob("*/descriptor.json"):
+        for folder in (pkg / "Schemas").glob("*"):
+            if not _item_folder(folder):
+                continue
+            path = folder / "descriptor.json"
             try:
                 d = _descriptor(path)
-            except (OSError, ValueError, KeyError):
-                continue  # an unreadable descriptor: the plan of that schema says so when it opens the layer
+                if not _recognised(d.get("ManagerName")):
+                    raise ValueError("missing ManagerName")
+            except UNREADABLE:
+                unreadable[f"{pkg_name}/{path.parent.name}"] = "?"
+                continue
             key = (path.parent.name, d.get("ManagerName", ""))
             if d.get("ExtendParent"):
                 keys[key] = keys.get(key, 0) + 1
@@ -190,7 +197,7 @@ def _context(workspace: Path | str) -> _Ctx:
                 keys.setdefault(key, 0)
                 if key[1] == "EntitySchemaManager":
                     own[key[0]] = pkg_name
-    return _Ctx(folders, reach, direct, own, keys)
+    return _Ctx(folders, reach, direct, own, keys, unreadable)
 
 
 def _call_parent(src: str) -> tuple[bool, bool]:
@@ -1042,7 +1049,7 @@ def _package_texts(ctx: _Ctx, pkg: str) -> list:
             try:
                 out.append((f.resolve(), rel.as_posix(), f.read_text(encoding="utf-8-sig", errors="replace")))
             except OSError:
-                continue
+                ctx.unreadable[f"{pkg}/{rel.as_posix()}"] = "text"
         ctx.texts[pkg] = out
     return ctx.texts[pkg]
 
@@ -1082,14 +1089,27 @@ def merge_plan(workspace: Path | str, schemas: list[str] | None = None, env=None
         missing = [s for s in schemas if s.lower() not in {k[0].lower() for k in keys}]
     else:
         keys, missing = sorted(k for k, n in ctx.keys.items() if n > 1), []
-    plans = [plan_schema(ctx, workspace, name, manager, env, direction=direction, order=order) for name, manager in keys]
-    body = [f"{name}: no copy in the workspace" for name in missing] + [line for plan in plans for line in plan["lines"]]
+    broken, stops = set(), []
+    for item in sorted(ctx.unreadable):
+        layer, name = item.split("/", 1)
+        broken.add(name.lower())
+        message = f"{name}: not planned, {layer} cannot be read"
+        if schemas:
+            if name.lower() in wanted:
+                raise ValueError(message)
+        else:
+            stops.append(message)
+    plans = [plan_schema(ctx, workspace, name, manager, env, direction=direction, order=order)
+             for name, manager in keys if name.lower() not in broken]
+    body = stops + [f"{name}: copy not found in what could be read" if ctx.unreadable else f"{name}: no copy in the workspace" for name in missing] + [line for plan in plans for line in plan["lines"]]
     merged = [p for p in plans if p["layers"] > 1]
     skipped = sum(1 for p in merged if p["skipped"])
-    conflicts = sum(len(p["conflicts"]) + len(p.get("order_stops") or ()) for p in merged)
+    conflicts = len(stops) + sum(len(p["conflicts"]) + len(p.get("order_stops") or ()) for p in merged)
     last = (f"{len(merged)} schemas, {sum(p['remove'] for p in merged)} layers to remove, {conflicts} conflicts"
             + (f", {skipped} without a {'single top' if direction == 'up' else 'common lowest'} package" if skipped else ""))
-    return "\n".join(cut(body, limit, offset=offset, paged=True) + [last]), conflicts
+    if ctx.unreadable:
+        last += " in what could be read"
+    return "\n".join(cut(body, limit, offset=offset, paged=True) + [last] + _unreadable_line(skipped=ctx.unreadable)), conflicts
 
 
 # --------------------------------------------------------------------------- #

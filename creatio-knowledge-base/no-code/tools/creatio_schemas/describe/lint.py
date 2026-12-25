@@ -60,7 +60,7 @@ def process_suffix(path: str, name: str, descriptor: dict) -> Iterator[Finding]:
 
 
 def lookup_references(workspace: Path, staged_schemas: set[str],
-                      read: Callable[[str], str]) -> dict[str, list[tuple[str, str]]]:
+                      read: Callable[[str], str], skipped: dict | None = None) -> dict[str, list[tuple[str, str]]]:
     """Collect lookup references by target name or UId in one pass over workspace objects."""
     paths = {p.relative_to(workspace).as_posix()
              for p in (workspace / "packages").glob("*/Schemas/*/descriptor.json")}
@@ -69,6 +69,8 @@ def lookup_references(workspace: Path, staged_schemas: set[str],
         try:
             descriptor = schema_descriptor(read(path))
         except ValueError:
+            if skipped is not None and (workspace / path).with_name("metadata.json").is_file():
+                skipped[path] = "?"  # without metadata there are no columns to inspect
             continue
         if not schema_is(descriptor, "Entity"):
             continue
@@ -200,11 +202,13 @@ def lookup_without_cache(path: str, text: str, code: str, lookups: set[str]) -> 
                     yield path, code.count("\n", 0, read.start()) + 1, "lookup-without-cache", f"cache the {name} read"
 
 
-def script_task_too_long(path: str, text: str) -> Iterator[Finding]:
+def script_task_too_long(path: str, text: str, skipped: dict | None = None) -> Iterator[Finding]:
     """Count the lines of the decoded script body (platform facts P-L4)."""
     try:
         schema = load_json(text)["MetaData"]["Schema"]
     except (ValueError, KeyError, TypeError):
+        if skipped is not None and text.lstrip().startswith("{"):
+            skipped[path] = "?"
         return
     if schema.get("ManagerName") != "ProcessSchemaManager":
         return

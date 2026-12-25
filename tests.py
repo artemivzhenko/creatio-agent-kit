@@ -4,7 +4,8 @@
     python tests.py [--list] [<substring>...]
 
 A suite is a plain script (`python <path>`, exit 0 = ok) from `no-code/tools/**/tests/test_*.py` (run from the tools
-folder), the two MCP servers' test files (run from their folder) and `dotnet test` of the framework's test project.
+folder), the two MCP servers' test files (run from their folder), `crt-ep/tests.py` (the platform's suites, its architecture
+check, the parity cases) and `dotnet test` of the framework's test project.
 A suite prints `skipped <test>: needs <what>` for a test whose tool is absent (S70-T03); those lines are counted, not failed.
 The hooks (`config/hooks/`) run over the tracked and new files; `no_real_names.py` needs a private list above the kit, and
 without one it is a skip, not a failure. Exit 1 on any failure, else 0. Summary: `ok N, fail N, skip N`.
@@ -66,6 +67,7 @@ def main(argv: list[str]) -> int:
     listing = "--list" in argv
     words = [a for a in argv if a != "--list"]
     jobs = [(n, cwd, cmd) for n, cwd, cmd in python_suites()]
+    jobs.append(("crt-ep/tests.py", ROOT, [sys.executable, str(ROOT / "crt-ep" / "tests.py")]))
     for script in HOOK_SCRIPTS:  # an empty command = the hook is not in this checkout
         jobs.append((f"config/hooks/{script} over the tree", ROOT, [script] if (HOOKS / script).is_file() else []))
     dotnet = shutil.which("dotnet")

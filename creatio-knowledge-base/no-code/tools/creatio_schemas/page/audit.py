@@ -45,9 +45,10 @@ def _has_filter(pg: PageSchema, attr: dict) -> bool:
     return any((ds.get("config") or {}).get(k) for k in FILTER_KEYS)
 
 
-def _rule_counts(pg: PageSchema, addon: str):
+def _rule_counts(pg: PageSchema, addon: str, skipped: dict):
     """(rules, disabled, filter rules, duplicates) of `<addon>` in the workspace, or None when it is not there."""
     from ..describe.core import open_item
+    from ..describe.index import UNREADABLE
     from ..rules.model import T_FILTER_LOOKUP, T_SET_FILTER, walk
 
     for hit in pg.workspace.find(addon, "AddonSchemaManager"):
@@ -56,13 +57,18 @@ def _rule_counts(pg: PageSchema, addon: str):
             filters = sum(1 for r in rs.rules if any(i.get("JI0") in (T_FILTER_LOOKUP, T_SET_FILTER) for i in walk(r)))
             dups = sum(1 for p in rs.duplicates() if "duplicate rule name" in p or "times" in p)
             return len(rs.rules), sum(1 for r in rs.rules if not r.get("BR4", True)), filters, dups
-        except Exception:  # an unreadable addon costs its own line
-            continue
+        except UNREADABLE:
+            skipped[f"{hit['dir'].parent.parent.name}/{addon}"] = "rules"
     return None
 
 
-def audit(pg: PageSchema, show_all: bool = False, t: dict | None = None) -> list[str]:
+def audit(pg: PageSchema, show_all: bool = False, t: dict | None = None, skipped: dict | None = None) -> list[str]:
     """The finding lines (every count with `show_all`); the caller prints the last line and picks the exit code."""
+    from ..describe.index import UNREADABLE, _unknown_schemas
+
+    if skipped is None:
+        skipped = {}
+    skipped.update(_unknown_schemas(pg.workspace, pg.workspace.root.iterdir()))
     t = {**THRESHOLDS, **(t or {})}
     out: list[str] = []
 
@@ -103,21 +109,22 @@ def audit(pg: PageSchema, show_all: bool = False, t: dict | None = None) -> list
     combos = sum(1 for op in ops if (op.get("values") or {}).get("type") == "crt.ComboBox")
     put(combos > t["comboboxes"], f"comboboxes {combos}")
 
-    page_rules = _rule_counts(pg, pg.name + "BusinessRule")
+    page_rules = _rule_counts(pg, pg.name + "BusinessRule", skipped)
     if page_rules:
         n, off, _, _ = page_rules
         put(n > t["page_rules"] or off, f"page rules {n} ({off} disabled)")
     entity = pg.entity
-    obj_rules = _rule_counts(pg, entity + "BusinessRule") if entity else None
+    obj_rules = _rule_counts(pg, entity + "BusinessRule", skipped) if entity else None
     if obj_rules:
         n, off, fil, dup = obj_rules
         put(n > t["object_rules"] or off or dup, f"object rules {n} ({off} disabled, {fil} filter rules, {dup} duplicates)")
     if entity:
         try:
             cols = len(pg.workspace.columns(entity))
-        except Exception:
-            cols = 0
-        put(cols > t["object_columns"], f"object columns {cols} (workspace layers)")
+        except UNREADABLE:
+            skipped[entity] = "object"
+        else:
+            put(cols > t["object_columns"], f"object columns {cols} (workspace layers)")
 
     from .catalog import LIST_TEMPLATES
     if (pg.descriptor.data.get("Parent") or {}).get("Name") in LIST_TEMPLATES:  # S67-T08: a section's list shows the template's columns

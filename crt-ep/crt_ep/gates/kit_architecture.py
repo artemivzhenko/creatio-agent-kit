@@ -1,0 +1,308 @@
+"""The architecture check of `crt_ep`: the layers, the cycles and the shared state, against `kit-architecture.json`.
+
+    python -m crt_ep.gates.kit_architecture      exit 1 on any error; warnings are printed and counted
+
+Errors: a file Python cannot parse, or two files for one module; an import outside the layer table, of an unknown module, of anything that
+is neither the standard library nor this package, or of `*`; the current tree imported outside the bridge, or a name the bridge itself only
+imported; an import cycle between modules or between folders; an edit of `sys.path`; a use of `sys.modules`, which hands out a module without an
+import; a private name taken from another folder; mutable module state nobody owns.
+Warnings: a function too long, with too many parameters or branches (`if`, conditional expression, loop, `except`, `case`); an import of a
+computed name, which no rule here can judge.
+
+The layer of a module is the longest key of the table its name starts with. A name taken through a re-export is judged by the module that
+defines it as well. Every mention of `sys.path` is taken for an edit: whoever holds the list can change it.
+
+Mutable module state is, at the level of a module or a class: a container created empty; anything that a function, or another module,
+writes; a function under `functools.cache` or `lru_cache`. A filled table nobody writes is a constant. A local variable with the name of a
+module level one is taken for it: give it another name. Not seen: a table changed through another name (a parameter, a local alias, `self` or
+`cls`), `setattr`, `globals()`, a mutable default argument, `f = functools.cache(g)`, an object of a class that keeps state inside.
+What the import rules cannot see is in `import_graph.py`.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+
+from crt_ep.gates import import_graph as graph
+from crt_ep.gates.import_graph import Edge, Module, Names, Use
+
+PACKAGE = Path(__file__).resolve().parents[1]
+CONFIG = PACKAGE.parent / "kit-architecture.json"
+
+EMPTY_WITHOUT_ARGUMENTS = {"list", "dict", "set", "bytearray", "collections.deque", "collections.Counter", "collections.OrderedDict"}
+ALWAYS_STATE = {"collections.defaultdict", "threading.local", "contextvars.ContextVar", "itertools.count", "weakref.WeakKeyDictionary",
+                "weakref.WeakValueDictionary", "weakref.WeakSet"}
+CACHES = {"functools.cache", "functools.lru_cache"}
+WRITERS = {"add", "append", "appendleft", "clear", "difference_update", "discard", "extend", "extendleft", "insert", "intersection_update",
+           "pop", "popitem", "popleft", "remove", "reverse", "setdefault", "sort", "symmetric_difference_update", "update"}
+PAST_THE_IMPORTS = {"sys.path": "an edit of sys.path", "site.addsitedir": "an edit of sys.path",
+                    "sys.modules": "sys.modules is a way round the imports: import the module"}
+BRANCHES = (ast.If, ast.IfExp, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.match_case)
+
+
+def check(folder: Path, config: dict) -> tuple[list[str], list[str]]:
+    """(errors, warnings) of one package folder, a line each."""
+    modules, broken = graph.read_package(folder)
+    errors = [f"{error.filename}:{error.lineno}: {error.msg}" for error in broken]
+    if not modules:
+        return [*errors, f"{folder}: no Python file"], []
+    names = {name: graph.imported_names(module) for name, module in modules.items()}
+    uses = [use for module in modules.values() for use in graph.uses_of(module)]
+    root = folder.name
+
+    errors += _outside_the_table(modules, root, config["layers"])
+    for use in uses:
+        where = f"{modules[use.source].path}:{use.line}: "
+        if graph.is_missing(use, modules, root):
+            errors.append(f"{where}{use.target}: no such module in {root}")
+            continue
+        problems = [_foreign(use, root, config["bridge"]), _past_the_imports(use), _star(use), _out_of_the_bridge(use, modules, names, root, config["bridge"])]
+        targets = _targets(use, modules, names)
+        problems += [_wrong_layer(use.source, module, root, config["layers"]) for module, _ in targets]
+        problems += [_private(use, module, rest, modules) for module, rest in targets]
+        errors += [where + problem for problem in problems if problem]
+    errors += _cycles(modules, graph.edges_of(modules, uses))
+    errors += _unowned_state(modules, names, root, config["state_owners"])
+
+    warnings = [f"{modules[use.source].path}:{use.line}: an import of a computed name: the check cannot follow it"
+                for use in uses if use.how == "computed"]
+    warnings += [line for module in modules.values() for line in _large_functions(module, config["limits"])]
+    return list(dict.fromkeys(errors)), warnings
+
+
+def _targets(use: Use, modules: dict[str, Module], names: dict[str, Names]) -> list[tuple[str, tuple[str, ...]]]:
+    """The module a use names and the ones that really define it, without the source itself."""
+    named = graph.split(use.target, modules)
+    if named is None:
+        return []
+    return sorted(target for target in {named} | graph.origins(use.target, modules, names) if target[0] in modules and target[0] != use.source)
+
+
+# ---------- layers ----------
+
+def _is_under(name: str, prefix: str) -> bool:
+    return f"{name}.".startswith(f"{prefix}.")
+
+
+def _layer(module: str, root: str, layers: dict[str, list[str]]) -> str | None:
+    keys = [key for key in layers if _is_under(module, f"{root}.{key}")]
+    return max(keys, key=len, default=None)
+
+
+def _outside_the_table(modules: dict[str, Module], root: str, layers: dict[str, list[str]]) -> list[str]:
+    """A module without a layer. The `__init__` files above the layers may exist; `_wrong_layer` lets them import nothing."""
+    above = {name for name in modules if any(_is_under(f"{root}.{key}", name) for key in layers)}
+    return [f"{module.path}:1: {name} is in no layer of the table" for name, module in modules.items()
+            if name not in above and _layer(name, root, layers) is None]
+
+
+def _wrong_layer(source: str, target: str, root: str, layers: dict[str, list[str]]) -> str | None:
+    layer = _layer(source, root, layers)
+    allowed = [layer, *layers[layer]] if layer else []
+    if any(_is_under(target, f"{root}.{key}") for key in allowed):
+        return None
+    return f"{source} ({layer or 'no layer'}) may not import {target}"
+
+
+def _foreign(use: Use, root: str, bridge: dict[str, str]) -> str | None:
+    top = use.target.split(".")[0]
+    if use.how not in ("import", "from") or top in ("", root) or top in sys.stdlib_module_names:
+        return None
+    if top != bridge["package"]:
+        return f"{top} is not in the standard library"
+    if use.source == f"{root}.{bridge['module']}":
+        return None
+    return f"{top} may be imported only by {root}.{bridge['module']}"
+
+
+def _out_of_the_bridge(use: Use, modules: dict[str, Module], names: dict[str, Names], root: str, bridge: dict[str, str]) -> str | None:
+    """Only what the bridge defines itself may leave it; what it imported may not, by whatever way."""
+    named, module = graph.split(use.target, modules), f"{root}.{bridge['module']}"
+    if named is None:
+        return None
+    defined = graph.origins(use.target, modules, names)
+    if named[0] == module and named not in defined or any(_is_under(origin, bridge["package"]) for origin, _ in defined):
+        return f"{use.target} is only imported by {module}: it may not leave it"
+    return None
+
+
+def _star(use: Use) -> str | None:
+    return "import * hides which names come in" if use.target.endswith(".*") else None
+
+
+def _past_the_imports(use: Use) -> str | None:
+    return next((problem for name, problem in PAST_THE_IMPORTS.items() if _is_under(use.target, name)), None)
+
+
+def _private(use: Use, module: str, rest: tuple[str, ...], modules: dict[str, Module]) -> str | None:
+    """A private name belongs to its folder: a name to the folder of its module, a private module or folder to the one it lies in.
+    Only what the use itself spells out counts: a folder may show a private thing of its own under a public name."""
+    parts = module.split(".")
+    owners = [(part, ".".join(parts[:i])) for i, part in enumerate(parts) if _is_private(part) and not _is_under(use.source, ".".join(parts[:i + 1]))]
+    owners += [(rest[0], modules[module].package)] if rest and _is_private(rest[0]) else []
+    for name, owner in owners:
+        if modules[use.source].package != owner and name in use.target.split("."):
+            return f"{name} is private to {owner}"
+    return None
+
+
+def _is_private(name: str) -> bool:
+    return name.startswith("_") and not name.endswith("__")
+
+
+# ---------- cycles ----------
+
+def _cycles(modules: dict[str, Module], edges: list[Edge]) -> list[str]:
+    of_modules = graph.module_graph(modules, edges)
+    found = [_cycle("modules", of_modules, group, modules) for group in graph.components(of_modules)]
+    packages = graph.packages_of(modules)
+    for package in packages:
+        of_folders = graph.folder_graph(package, modules, edges)
+        found += [_cycle("folders", of_folders, group, modules) for group in graph.components(of_folders)
+                  if any(unit in packages for unit in group)]  # without a folder in it the group is a module cycle, found above
+    return found
+
+
+def _cycle(kind: str, of: graph.Graph, group: list[str], modules: dict[str, Module]) -> str:
+    way = graph.shortest_cycle(of, group)
+    steps = [f"\n    {modules[edge.source].path}:{edge.line}: {edge.source} imports {edge.target}" for edge in way]
+    return f"an import cycle between {kind}, {len(group)} in the group: {', '.join(group)}" + "".join(steps)
+
+
+# ---------- state ----------
+
+def _unowned_state(modules: dict[str, Module], names: dict[str, Names], root: str, owners: dict[str, str]) -> list[str]:
+    found: dict[str, str] = {}
+    for module in modules.values():
+        for state, line, why in [*_created_state(module, names[module.name]), *_written_state(module, modules, names)]:
+            found.setdefault(state.removeprefix(f"{root}."), f"{module.path}:{line}: {why}")
+    return [f"{where}: mutable module state {state} has no owner" for state, where in found.items() if not owners.get(state)]
+
+
+def _created_state(module: Module, names: Names) -> Iterator[tuple[str, int, str]]:
+    """Empty containers and cached functions at the level of the module and of its classes."""
+    names = {name: {name} for name in EMPTY_WITHOUT_ARGUMENTS} | names
+    for prefix, node in _top_statements(module.tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for decorator in node.decorator_list:
+                if graph.dotted_names(decorator.func if isinstance(decorator, ast.Call) else decorator, names) & CACHES:
+                    yield f"{module.name}:{prefix}{node.name}", node.lineno, "a cached function"
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                for name, value in _pairs(target, node.value):
+                    if _is_empty_container(value, names):
+                        yield f"{module.name}:{prefix}{ast.unparse(name)}", node.lineno, "an empty container"
+
+
+def _pairs(target: ast.expr, value: ast.expr) -> list[tuple[ast.expr, ast.expr]]:
+    """`a, b = x, y` as its single assignments."""
+    if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
+        return list(zip(target.elts, value.elts))
+    return [(target, value)]
+
+
+def _top_statements(parent: ast.AST, prefix: str = "") -> Iterator[tuple[str, ast.stmt]]:
+    """The statements that run at import, inside `if`, `try` and loops too; those of a class with `Class.` before their names."""
+    for node in parent.orelse if _is_script(parent) else ast.iter_child_nodes(parent):
+        if isinstance(node, ast.stmt):
+            yield prefix, node
+        if not isinstance(node, graph.FUNCTIONS):
+            yield from _top_statements(node, f"{prefix}{node.name}." if isinstance(node, ast.ClassDef) else prefix)
+
+
+def _is_script(node: ast.AST) -> bool:
+    return isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'"
+
+
+def _is_empty_container(value: ast.expr, names: Names) -> bool:
+    if isinstance(value, (ast.List, ast.Set)):
+        return not value.elts
+    if isinstance(value, ast.Dict):
+        return not value.keys
+    if not isinstance(value, ast.Call):
+        return False
+    called = graph.dotted_names(value.func, names)
+    without_content = not value.args and all(keyword.arg == "maxlen" and "collections.deque" in called for keyword in value.keywords)
+    return bool(called & ALWAYS_STATE or called & EMPTY_WITHOUT_ARGUMENTS and without_content)
+
+
+def _written_state(module: Module, modules: dict[str, Module], names: dict[str, Names]) -> Iterator[tuple[str, int, str]]:
+    """What a function of this module, or this module in another one, writes. A module that fills its own table while it loads is no writer."""
+    own = {name: {f"{module.name}.{name}"} for name in _assigned_names(module) | _defined_names(module)}
+    for node, imported, inside in graph.nodes_with_names(module):
+        if isinstance(node, ast.Global):
+            yield from ((f"{module.name}:{name}", node.lineno, "written by a function") for name in node.names)
+        written = _written_name(node)
+        if written is None:
+            continue
+        adds_to_a_name = isinstance(node, ast.AugAssign) and written is node.target  # of its own names only a `global` one, found above
+        for name in sorted(graph.dotted_names(written, imported if adds_to_a_name else own | imported)):
+            for owner, rest in sorted(graph.origins(name, modules, names)):
+                if not rest or len(rest) == 1 and rest[0] in _defined_names(modules[owner]):
+                    continue  # a module, a class or a function holds nothing itself: `Table.add(x)` is a call
+                if inside or owner != module.name:
+                    yield f"{owner}:{'.'.join(rest)}", node.lineno, f"written {'by a function' if inside else 'by another module'}"
+
+
+def _written_name(node: ast.AST) -> ast.expr | None:
+    """The name whose content this node changes: `a.b` in `a.b[k] = v`, `del a.b[k].c`, `a.b.append(v)`; `a.b` itself in `a.b = v`, `a` in `a += v`."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in WRITERS:
+        name = node.func.value
+    elif isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        name = node
+    elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+        name = node.target
+    else:
+        return None
+    step = name
+    while isinstance(step, (ast.Attribute, ast.Subscript)):
+        if isinstance(step, ast.Subscript):
+            name = step.value
+        step = step.value
+    return name
+
+
+def _assigned_names(module: Module) -> set[str]:
+    nodes = list(graph.own_nodes(module.tree))
+    script = {id(name) for block in nodes if _is_script(block) for statement in block.body for name in ast.walk(statement)}
+    return {node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and id(node) not in script}
+
+
+def _defined_names(module: Module) -> set[str]:
+    return {node.name for node in graph.own_nodes(module.tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+
+
+# ---------- size (warnings) ----------
+
+def _large_functions(module: Module, limits: dict[str, int]) -> Iterator[str]:
+    methods = {id(node) for owner in ast.walk(module.tree) if isinstance(owner, ast.ClassDef) for node in owner.body}
+    for node in ast.walk(module.tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        given = node.args
+        parameters = [part.arg for part in (*given.posonlyargs, *given.args, given.vararg, *given.kwonlyargs, given.kwarg) if part]
+        if id(node) in methods and parameters[:1] and parameters[0] in ("self", "cls"):
+            parameters.pop(0)
+        sizes = {"function_lines": (node.end_lineno - node.lineno + 1, "lines"), "parameters": (len(parameters), "parameters"),
+                 "branches": (sum(isinstance(part, BRANCHES) for part in graph.own_nodes(node)), "branches")}
+        for limit, (size, unit) in sizes.items():
+            if size > limits[limit]:
+                yield f"{module.path}:{node.lineno}: {node.name} has {size} {unit}, over {limits[limit]}"
+
+
+def main() -> int:
+    errors, warnings = check(PACKAGE, json.loads(CONFIG.read_text(encoding="utf-8")))
+    for line in warnings:
+        print(f"warning  {line}")
+    for line in errors:
+        print(f"ERROR    {line}")
+    print(f"architecture: {len(errors)} errors, {len(warnings)} warnings")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

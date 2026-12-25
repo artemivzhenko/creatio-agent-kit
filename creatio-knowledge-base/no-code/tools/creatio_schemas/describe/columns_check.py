@@ -15,10 +15,12 @@ from pathlib import Path
 from .. import filters
 from ..csharp.source import csharp_files
 from ..files import is_uid, read_text
+from ..process.schema import RECORD_VALUES
 from ..records import quote
 from ..workspace import Package
 from .core import kind_of, open_item
 from .site import columns_sql
+from .index import UNREADABLE, _item_folder, _recognised, _unreadable_line
 
 FK_SQL = ('select a.attname::text "column", t.relname::text "ref" from pg_constraint c join pg_class s on s.oid = c.conrelid '
           'join pg_class t on t.oid = c.confrelid join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1] '
@@ -117,17 +119,22 @@ def _classic(item, entity: str) -> list[tuple[str, str, str]]:
     return out
 
 
-def _process(item) -> list[tuple[str, str, str]]:
+def _process(item, skipped: dict) -> list[tuple[str, str, str]]:
     out = []
     for el in item.elements:
         for p in item.element_params(el):
             f = filters.load((p.get("L8") or {}).get("GS2")) if p.get("A2") == "DataSourceFilters" else None
             for path in _filter_paths(f) if f and f.get("rootSchemaName") else []:
                 out.append((f"{el['A2']} filter", f["rootSchemaName"], path))
+        if el.get("J6") not in RECORD_VALUES:
+            continue
         try:
+            if not (item.element_param(el, RECORD_VALUES[el["J6"]][1]).get("L8") or {}).get("GS2"):
+                continue
             entity = item._record_target(el)[1]
             values = item.record_values(el)
-        except (ValueError, KeyError):
+        except UNREADABLE:
+            skipped[item.name] = "process"
             continue
         out += [(f"{el['A2']} value", entity, col) for col, _ in values if not is_uid(entity) and not is_uid(col)]
     return out
@@ -145,17 +152,24 @@ def _csharp(path: Path) -> list[tuple[str, str, str]]:
 
 def references(package: Path, schema: str | None = None) -> list[tuple[str, str, str, str]]:
     """(schema, where, root object, path) of everything the package refers to."""
-    return _references(Path(package), schema, None, [])
+    return _references(Path(package), schema, None, [], {})
 
 
-def _references(package: Path, schema: str | None, env, notes: list[str]) -> list[tuple[str, str, str, str]]:
+def _references(package: Path, schema: str | None, env, notes: list[str], skipped: dict) -> list[tuple[str, str, str, str]]:
     out = []
     for folder in sorted((package / "Schemas").glob("*")) if (package / "Schemas").is_dir() else []:
         if schema and folder.name != schema:
             continue
+        if not _item_folder(folder):
+            continue
         try:
             item = open_item(package, folder.name)
-        except FileNotFoundError:
+            desc = item.descriptor
+            if not _recognised((desc.data if hasattr(desc, "data") else desc).get("ManagerName")):
+                skipped[folder.name] = "?"
+                continue
+        except UNREADABLE:
+            skipped[folder.name] = "?"
             continue
         kind = kind_of(item)
         if kind == "classic":
@@ -165,7 +179,7 @@ def _references(package: Path, schema: str | None, env, notes: list[str]) -> lis
                 continue
             found = _classic(item, entity)
         else:
-            found = _page(item) if kind == "page" else _process(item) if kind == "process" else []
+            found = _page(item) if kind == "page" else _process(item, skipped) if kind == "process" else []
         out += [(folder.name, *r) for r in found]
     for path in csharp_files(package):
         if not schema or path.stem == schema:
@@ -175,10 +189,12 @@ def _references(package: Path, schema: str | None, env, notes: list[str]) -> lis
 
 def columns_check(package: Path | str, env, schema: str | None = None) -> tuple[str, int]:
     """One line per reference to a column the site lacks, and 1 when there is one."""
+    skipped = {}
     site, lines, notes = SiteColumns(env), [], []
-    for name, where, root, path in _references(Path(package), schema, env, notes):
+    for name, where, root, path in _references(Path(package), schema, env, notes, skipped):
         gone = site.missing(root, path)
         line = f"{name}: {where}: {gone} is missing on the site (path {root}.{path})" if gone else None
         if line and line not in lines:
             lines.append(line)
-    return "\n".join(notes + (lines or ["every column reference exists on the site"])), 1 if lines else 0
+    absence = "missing columns not found in what could be read" if skipped else "every column reference exists on the site"
+    return "\n".join(notes + (lines or [absence]) + _unreadable_line(skipped=skipped)), 1 if lines else 0

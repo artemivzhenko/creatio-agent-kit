@@ -1,0 +1,16 @@
+{
+  "layers": {
+    "kernel.algorithms": [],
+    "kernel.base": [],
+    "kernel.formats": ["kernel.base"],
+    "kernel.creatio": ["kernel.algorithms", "kernel.base", "kernel.formats"],
+    "site": ["kernel"],
+    "site.site_pass": ["site", "kernel", "index.store"],
+    "site.platform_install": ["site", "kernel", "index.store"],
+    "index": ["kernel"],
+    "gates": []
+  },
+  "bridge": {"module": "index.legacy_kinds", "package": "creatio_schemas"},
+  "state_owners": {},
+  "limits": {"function_lines": 150, "parameters": 8, "branches": 15}
+}

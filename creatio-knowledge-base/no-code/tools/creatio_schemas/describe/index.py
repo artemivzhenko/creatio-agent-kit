@@ -27,15 +27,15 @@ from ..resources import Resources
 from ..workspace import Workspace
 from . import platform, store
 from .core import DEFAULT_LIMIT, _caption, cut, kind_of, missing_schema_descriptor, open_item, summary
-from .deps import Edge, Resolver, deps_of
+from .deps import EXTRACTORS, Edge, Resolver, deps_of
 
 INDEX_DIR = ".creatio-index"
-INDEX_FORMAT = 8  # 3: typed `deps` edges per item (describe/deps.py); 4: the text extractors (S20-T02); 5: parse_diff forms, located errors (S22-T03); 6: captions in the package's primary culture (S31-T01); 7: SQL in C# strings, page handlers, `uncovered` (S64-T05); 8: `touched` in the head, and stores left stale by E007's inherited columns are rebuilt
+INDEX_FORMAT = 9  # 3: typed `deps` edges per item (describe/deps.py); 4: the text extractors (S20-T02); 5: parse_diff forms, located errors (S22-T03); 6: captions in the package's primary culture (S31-T01); 7: SQL in C# strings, page handlers, `uncovered` (S64-T05); 8: `touched` in the head, and stores left stale by E007's inherited columns are rebuilt; 9: reclassify unreadable schemas and zero-byte binding files
 TYPE_NAME_RE = re.compile(r"\b(?:class|interface|struct|enum|record)\s+(\w+)")
 # Identifiers and GUIDs: the two ways a file names another schema.
 TOKEN_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z_][A-Za-z0-9_]{2,}")  # GUID first: one may start with a letter
 SCAN_SUFFIXES = {".json", ".cs", ".js", ".sql", ".less", ".css"}  # resource XML is captions, not references
-UNREADABLE = (OSError, UnicodeDecodeError, ValueError, KeyError, IndexError)  # one bad item costs one line, never the answer
+UNREADABLE = (OSError, UnicodeDecodeError, ValueError, KeyError, IndexError, TypeError, AttributeError)  # one bad item costs one line, never the answer
 
 
 def index_path(package: Path) -> Path:
@@ -239,19 +239,20 @@ class PackageIndex:
                             st = e.stat()
                             files.append((f"{rel}/{e.name}", [st.st_size, st.st_mtime_ns]))
                 files.sort(key=lambda f: _path_key(f[0]))
-                children[child.name] = dict(files)
+                if files:
+                    children[child.name] = dict(files)
         return found
 
     def _on_disk(self) -> tuple[dict[str, str], dict[str, dict], list[str]]:
         """(items {name: "Schemas" | "SqlScripts" | "Files"}, files {name or `Data/<name>`: {path: [size, mtime]}}, the
-        binding folders) - every item folder with a descriptor, plus every plain C# file under Files (named by its
+        binding folders) - nonempty schema and binding folders, SQL scripts with descriptors, and C# under Files (named by its
         package-relative path: it has no descriptor, no resources, nothing but the one file). An item's files are its
         folder's, then those of each `Resources/<name>.*` folder."""
         scan = self._scan()
         found, files_now = {}, {}
         for folder in ("Schemas", "SqlScripts"):
             for name, files in scan[folder].items():
-                if f"{folder}/{name}/descriptor.json" in files:
+                if folder == "Schemas" or f"{folder}/{name}/descriptor.json" in files:
                     found[name], files_now[name] = folder, files
         resources: dict[str, list[dict]] = {}  # a name as compared -> the files of each Resources/<name>.* folder
         for child, files in scan["Resources"].items():
@@ -340,6 +341,9 @@ class PackageIndex:
             desc = getattr(item, "descriptor", None)
             data = desc.data if hasattr(desc, "data") else (desc or {})
             entry["manager"] = data.get("ManagerName") if isinstance(data, dict) else None
+            if f"Schemas/{name}/descriptor.json" in files and not _recognised(entry["manager"]):
+                entry["kind"] = "?"
+                raise ValueError("descriptor.json: missing ManagerName")
             entry["uid"] = str(data["UId"]).lower() if isinstance(data, dict) and data.get("UId") else None
             folders = sorted(p for p in (self.package / "Resources").glob(f"{name}.*") if p.is_dir())
             if folders:
@@ -414,6 +418,8 @@ class PackageIndex:
         rows, keys = 0, []
         for path in sorted((self.package / "Data" / name).rglob("data.json")):
             if "localization" in (part.lower() for part in path.relative_to(self.package / "Data" / name).parts):
+                continue
+            if not path.stat().st_size:
                 continue
             data_rows = self._json(path).get("PackageData") or []  # `null` or no key: a binding without rows
             rows += len(data_rows)
@@ -549,7 +555,7 @@ class PackageIndex:
             elif not kind or e["kind"] == kind:
                 out.append(f"  {e['kind']:<9} {name:<36} {e['caption']!r:<34} {e['summary']}")
         if kind in ("", "error"):
-            out += [f"  {'?':<9} {'Data/' + name:<36} {'':<34} cannot read: {e['error']}" for name, e in self.data.get("data", {}).items() if "error" in e]
+            out += [f"  {'data':<9} {'Data/' + name:<36} {'':<34} cannot read: {e['error']}" for name, e in self.data.get("data", {}).items() if "error" in e]
         return out
 
 
@@ -559,14 +565,91 @@ def _unreadable(idx) -> int:
     return sum("error" in e for e in idx.schemas.values()) + sum("error" in e for e in idx.data.get("data", {}).values())
 
 
-def _unreadable_line(indexes: list[PackageIndex]) -> list[str]:
-    """The one line find_schema and lookups end with when items were skipped."""
+QUESTION_KINDS = {
+    "writers": {"process", "csharp", "source", "rules", "page", "classic", "object", "sql"},
+    "processes": {"process", "data"},
+    "dependencies": set(EXTRACTORS),
+    "rules": {"rules"},
+    "text": set(),
+    "caption": set(),
+}
+CAPTION_SOURCES = {"column": {"object"}, "element": {"page"}, "rule": {"rules"}, "lookup": {"data"},
+                   "parameter": {"process", "user-task"}, "process": {"process", "user-task", "dcm"}, "page": {"page", "classic"}}
+
+
+def _partial(skipped: dict, question: str = "", kind: str = "") -> bool:
+    kinds = QUESTION_KINDS.get(question)
+    if kind and kind != "resource":
+        kinds = CAPTION_SOURCES.get(kind, {kind}) if question == "caption" else {kind}
+    return any(k in ("?", None) or not kinds or k in kinds for k in skipped.values())
+
+
+def _recognised(manager: str | None) -> bool:
+    """A schema needs a manager to classify it."""
+    return bool(manager)
+
+
+def _item_folder(folder: Path) -> bool:
+    """Ignore leftover directory trees containing no files."""
+    return folder.is_dir() and ((folder / "descriptor.json").is_file() or any(p.is_file() for p in folder.rglob("*")))
+
+
+def _unknown_schemas(ws: Workspace, packages) -> dict:
+    """Descriptors the workspace could not classify."""
+    known = {s["dir"] for s in ws.schemas if _recognised(s["manager"])}
+    skipped = {}
+    for pkg in packages:
+        if not (pkg / "descriptor.json").is_file():
+            continue
+        for folder in (pkg / "Schemas").glob("*"):
+            if folder not in known and _item_folder(folder):
+                skipped[f"{pkg.name}/{folder.name}"] = "?"
+    return skipped
+
+
+def _unreadable_lookups(pkg: Path) -> dict:
+    """Bindings that could hide captions in process text."""
+    skipped = {}
+    for folder in (pkg / "Data").glob("*"):
+        if not _item_folder(folder):
+            continue
+        try:
+            load_json(read_text(folder / "descriptor.json")[0])["Descriptor"]["Schema"]["Name"]
+            rows = folder / "data.json"
+            if rows.is_file() and rows.stat().st_size:
+                load_json(read_text(rows)[0])["PackageData"]
+        except UNREADABLE:
+            skipped[f"{pkg.name}/Data/{folder.name}"] = "data"
+    return skipped
+
+
+def _index_skips(ws, extra: str = "") -> dict:
+    """Read only error rows, including failures of the requested secondary reader."""
+    condition = "json_extract(entry, '$.error') is not null"
+    if extra:
+        condition += " or json_extract(entry, :extra) is not null"
+    return {f"{pkg}/{name}": kind for pkg, name, kind in ws.rows(
+        f"select package, name, kind from nodes where {{pkgs}} and ({condition}) order by name", extra="$." + extra)}
+
+
+def _unreadable_line(indexes=(), *, skipped: dict, question: str = "", kind: str = "") -> list[str]:
+    """One tail per answer, preserving the package commands for indexed errors."""
+    if not skipped:
+        return []
+    state = "partial" if _partial(skipped, question, kind) else "outside scope"
+    names = ", ".join(sorted(skipped)[:5])
+    line = f"{state}: skipped {len(skipped)} unreadable items ({names})"
     broken = [idx for idx in indexes if _unreadable(idx)]
     if not broken:
-        return []
+        return [line]
     n = sum(_unreadable(idx) for idx in broken)
     where = ", ".join(f"describe.py package {idx.package} --kind error" for idx in broken[:3]) + (" ..." if len(broken) > 3 else "")
-    return [f"{n} items unreadable ({where} lists them)"]
+    return [f"{line} - {n} items unreadable ({where} lists them)"]
+
+
+def _take_unreadable_line(lines: list[str]) -> list[str]:
+    """Keep the completeness note outside pagination and finding counts."""
+    return [lines.pop()] if lines and lines[-1].startswith(("partial: skipped ", "outside scope: skipped ")) else []
 
 
 def _file_lines(package: Path, files: dict[str, list[int]]) -> list[str]:
@@ -836,7 +919,7 @@ def lookups(path: Path | str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> st
     if unknown:
         out.append(f"  not decided ({len(unknown)}; parent outside the workspace and the stock list):")
         out.extend(cut([f"    {item}" for item in unknown], limit, offset=offset, paged=True))
-    return "\n".join(ws.stale + out + _unreadable_line(indexes))
+    return "\n".join(ws.stale + out + _unreadable_line(indexes, skipped=_index_skips(ws)))
 
 
 def find_schema(path: Path | str, name: str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
@@ -844,6 +927,7 @@ def find_schema(path: Path | str, name: str, limit: int = DEFAULT_LIMIT, offset:
     cut([], limit, offset=offset)
     ws = Indexed(path)
     pkgs, indexes = ws.pkgs, ws.indexes
+    skipped = _index_skips(ws)
     key = name.lower()
     out = [note for package in pkgs if (note := missing_schema_descriptor(package, name))]
     # a plain C# file answers to its path, its file name or its stem
@@ -894,7 +978,7 @@ def find_schema(path: Path | str, name: str, limit: int = DEFAULT_LIMIT, offset:
         users = [f"{un} ({uk}{'' if other == folder else ', ' + other})" for other, uk, un in ws.referrers(n)]
         limited_users = cut(users, limit, offset=offset, paged=True)
         tail = limited_users.pop() if len(limited_users) > limit and limit else None
-        out.append(f"  used by: {', '.join(limited_users)}" if users else "  used by: nothing in the workspace")
+        out.append(f"  used by: {', '.join(limited_users)}" if users else "  used by: not found in what could be read" if skipped else "  used by: nothing in the workspace")
         if tail:
             out.append(tail)
     from .site import schema_hits
@@ -902,7 +986,9 @@ def find_schema(path: Path | str, name: str, limit: int = DEFAULT_LIMIT, offset:
     out += schema_hits(ws.query, name) if ws.db else []  # S31-T11: a schema the last `index --env` pass found on the site only
     if not out:
         out = [f"no schema named {name} in {', '.join(p.name for p in pkgs)}"]
-    return "\n".join(ws.stale + out + _unreadable_line(indexes))
+    if skipped and out[0].startswith("no schema named"):
+        out[0] = f"{name}: not found in what could be read"
+    return "\n".join(ws.stale + out + _unreadable_line(indexes, skipped=skipped))
 
 
 FIND_TEXT_WIDTH = 160
@@ -925,6 +1011,7 @@ def find_text(path: Path | str, pattern: str, kind: str = "", context: int = 0, 
     cut([], limit)
     ws = Indexed(path)
     pkgs, indexes = ws.pkgs, ws.indexes
+    skipped = _index_skips(ws)
     hits, items, matched = [], set(), 0
     files = ws.rows("select f.package, f.node, n.kind, f.path from files f join nodes n on n.package = f.package and n.name = f.node "
                     "where f.{pkgs} and (:kind in ('', 'resource') or n.kind = :kind) and (f.path like 'Resources/%') = (:kind = 'resource') "
@@ -937,6 +1024,7 @@ def find_text(path: Path | str, pattern: str, kind: str = "", context: int = 0, 
                 continue  # binary
             text = decode_text(raw, package / rel)[0]
         except UNREADABLE:
+            skipped[f"{folder}/{name}"] = item_kind
             continue
         if not whole.search(text):
             continue  # shortcut: `\A` and `\Z` are judged against the file, not each line; split the lines when a pattern needs them
@@ -951,7 +1039,9 @@ def find_text(path: Path | str, pattern: str, kind: str = "", context: int = 0, 
                 mark = ":" if j == i or rx.search(lines[j]) else "-"
                 hits.append(f"{pname}/{name} ({item_kind}) {j + 1}{mark} {lines[j].strip()[:FIND_TEXT_WIDTH]}")
                 shown = j
+    tail = _unreadable_line(indexes, skipped=skipped, question="text", kind=kind)
     if not hits:
-        return "\n".join(ws.stale + [f"no line matches /{pattern}/ in {', '.join(p.name for p in pkgs)}"] + _unreadable_line(indexes))
+        absence = f"/{pattern}/ not found in what could be read" if _partial(skipped, "text", kind) else f"no line matches /{pattern}/ in {', '.join(p.name for p in pkgs)}"
+        return "\n".join(ws.stale + [absence] + tail)
     head = f"{matched} lines match /{pattern}/ in {len(items)} items"
-    return "\n".join(ws.stale + [head] + cut(hits, limit) + _unreadable_line(indexes))
+    return "\n".join(ws.stale + [head] + cut(hits, limit) + tail)

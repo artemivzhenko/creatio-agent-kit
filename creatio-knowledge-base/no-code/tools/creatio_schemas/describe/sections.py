@@ -14,6 +14,7 @@ from pathlib import Path
 from ..files import read_text
 from ..records import quote
 from ..workspace import Workspace
+from .index import UNREADABLE, _item_folder, _unreadable_line
 
 NOT_REGISTERED = "not registered in this workspace (a parent package may register it)"
 
@@ -22,12 +23,14 @@ def _value(v):
     return None if v in (None, "", "null") else str(v).lower() if isinstance(v, str) else v
 
 
-def _rows(root: Path, schema: str, display_column: str = "") -> list[dict]:
+def _rows(root: Path, skipped: dict, schema: str, display_column: str = "") -> list[dict]:
     """Every row of every readable binding of `schema` in the workspace, localised columns as {culture: text}."""
     from ..data import DataBinding
 
     out = []
     for ddir in sorted(root.glob("*/Data/*")):
+        if not _item_folder(ddir):
+            continue
         try:
             if json.loads(read_text(ddir / "descriptor.json")[0])["Descriptor"]["Schema"]["Name"] != schema:
                 continue
@@ -37,8 +40,8 @@ def _rows(root: Path, schema: str, display_column: str = "") -> list[dict]:
                 for row in rows:
                     row["display"] = binding.display_values(binding.key_of(row)).get(display_column)
             out += rows
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
+        except UNREADABLE:
+            skipped[ddir.relative_to(root).as_posix()] = "data"
     return out
 
 
@@ -70,16 +73,17 @@ def _line(ws: Workspace, r: dict, site: str = "") -> str:
     return ", ".join(parts) + (f" (site {site})" if site else "")
 
 
-def registrations(package: Path, page_uid: str, culture: str | None = None) -> list[dict]:
+def registrations(package: Path, page_uid: str, culture: str | None = None, skipped: dict | None = None) -> list[dict]:
     """The workspace's registrations of a page: {code, caption, section_schema, object, entity_uid, type_column, type} per SysModuleEdit row."""
     root = Path(package).parent
+    skipped = {} if skipped is None else skipped
     ws = Workspace(package)
-    entities = {_value(r.get("Id")): r for r in _rows(root, "SysModuleEntity")}
+    entities = {_value(r.get("Id")): r for r in _rows(root, skipped, "SysModuleEntity")}
     modules = {}
-    for m in _rows(root, "SysModule"):
+    for m in _rows(root, skipped, "SysModule"):
         modules.setdefault(_value(m.get("SysModuleEntity")), m)
     out = []
-    for e in _rows(root, "SysModuleEdit"):
+    for e in _rows(root, skipped, "SysModuleEdit"):
         if _value(e.get("CardSchemaUId")) != page_uid.lower():
             continue
         me = entities.get(_value(e.get("SysModuleEntity"))) or {}
@@ -114,20 +118,22 @@ def opens_from(package: Path, name: str, page_uid: str | None, culture: str | No
         if not rows:
             return [f"opens from: not registered on the site (site {env_name})"]
         return [f"opens from: {_line(ws, r, env_name)}" for r in rows]
-    rows = registrations(package, page_uid, culture)
-    return [f"opens from: {_line(ws, r)}" for r in rows] or [f"opens from: {NOT_REGISTERED}"]
+    skipped = {}
+    rows = registrations(package, page_uid, culture, skipped)
+    absence = "not found in what could be read" if skipped else NOT_REGISTERED
+    return ([f"opens from: {_line(ws, r)}" for r in rows] or [f"opens from: {absence}"]) + _unreadable_line(skipped=skipped)
 
 
-def pages_of(package: Path, entity: str, culture: str | None = None) -> str | None:
+def pages_of(package: Path, entity: str, culture: str | None = None, skipped: dict | None = None) -> str | None:
     """`pages: UsrOrder_FormPage (default), UsrOrderVip_FormPage (type 'VIP')` of an object, None when no binding registers one."""
     root = Path(package).parent
+    own = skipped is None
+    skipped = {} if own else skipped
     ws = Workspace(package)
     uids = {s["uid"] for s in ws.find(entity, "EntitySchemaManager")} | {s["base"] for s in ws.find(entity, "EntitySchemaManager")}
-    ids = {_value(r.get("Id")): r for r in _rows(root, "SysModuleEntity") if _value(r.get("SysEntitySchemaUId")) in uids}
-    if not ids:
-        return None
+    ids = {_value(r.get("Id")): r for r in _rows(root, skipped, "SysModuleEntity") if _value(r.get("SysEntitySchemaUId")) in uids}
     out = []
-    for e in _rows(root, "SysModuleEdit"):
+    for e in _rows(root, skipped, "SysModuleEdit") if ids else []:
         me = ids.get(_value(e.get("SysModuleEntity")))
         if me is None:
             continue
@@ -138,7 +144,8 @@ def pages_of(package: Path, entity: str, culture: str | None = None) -> str | No
             out.append(f"{page} (type {text})")
         else:
             out.append(f"{page} (default)")
-    return "pages: " + ", ".join(out) if out else None
+    lines = ["pages: " + ", ".join(out)] if out else ["pages: not found in what could be read"] if skipped else []
+    return "\n".join(lines + (_unreadable_line(skipped=skipped) if own else [])) or None
 
 
 def schema_lines(item) -> list[str]:
@@ -155,13 +162,17 @@ def schema_lines(item) -> list[str]:
         return opens_from(item.package, item.name, data.get("UId"), package_culture(item))
     if isinstance(item, ClassicSchema):
         culture = package_culture(item)
-        return opens_from(item.package, item.name, data["UId"], culture) if data.get("UId") and registrations(item.package, data["UId"], culture) else []
+        skipped = {}
+        if data.get("UId") and registrations(item.package, data["UId"], culture, skipped):
+            return opens_from(item.package, item.name, data["UId"], culture)
+        return _unreadable_line(skipped=skipped)
     if isinstance(item, EntitySchema):
         from .index import index_path
         from .site import summary_line
 
-        line = pages_of(item.package, item.name)
-        return ([line] if line else []) + summary_line(index_path(item.package), item.name)  # S31-T10: the site's extra columns
+        skipped = {}
+        line = pages_of(item.package, item.name, skipped=skipped)
+        return ([line] if line else []) + summary_line(index_path(item.package), item.name) + _unreadable_line(skipped=skipped)  # S31-T10: the site's extra columns
     return []
 
 
@@ -170,14 +181,15 @@ def package_sections(package: Path) -> list[str]:
     from ..data import DataBinding
 
     root = package.parent
+    skipped = {}
     ws = Workspace(package)
     bindings = [b for b in DataBinding.all(package) if b.schema_name in ("SysModule", "SysWorkplace")]
-    entities = {r["Id"]: r["SysEntitySchemaUId"] for r in _rows(root, "SysModuleEntity")}
-    workplaces = {r["Id"]: _text(r.get("Name"), "en-US") for r in _rows(root, "SysWorkplace")}
-    links = _rows(root, "SysModuleInWorkplace", "SysWorkplace")
+    entities = {r["Id"]: r["SysEntitySchemaUId"] for r in _rows(root, skipped, "SysModuleEntity")}
+    workplaces = {r["Id"]: _text(r.get("Name"), "en-US") for r in _rows(root, skipped, "SysWorkplace")}
+    links = _rows(root, skipped, "SysModuleInWorkplace", "SysWorkplace")
     workplace_labels = {link["SysWorkplace"]: link["display"] for link in links}
     members = {}
-    for row in _rows(root, "SysAdminUnitInWorkplace", "SysAdminUnit"):
+    for row in _rows(root, skipped, "SysAdminUnitInWorkplace", "SysAdminUnit"):
         members.setdefault(row["SysWorkplace"], []).append(row["display"] or row["SysAdminUnit"])
 
     def schema(uid):
@@ -196,15 +208,18 @@ def package_sections(package: Path) -> list[str]:
             lines.append(f"  section {row.get('Code', uid)}  entity {schema(entities.get(row.get('SysModuleEntity')))}"
                          f"  list {schema(row.get('SectionSchemaUId'))}  form {schema(row.get('CardSchemaUId'))}"
                          f"  workplace {', '.join(names) or '-'}  roles {', '.join(grants) or '-'}")
-    return lines or ["  (no sections or workplaces)"]
+    absence = "  sections or workplaces not found in what could be read" if skipped else "  (no sections or workplaces)"
+    return (lines or [absence]) + _unreadable_line(skipped=skipped)
 
 
-def shown_on(package: Path, detail: str) -> list[str]:
+def shown_on(package: Path, detail: str, skipped: dict | None = None) -> list[str]:
     """`shown on <Page> as <name>, filtered by <Object>.<Column> = <master>` for every Classic page of the workspace whose details name `detail`."""
     from ..classicui import ClassicSchema
     from ..classicui.view import _detail_text, _details
 
     out = []
+    own = skipped is None
+    skipped = {} if own else skipped
     for s in Workspace(package).schemas:
         body = s["dir"] / f"{s['name']}.js"
         if s["manager"] != "ClientUnitSchemaManager" or s["name"] == detail or not body.is_file() or detail not in read_text(body)[0]:
@@ -212,9 +227,11 @@ def shown_on(package: Path, detail: str) -> list[str]:
         try:
             page = ClassicSchema(s["dir"].parent.parent, s["name"])
         except (OSError, ValueError, KeyError):
+            skipped[f"{s['dir'].parent.parent.name}/{s['name']}"] = "classic"
             continue
         for key, d in _details(page).items():
             if d.get("schemaName") == detail:
                 rest = _detail_text(d).removeprefix(f"detail {d.get('schemaName', '?')}").strip()  # "of <Object> filtered by ..."
                 out.append(f"shown on {page.name} as {key}" + (f", {rest}" if rest else ""))
-    return out or ["shown on no page of this workspace"]
+    absence = "shown on: not found in what could be read" if skipped else "shown on no page of this workspace"
+    return (out or [absence]) + (_unreadable_line(skipped=skipped) if own else [])

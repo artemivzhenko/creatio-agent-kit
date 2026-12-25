@@ -17,7 +17,7 @@ from pathlib import Path
 from ..files import is_uid
 from ..process import ProcessSchema, short_type
 from ..workspace import Workspace
-from .index import packages_of
+from .index import UNREADABLE, _unknown_schemas, _unreadable_line, packages_of
 
 UID_RE = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 
@@ -31,6 +31,7 @@ class Names:
 
     def __init__(self, ws: Workspace):
         self.ws = ws
+        self.skipped = {}
         self._columns: dict[str, tuple[str, str]] | None = None
         self._process: dict[str, str] | None = None
 
@@ -51,7 +52,8 @@ class Names:
                     continue
                 try:
                     p = ProcessSchema(s["dir"].parent.parent, s["name"])
-                except (OSError, ValueError, KeyError):
+                except UNREADABLE:
+                    self.skipped[f"{_package(s)}/{s['name']}"] = "process"
                     continue
                 for x in p.params:
                     self._process.setdefault(x["UId"].lower(), f"process {p.name} parameter {x['A2']}")
@@ -119,15 +121,18 @@ def resolve(path: Path | str, text: str) -> str:
         raise ValueError("give a UId, a dotted name (Schema.Column, Process.Element.Parameter) or a text holding UIds")
     ws = Workspace(packages_of(path)[0])
     names = Names(ws)
+    names.skipped.update(_unknown_schemas(ws, ws.root.iterdir()))
     uids = list(dict.fromkeys(m.group(0).lower() for m in UID_RE.finditer(text)))
     if not uids:
         lines = names.uid_of(text)
+        if names.skipped:
+            return "\n".join((lines or [f"{text}: not found in what could be read"]) + _unreadable_line(skipped=names.skipped))
         return "\n".join(lines) if lines else f"{text}: not in the workspace (a schema, Schema.Column, Process.Element[.Parameter], Process.Parameter)"
     out = []
     for uid in uids:
         hits = names.of(uid)
-        out.append(f"{uid}  " + ("; ".join(hits) if hits else "not in the workspace: a lookup row, a system record or another workspace's schema - env_sql finds it"))
+        out.append(f"{uid}  " + ("; ".join(hits) if hits else "not found in what could be read" if names.skipped else "not in the workspace: a lookup row, a system record or another workspace's schema - env_sql finds it"))
     if not is_uid(text):  # a text with UIds in it: the same text, every UId it names replaced by the name
         out.append("")
         out.append(UID_RE.sub(lambda m: names.short(m.group(0).lower()), text))
-    return "\n".join(out)
+    return "\n".join(out + _unreadable_line(skipped=names.skipped))

@@ -327,6 +327,19 @@ def _audit(pkg, page, *extra):
     return rc, buf.getvalue().splitlines()
 
 
+def test_audit_warning_is_not_a_finding():
+    pkg = copy()
+    try:
+        folder = pkg / "Schemas/UsrShipment"
+        folder.mkdir()
+        (folder / "descriptor.json").write_bytes(b"{")
+        code, lines = _audit(pkg, "UsrOrder_FormPage")
+        assert code == 0 and lines[-2] == "UsrOrder_FormPage: 0 finding(s)", lines
+        assert lines[-1].startswith("partial: skipped 1") and "UsrShipment" in lines[-1]
+    finally:
+        shutil.rmtree(pkg.parent, ignore_errors=True)
+
+
 def test_audit_prints_the_findings_over_a_threshold_and_exits_1():
     pkg = copy()
     try:

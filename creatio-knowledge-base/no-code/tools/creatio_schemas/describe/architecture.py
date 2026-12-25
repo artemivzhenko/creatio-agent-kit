@@ -198,6 +198,7 @@ class _Facts:
 
     def __init__(self, workspace: Path, folders: dict[str, Path]):
         self.workspace, self.folders = workspace, folders
+        self.skipped = {}
         self.direct = {n: [d["Name"] for d in _descriptor(p).get("DependsOn") or []] for n, p in folders.items()}
         self.reach = _reach(folders)
 
@@ -371,11 +372,12 @@ def _sibling_replacement(rule: dict, cfg: Config, facts: _Facts) -> list[Violati
     return out
 
 
-def _binds(folder: Path, prefix: str) -> bool:
+def _binds(folder: Path, prefix: str, skipped: dict) -> bool:
     """A data binding is the project's only when the object it binds carries the prefix; a platform or unresolved one is not."""
     try:
         return str(Descriptor(folder / "descriptor.json").data["Schema"]["Name"]).startswith(prefix)
     except (OSError, ValueError, KeyError, TypeError):
+        skipped[f"{folder.parent.parent.name}/Data/{folder.name}"] = "data"
         return False
 
 
@@ -396,13 +398,14 @@ def _prefix(rule: dict, cfg: Config, facts: _Facts) -> list[Violation]:
                 try:
                     cols = EntitySchema(facts.folders[s["pkg"]], s["name"]).own_columns()
                 except (OSError, ValueError, KeyError, TypeError):
+                    facts.skipped[f"{s['pkg']}/{s['name']}"] = "object"
                     continue
                 names += [(s["pkg"], f"{s['name']}.{c['A2']}", "column", f"{s['pkg']}/Schemas/{s['name']}") for c in cols]
     for pkg in sorted(scope):
         for folder, what in (("SqlScripts", "sql"), ("Data", "binding")):
             if (facts.folders[pkg] / folder).is_dir():
                 names += [(pkg, d.name, what, f"{pkg}/{folder}/{d.name}") for d in sorted((facts.folders[pkg] / folder).iterdir())
-                          if (d / "descriptor.json").is_file() and (folder == "SqlScripts" or _binds(d, prefix))]
+                          if (d / "descriptor.json").is_file() and (folder == "SqlScripts" or _binds(d, prefix, facts.skipped))]
     return [Violation(rule["id"], f"{pkg}/{name}", prefix, what, "declared",
                       f"rename to {prefix}{name.rsplit('.', 1)[-1]}, or add an exception with its why", path)
             for pkg, name, what, path in names
@@ -603,7 +606,13 @@ def arch_report(workspace: Path | str, config: Path | str | Config, baseline: bo
                  + ("" if cfg.level1 in folders else f"; {cfg.level1} does not exist yet (arch-split --apply creates it)")
                  + f"; {sum(v in fresh for v in ruled)} rule violation(s)"
                  + (f"; {len(every) - len(new)} grandfathered ({BASELINE})" if len(every) > len(new) else ""))
-    return {"status": "blocked" if new else "ok", "configHash": cfg.hash, "violations": [v.as_dict() for v in new],
+    if facts.skipped:
+        from .index import _unreadable_line
+
+        lines[-1] += " in what could be read"
+        lines += _unreadable_line(skipped=facts.skipped)
+    return {**({"skipped": sorted(facts.skipped)} if facts.skipped else {}),
+            "status": "blocked" if new else "ok", "configHash": cfg.hash, "violations": [v.as_dict() for v in new],
             "grandfathered": len(every) - len(new), "counts": counts, "kept": [k.split(None, 1)[1] for k in kept], "lines": lines}
 
 
@@ -617,12 +626,14 @@ def arch_check(workspace: Path | str, config: Path | str | Config, as_json: bool
     return "\n".join(report["lines"]), code
 
 
-def arch_problems(packages: Path, config: Path | str) -> list[str]:
+def arch_problems(packages: Path, config: Path | str, notes: list[str] | None = None) -> list[str]:
     """Return architecture violations in the format used by the gates."""
     try:
         text, code = arch_check(packages, config)
     except (OSError, ValueError, KeyError, TypeError) as e:
         return [f"arch: {e}"]
+    if notes is not None:
+        notes.extend(line for line in text.splitlines() if line.startswith("partial:"))
     if not code:
         return []
     return [f"arch: {line}" for line in text.splitlines() if line.startswith(("object ", "columns ", "rule "))]

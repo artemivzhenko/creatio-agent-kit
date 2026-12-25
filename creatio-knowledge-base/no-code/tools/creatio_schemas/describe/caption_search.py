@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 from .core import DEFAULT_LIMIT, QueryError, cut, open_item
-from .index import Indexed, PackageIndex, captions_of
+from .index import UNREADABLE, Indexed, PackageIndex, _index_skips, _partial, _unreadable_line, captions_of
 from .store import CAPTION_KINDS as SCHEMA_KINDS
 
 # the order of the story: object > column > page element > process parameter > lookup value > section; a page or another schema's own
@@ -35,7 +35,7 @@ def _score(text: str | None, needle: str) -> int | None:
     return 2 if needle in low else None
 
 
-def _from_xml(idx: PackageIndex, culture: str):
+def _from_xml(idx: PackageIndex, culture: str, skipped: dict):
     """The same for another culture, read from each item's resources."""
     pkg = idx.data.get("package", idx.package.name)
     for name, e in idx.schemas.items():
@@ -50,7 +50,8 @@ def _from_xml(idx: PackageIndex, culture: str):
             if kind in SCHEMA_KINDS:
                 yield kind, name, res.get("Caption", culture), name, pkg, ""
             fields = captions_of(kind, item, culture)
-        except Exception:  # one unreadable item costs its own hits
+        except UNREADABLE:
+            skipped[f"{idx.package.name}/{name}"] = kind
             continue
         for col, cap in (fields.get("columns") or {}).items():
             yield "column", f"{name}.{col}", cap, col, pkg, ""
@@ -70,6 +71,7 @@ def resolve_caption(path: Path | str, text: str, kind: str = "", culture: str = 
     if kind and kind not in KINDS:
         raise QueryError(f"unknown kind {kind}; kinds: {', '.join(KINDS)}")
     ws = Indexed(path)
+    skipped = _index_skips(ws, "captions_error")
     primary_rows: dict[str, list] = {}
     for folder, node, k, key, caption, schema in ws.rows(
             "select c.package, c.node, c.kind, c.key, c.text, json_extract(n.entry, '$.schema') from captions c join nodes n "
@@ -89,7 +91,7 @@ def resolve_caption(path: Path | str, text: str, kind: str = "", culture: str = 
         rows = [(c, primary, True) for c in primary_rows.get(idx.package.name, [])]
         extra = [c for c in idx.data.get("cultures", {}) if c != primary] if culture == "all" else [culture] if culture and culture != primary else []
         for other in extra:
-            rows += [(c, other, False) for c in _from_xml(idx, other)]
+            rows += [(c, other, False) for c in _from_xml(idx, other, skipped)]
         if culture and culture != "all" and culture != primary:
             rows = [r for r in rows if not r[2]]  # only that culture; lookup values (primary culture only) drop out with it
         pool += rows
@@ -110,12 +112,14 @@ def resolve_caption(path: Path | str, text: str, kind: str = "", culture: str = 
         best = min((s for s in (_score(caption, needle), _score(name, needle)) if s is not None), default=None)
         if best is not None and (not kind or kind == label):
             hits.append((best, RANK.get(k, 6), name, f"{label:<9} {name}" + (f" {caption!r}" if caption else "") + f"  site {env}: {pkg} (not in workspace)"))
+    tail = _unreadable_line(skipped=skipped, question="caption", kind=kind)
     if not hits:
         pool_texts = {c for (_, _, c, _, _, _), _, is_primary in pool if c and not is_primary}  # every caption, not only the hits
         primary = [f for f, idx in zip(ws.rank, ws.indexes) if not culture or culture == "all" or culture == idx.data.get("culture", "en-US")]
         pool_texts |= {t for f, t in ws.rows("select distinct package, text from captions where {pkgs} and text != ''") if f in primary}
         pool_texts = sorted(pool_texts)
         close = difflib.get_close_matches(text.strip(), pool_texts, n=3, cutoff=0.5)
-        return "\n".join(ws.stale + [f'no caption holds "{text.strip()}"' + (f"; closest: {', '.join(repr(c) for c in close)}" if close else "")])
+        absence = f'"{text.strip()}" not found in what could be read' if _partial(skipped, "caption", kind) else f'no caption holds "{text.strip()}"'
+        return "\n".join(ws.stale + [absence + (f"; closest: {', '.join(repr(c) for c in close)}" if close else "")] + tail)
     hits.sort(key=lambda h: h[:3])
-    return "\n".join(ws.stale + cut([h[3] for h in hits], limit, offset=offset))
+    return "\n".join(ws.stale + cut([h[3] for h in hits], limit, offset=offset) + tail)

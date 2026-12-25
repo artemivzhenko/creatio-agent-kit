@@ -101,6 +101,8 @@ def open_item(package: Path | str, name: str):
     if kind is None:
         raise FileNotFoundError(f"{package} has no schema, SQL script, data binding or C# file named {name}")
     item = kind.make(package, name)
+    if kind.name == "rules" and item.storage.replacing and not item.storage.ops:
+        raise ValueError(f"{name}: metadata contains no rule schema or diff operations")
     item._kind = kind  # the entry that opened it: two kinds may share a class (a generic item, a demo kind over one schema)
     return item
 
@@ -122,7 +124,9 @@ def require_package(package: Path) -> None:
 def missing_schema_descriptor(package: Path, name: str) -> str:
     """A diagnostic for a schema folder that cannot be opened."""
     folder = package / "Schemas" / name
-    return f"skipped {folder}: no descriptor.json" if folder.is_dir() and not (folder / "descriptor.json").is_file() else ""
+    from .index import _item_folder
+
+    return f"skipped {folder}: no descriptor.json" if not (folder / "descriptor.json").is_file() and _item_folder(folder) else ""
 
 
 def resolve_package(path: Path | str, name: str) -> tuple[list[Path], list[str]]:
@@ -191,14 +195,17 @@ def describe_package(package: Path | str, kind: str = "", limit: int = DEFAULT_L
     """One line per schema and SQL script: kind, name, caption, stats. `kind` filters (object, process, page, rules, sql, client, source ...).
 
     Answered from the package index (see index.py), which checks itself against the disk first."""
-    from .index import PackageIndex
+    from .index import UNREADABLE, PackageIndex, _partial, _unreadable_line
 
     package = Path(package)
     require_package(package)
     if kind == "sections":
+        from .index import _take_unreadable_line
         from .sections import package_sections
 
-        return "\n".join(["sections", *cut(package_sections(package), limit, offset=offset)])
+        lines = package_sections(package)
+        tail = _take_unreadable_line(lines)
+        return "\n".join(["sections", *cut(lines, limit, offset=offset), *tail])
     idx = PackageIndex(package)
     stale = []
     try:
@@ -208,15 +215,23 @@ def describe_package(package: Path | str, kind: str = "", limit: int = DEFAULT_L
     d = idx.data
     lines = stale + [f"{d.get('package')} {d.get('version') or ''}  {len(idx.schemas)} items" + (f"  depends on {', '.join(d['depends_on'])}" if d.get("depends_on") else "")]
     body = idx.lines(kind)
+    skipped = {}
+    if kind and kind != "error":
+        skipped = {name: e["kind"] for name, e in idx.schemas.items() if "error" in e}
+        skipped.update({f"Data/{name}": "data" for name, e in d.get("data", {}).items() if "error" in e})
     if kind == "data":  # bindings are indexed by files only; their summary is read on request (one folder each)
         for name in sorted(idx.data.get("data", {})):
             try:
                 body.append(f"  {'data':<9} {name:<36} {'':<34} {DataBinding(package, name).summary()}")
-            except (OSError, ValueError, KeyError) as exc:
+            except UNREADABLE as exc:
+                skipped[f"Data/{name}"] = "data"
                 body.append(f"  {'data':<9} {name:<36} {'':<34} cannot read: {exc}")
-    if kind and not body:
+    question = "rules" if kind == "rules" else ""
+    if not body and _partial(skipped, question, kind):
+        body = [f"  ({kind} items not found in what could be read)"]
+    elif kind and not body:
         body = [f"  (no {kind} items; kinds: object, process, rules, page, sql, client, addon, source, csharp, dcm, user-task, data, error)"]
-    return "\n".join(lines + cut(body, limit, offset=offset))
+    return "\n".join(lines + cut(body, limit, offset=offset) + _unreadable_line(skipped=skipped, question=question, kind=kind))
 
 
 def _caption(item) -> str:
@@ -278,10 +293,12 @@ def describe_schema(package: Path | str, name: str, limit: int = DEFAULT_LIMIT, 
     lines = item.describe().splitlines()
     if note:
         lines.insert(1, note)
+    from .index import _take_unreadable_line
     from .sections import schema_lines
 
     lines += schema_lines(item)  # S31-T07: the section that opens a page, the pages of an object (after today's lines)
-    return "\n".join(notes + cut(lines, limit, f"this is the summary - ask describe_item for one part (topics: {', '.join(sorted(topics_of(item)))})", offset))
+    tail = _take_unreadable_line(lines)
+    return "\n".join(notes + cut(lines, limit, f"this is the summary - ask describe_item for one part (topics: {', '.join(sorted(topics_of(item)))})", offset) + tail)
 
 
 def parse_query(query: str) -> tuple[str, str | None, dict[str, str]]:

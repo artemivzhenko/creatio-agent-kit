@@ -391,7 +391,7 @@ def find(_, a):
     """Streams the hits process by process and stops after offset + limit (+1 to know there is more). The decoded text is matched
     with lookup Ids as they are: the workspace's bindings (thousands of files in a big package: 230 of 273 s on a cold disk,
     S48-T13) are read only to caption the printed hits that hold an Id. `--captions` matches the captions too (reads them first)."""
-    from creatio_schemas.describe.index import packages_of
+    from creatio_schemas.describe.index import UNREADABLE, _unreadable_line, packages_of
     from creatio_schemas.describe.writes import _WORKSPACES, _processes, _regex, find_in_processes, process_units
     from creatio_schemas.files import GUID_RE
     if a.captions:
@@ -399,9 +399,10 @@ def find(_, a):
         return
     if not a.pattern.strip() or a.limit < 0 or a.offset < 0:
         raise ValueError("give the text or regex to look for, and a non-negative --limit / --offset")
+    skipped = {}
     rx, seen = _regex(a.pattern), 0
     for package in packages_of(a.path):
-        names = _processes(package)
+        names = _processes(package, skipped, lookup_rows=False)
         workspace = _WORKSPACES[str(package.parent)]
         without_captions = copy(workspace)
         without_captions._rows = {}
@@ -409,8 +410,9 @@ def find(_, a):
             try:
                 ps = ProcessSchema(package, name)
                 ps._workspace = without_captions
-                hits = [(e, k, w, x) for e, k, w, x in process_units(ps) if rx.search(x) or rx.search(e)]
-            except Exception as exc:  # one unreadable process costs its own line
+                hits = [(e, k, w, x) for e, k, w, x in process_units(ps, skipped) if rx.search(x) or rx.search(e)]
+            except UNREADABLE as exc:
+                skipped[f"{package.name}/{name}"] = "process"
                 hits = [] if not rx.search(name) else [("(unreadable)", "", "", str(exc))]
             for element, kind, where, text in hits:
                 seen += 1
@@ -418,15 +420,23 @@ def find(_, a):
                     continue
                 if a.limit and seen > a.offset + a.limit:
                     print(f"  ... more; next: --offset {a.offset + a.limit}")
+                    for line in _unreadable_line(skipped=skipped):
+                        print(line)
                     return
                 if GUID_RE.search(text):
-                    rows = workspace.lookup_captions()
+                    try:
+                        rows = workspace.lookup_captions()
+                    except UNREADABLE:
+                        skipped[f"{package.name}/{name}"] = "process"
+                        rows = {}
                     text = GUID_RE.sub(lambda m: f"{rows[m.group(0).lower()]} ({m.group(0)})" if m.group(0).lower() in rows else m.group(0), text)
                 print(f"{package.name} / {name} / {element} [{kind}] / {where}: {text[:200]}", flush=True)
     if not seen:
-        print(f"no process text matches /{a.pattern}/")
+        print(f"/{a.pattern}/ not found in what could be read" if skipped else f"no process text matches /{a.pattern}/")
     elif seen <= a.offset:
         print(f"  (offset {a.offset} is past the end: {seen} hits)")
+    for line in _unreadable_line(skipped=skipped):
+        print(line)
 
 
 def main(argv: list[str]) -> int:
