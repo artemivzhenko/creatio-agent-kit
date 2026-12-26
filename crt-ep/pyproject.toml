@@ -10,3 +10,6 @@ requires-python = ">=3.12"
 
 [tool.setuptools.packages.find]
 include = ["crt_ep", "crt_ep.*"]
+
+[tool.setuptools.package-data]
+"crt_ep.infrastructure.files" = ["assets/*.json"]

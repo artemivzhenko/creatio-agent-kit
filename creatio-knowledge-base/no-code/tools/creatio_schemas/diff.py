@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/domain/schema/diff.py on 2026-12-25
 """The line diff a package stores for a schema that has a parent (entities, replacing addons, replacing pages).
 
     = MetaData.Schema.<path> <json>    the key exists in the parent, the value differs

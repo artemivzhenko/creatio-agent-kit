@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/domain/schema/columns.py on 2026-12-26
 """S65-T04: the stop for a column no object has, with the nearest known names (difflib, three at most)."""
 
 from __future__ import annotations

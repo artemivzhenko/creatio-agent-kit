@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/infrastructure/files/schema.py on 2026-12-25
 """The base of every schema type: files on disk, descriptor, resources, dry-run diff, save."""
 
 from __future__ import annotations

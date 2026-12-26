@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/domain/expressions/filters.py on 2026-12-25
 """Terrasoft filter groups - the JSON the designer stores for "the record must meet conditions" (signal starts,
 catch signals, DCM cases, data elements): read one back as text, build one from the same text.
 

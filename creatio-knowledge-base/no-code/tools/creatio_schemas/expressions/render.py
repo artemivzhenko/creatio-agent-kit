@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/domain/expressions/render.py on 2026-12-25
 """Conditions back to text: `UsrAmount > 100 and UsrStatus is not null`, nested groups in parentheses.
 
 Filters, rules and DCM steps store conditions in three shapes; each builds `Condition`s (and `Group`s) from its own and

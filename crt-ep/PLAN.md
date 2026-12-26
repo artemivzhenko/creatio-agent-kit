@@ -175,7 +175,7 @@ Creatio's data types and identifiers, and those go to `domain/schema`. Three imp
 |---|---|
 | the diff module takes its parser from the workspace module | the parser moves into the diff module |
 | the schema base opens a workspace by itself | the workspace is handed in by the caller |
-| filters take an error type from the describe layer | the error type moves to `shared/errors.py` |
+| filters take an error from the describe layer | the error is about the model ("no such column") and moves to `domain/schema` |
 
 - Pure already, straight to their place: the text helpers to `shared`; the metadata diff, expressions and filters to `domain`.
 - Mixed with files, to `infrastructure/files` first: the file helpers, resources, the schema base, SQL scripts, TOON, the C# outline.

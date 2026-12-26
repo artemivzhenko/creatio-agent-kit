@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/infrastructure/files/toon.py on 2026-12-25
 """The dev DSL file (S60): comma-separated rows, a blank line between blocks, `#` comments.
 
 A file is a list of blocks; a block is the rows between blank lines; a row is its cells (CSV quoting: a cell with a comma

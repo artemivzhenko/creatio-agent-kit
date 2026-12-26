@@ -19,6 +19,6 @@
                 "operator", "re", "statistics", "string", "struct", "textwrap", "types", "typing", "unicodedata", "uuid"]
   },
   "bridge": {"module": "infrastructure.legacy.kinds", "package": "creatio_schemas"},
-  "state_owners": {},
+  "state_owners": {"infrastructure.files.files:LEGACY_ENCODED": "S73-T04"},
   "limits": {"function_lines": 150, "parameters": 8, "branches": 15}
 }

@@ -373,7 +373,12 @@ def test_size_is_a_warning_and_no_error():
 
 def test_the_command_fails_on_an_error_and_passes_on_a_warning():
     with tempfile.TemporaryDirectory() as temp:
-        for name in [*SKELETON, "gates/import_graph.py", "gates/kit_architecture.py", "../kit-architecture.json"]:
+        # The synthetic packages have no implementations to re-export.
+        for name in SKELETON:
+            marker = Path(temp) / "crt_ep" / name
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+        for name in ["gates/import_graph.py", "gates/kit_architecture.py", "../kit-architecture.json"]:
             (Path(temp) / "crt_ep" / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(kit_architecture.PACKAGE / name, Path(temp) / "crt_ep" / name)
         for text, code, last in (("def f(x):\n    return __import__(x)\n", 0, "0 errors, 1 warnings"), ("import sys\nsys.path.pop()\n", 1, "1 errors, 0 warnings")):

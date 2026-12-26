@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/domain/expressions/metapath.py on 2026-12-25
 """The designer's meta paths <-> readable names, for any schema that can name its pieces (`Names`).
 
     [#[IsOwnerSchema:false].[IsSchema:false].[Parameter:{uid}]#]                        <->  {Parameter:Name}

@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/infrastructure/files/files.py on 2026-12-25
 """Byte-exact text I/O shared by every schema type.
 
 The platform exports JSON with CRLF and 2-space indent, some files with a BOM and some

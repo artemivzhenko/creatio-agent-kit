@@ -1,0 +1,43 @@
+import json
+
+from crt_ep.domain.schema.diff import SchemaDiff, parse_diff, path_of
+
+
+def test_diff_picks_the_operation_from_the_parent():
+    parent = {"D1": True, "D2": [{"UId": "c1", "A2": "Id", "E6": True}]}
+    d = SchemaDiff("= MetaData.Schema.A2 \"X\"")
+    d.set(parent, path_of("D10"), True)                    # parent lacks it
+    d.set(parent, path_of("D2", ("c1",), "E6"), False)     # parent has another value
+    d.delete(parent, path_of("D1"))                        # parent has it
+    d.set(parent, path_of("D2", ("c1",), "A2"), "Id")      # equal to the parent: no line
+    assert [ln[0] + " " + ln[1] for ln in d.lines[1:]] == ["+ MetaData.Schema.D10", '= MetaData.Schema.D2.["c1"].E6', "- MetaData.Schema.D1"]
+    eff = d.apply(parent)
+    assert eff["D10"] is True and "D1" not in eff and eff["D2"][0]["E6"] is False and eff["A2"] == "X"
+
+
+def test_diff_forms_of_the_platform_files():
+    column = '{\r\n  "UId": "u1",\r\n  "A2": "UsrCode"\r\n}'
+    # an operation line written before the value's last `}`, and a blank last line: both read as the platform means them
+    text = '+ MetaData.Schema.D2 {\r\n  "UId": "u1",\r\n~ MetaData.Schema.D2 [order]\r\n  "A2": "UsrCode"\r\n}\r\n= MetaData.Schema.A2 "UsrX"\r\n\r\n'
+    assert parse_diff(text) == [("+", "MetaData.Schema.D2", column), ("~", "MetaData.Schema.D2", "[order]"), ("=", "MetaData.Schema.A2", '"UsrX"')]
+    assert parse_diff(text.replace("\r\n", "\n")) == parse_diff(text)  # an LF file reads the same
+    assert json.loads(parse_diff(text)[0][2]) == {"UId": "u1", "A2": "UsrCode"}
+    assert parse_diff('+ MetaData.Schema.D2 {"A2": "a{b"}\r\n- MetaData.Schema.D2 x') == [("+", "MetaData.Schema.D2", '{"A2": "a{b"}'), ("-", "MetaData.Schema.D2", "x")]  # braces in strings
+
+
+def test_unresolved_order_and_missing_parent():
+    diff = SchemaDiff('= MetaData.Schema.D2.["5d2a1c3e-0000-4000-8000-000000000001"].E16 true\r\n'
+                      '+ MetaData.Schema.D2 {"UId": "5d2a1c3e-0000-4000-8000-000000000002", "A2": "UsrNote"}\r\n'
+                      '~ MetaData.Schema.D2 ["5d2a1c3e-0000-4000-8000-000000000002"]\r\n'
+                      '= MetaData.Schema.EG1 {"UId": "5d2a1c3e-0000-4000-8000-000000000003"}\r\n'
+                      '~ MetaData.Schema.EG1 ["x"]\r\n')  # an order line over an object: unresolved, not an AttributeError
+    schema = diff.apply({})
+    assert schema["D2"] == [{"UId": "5d2a1c3e-0000-4000-8000-000000000002", "A2": "UsrNote"}], schema
+    assert diff.unresolved == ['MetaData.Schema.D2.["5d2a1c3e-0000-4000-8000-000000000001"].E16', "MetaData.Schema.EG1"], diff.unresolved
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)

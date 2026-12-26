@@ -5,6 +5,8 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S73-T03 copies the schema diff, expressions, filters and package file readers into `crt_ep` with parity checks.
+
 ### The platform's folder (S75)
 
 - `crt-ep/`: the package `crt_ep` with its first folders, still empty; the architecture check (`python -m crt_ep.gates.kit_architecture`:

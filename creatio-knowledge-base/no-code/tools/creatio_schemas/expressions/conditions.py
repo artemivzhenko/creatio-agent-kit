@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/domain/expressions/conditions.py on 2026-12-25
 """The condition grammar every toolkit reads: `UsrAmount > 100; UsrStatus is not null; UsrType = sys:CurrentUser`.
 
 `parse` turns the text into `Condition`s with one canonical operator name each; a consumer maps those names to its own

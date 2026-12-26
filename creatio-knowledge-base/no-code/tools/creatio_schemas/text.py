@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/shared/text.py on 2026-12-25
 """Source-text helpers shared by the C# and JavaScript readers."""
 
 from __future__ import annotations
