@@ -15,9 +15,10 @@ own. A layer may import itself and what its line lists, with all below it; of a 
 never its neighbours. A name taken through a re-export is judged by the module that defines it as well. Every mention of `sys.path` is taken for an edit: whoever holds the list can change it.
 
 A pure layer uses `pure.library` and no other part of the standard library: modules that only compute on what they are given. `open`, `input`,
-`print` and `breakpoint` are errors there wherever their value is used. Not seen: an object from outside handed in and asked to act
-(`path.read_text()`); the clock and random numbers of an allowed module (`datetime.now()`, `uuid.uuid4()`); a module the standard library
-itself passes on (`contextlib.os`, `json.codecs`).
+`print` and `breakpoint` are errors there wherever their value is used, and so is what `pure.forbidden` names: the clock and the identifiers
+of an allowed module, under whatever name they come in. Not seen: an object from outside handed in and asked to act (`path.read_text()`,
+`given.now()`); a class given another name by an assignment (`D = datetime; D.now()`); a module the standard library itself passes on
+(`contextlib.os`, `json.codecs`).
 
 Mutable module state is, at the level of a module or a class: a container created empty; anything that a function, or another module,
 writes; a function under `functools.cache` or `lru_cache`. A filled table nobody writes is a constant. A local variable with the name of a
@@ -81,7 +82,7 @@ def check(folder: Path, config: dict) -> tuple[list[str], list[str]]:
                 problems.append(wrong)
         problems += [_private(use, module, rest, modules) for module, rest in targets]
         if _is_pure(use.source, root, config["pure"]):
-            problems += _impure(use, graph.origins(use.target, modules, names), config["pure"]["library"])
+            problems += _impure(use, graph.origins(use.target, modules, names), config["pure"])
         errors += [where + problem for problem in problems if problem]
     errors += [f"{module.path}:{node.lineno}: {node.id} reaches the outside, and this layer is pure" for module in modules.values()
                if _is_pure(module.name, root, config["pure"]) for node in ast.walk(module.tree)
@@ -153,12 +154,14 @@ def _is_pure(name: str, root: str, pure: dict[str, list[str]]) -> bool:
     return any(_is_under(name, f"{root}.{layer}") for layer in pure["layers"])
 
 
-def _impure(use: Use, origins: set[tuple[str, tuple[str, ...]]], library: list[str]) -> list[str]:
-    """The parts of the standard library a use stands for, directly or through a re-export, that are not on the list."""
+def _impure(use: Use, origins: set[tuple[str, tuple[str, ...]]], pure: dict[str, list[str]]) -> list[str]:
+    """The parts of the standard library a use stands for, directly or through a re-export, that are not on the list or are forbidden by name."""
     outside = [origin for origin, _ in sorted(origins) if origin.split(".")[0] in sys.stdlib_module_names
                and not (use.how == "attribute" and origin == use.target)]  # `os.getcwd()`: the import of `os` was judged
     return [f"{origin} is not on the list of pure modules, and this layer is pure" for origin in outside
-            if not any(_is_under(origin, name) for name in library)]
+            if not any(_is_under(origin, name) for name in pure["library"])] + [
+        f"{origin} reads the clock or makes an identifier: the caller hands it in, this layer is pure" for origin, _ in sorted(origins)
+        if any(_is_under(origin, name) for name in pure["forbidden"])]
 
 
 def _foreign(use: Use, root: str, bridge: dict[str, str]) -> str | None:

@@ -1,4 +1,4 @@
-"""S65-T04: the stop for a column no object has, with the nearest known names (difflib, three at most)."""
+"""The stop for a column no object has, with the nearest known names (difflib, three at most)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from difflib import get_close_matches
 
 
 class ColumnStop(KeyError):
-    """A column reference no known object resolves; `apply --no-resolve` turns it into a note."""
+    """A column reference no known object resolves. The caller may turn it into a note."""
 
     def __str__(self) -> str:
         return str(self.args[0])

@@ -3,7 +3,7 @@
 `crt-ep` is the engineering platform for Creatio that replaces the library under this kit. It grows here, beside the current tree,
 and takes the code over block by block. The Python package is `crt_ep`.
 
-Status: plan, 2026-12-25. No code yet.
+Status, 2026-12-26: step 0 stands. Of step 1 the ground of the model and the pattern stand, with the SQL script as the first kind; `graphs` is open. Steps 2 to 6 are not begun.
 
 ## What stage 1 delivers
 
@@ -39,6 +39,7 @@ crt-ep/
       package/          a package, its dependencies, its identity
       schema/           what every schema has: identity, layers, captions, the metadata diff, the platform's constants
       expressions/      conditions, filters, meta paths
+      csharp/           C# text in, its types and members out; no kind, several contain C#
       object/ process/ page/ rules/ data/ ...     one folder per kind (stage 2)
     application/      use cases, one folder per context
       ports/            what the use cases need from outside
@@ -47,7 +48,7 @@ crt-ep/
       describe/ generate/ merge/ delivery/ ...    (later stages)
     infrastructure/   the ports made real
       files/            Creatio's files: bytes, encoding, folders; what all kinds share lies directly here,
-                        and one folder per kind, C# first, the others in stage 2
+                        and one folder per kind, the SQL script first, the others in stage 2
       index/            the disk scan, the SQLite store
       site/             a site, clio, a local installation
       legacy/           the bridge, until stage 2

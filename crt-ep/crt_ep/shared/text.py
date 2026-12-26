@@ -1,8 +1,6 @@
-"""Source-text helpers shared by the C# and JavaScript readers."""
+"""Line ends, and the masking of comments and strings for the C# and JavaScript readers."""
 
 from __future__ import annotations
-
-import json
 
 CRLF = "\r\n"
 
@@ -11,9 +9,10 @@ def newline_of(text: str) -> str:
     return CRLF if CRLF in text or not text else "\n"
 
 
-def dump_json(obj, nl: str = CRLF) -> str:
-    """JSON the way the platform writes it: 2-space indent, non-ASCII kept."""
-    return json.dumps(obj, indent=2, ensure_ascii=False).replace("\n", nl)
+def plain_lines(text: str) -> str:
+    """The text with LF only. A text that mixes both line ends stays as it is: one of them may stand inside a literal and be data."""
+    unified = text.replace("\r\n", "\n")
+    return text if unified.count("\n") != text.count("\r\n") else unified
 
 
 _REGEX_AFTER = set("(,=:[!&|?{};")  # a "/" after one of these (or after `return`) starts a JavaScript regex literal, not a division

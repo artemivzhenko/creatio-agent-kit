@@ -16,8 +16,9 @@ from __future__ import annotations
 import copy
 import json
 import re
+from typing import NamedTuple
 
-from crt_ep.shared.text import CRLF, dump_json
+from crt_ep.shared.json_text import render_json, repeated_keys
 
 DIFF_LINE_RE = re.compile(r"^([=+\-~]) (MetaData\.Schema\S*)(?: (.*))?$")
 
@@ -30,9 +31,9 @@ def _depth(text: str) -> int:
 
 def parse_diff(text: str) -> list[tuple[str, str, str]]:
     """Lines of a replacing schema's metadata.json (`op path value`, values may span lines) as (op, path, value), the lines
-    of a value joined by CRLF. Two forms of the platform's own files are read as meant: an operation line met inside a value
+    of a value joined by LF. Two forms of the platform's own files are read as meant: an operation line met inside a value
     that has not closed (`~ MetaData.Schema.D2 [order]` before a column's last `}`) comes after that value, and blank lines
-    after a value are not part of it. LF files read the same."""
+    after a value are not part of it. Either line end reads the same."""
     ops, deferred, depth = [], [], 0
     for line in text.replace("\r\n", "\n").split("\n"):
         m = DIFF_LINE_RE.match(line)
@@ -52,7 +53,8 @@ def parse_diff(text: str) -> list[tuple[str, str, str]]:
     for op in ops:
         while len(op[2]) > 1 and not op[2][-1].strip():
             op[2].pop()
-    return [(op, path, "\r\n".join(v)) for op, path, v in ops]
+    return [(op, path, "\n".join(v)) for op, path, v in ops]
+
 
 ROOT = "MetaData.Schema"
 _TOKEN_RE = re.compile(r'\["([^"]+)"\]|([^.\[]+)')
@@ -94,37 +96,49 @@ def has(schema: dict, path: str) -> bool:
     return get(schema, path, _MISSING) is not _MISSING
 
 
-def apply_op(schema: dict, op: str, path: str, value) -> None:
-    """Apply one line to an effective schema (in place). Raises KeyError when the path does not resolve."""
+def _place(schema: dict, op: str, path: str) -> tuple:
+    """The container a line changes, and the key or the UId selector in it. What is missing on the way is made, unless the line removes."""
     toks = tokens(path)
-    *head, last = toks
+    if not toks or op == "~" and isinstance(toks[-1], tuple):
+        raise KeyError(f"{path}: names no key")
     node = schema
-    for i, t in enumerate(head):
+    for t, following in zip(toks, toks[1:]):
         nxt = _child(node, t)
         if nxt is _MISSING:
-            if isinstance(t, tuple) or op == "-":
+            if isinstance(t, tuple) or op == "-" or not isinstance(node, dict):
                 raise KeyError(f"{path}: {t} not found")
             # `D2.["<uid>"]...` names an item: the missing container is a list, never a dict a later `~` cannot sort (S20-T04)
-            nxt = node.setdefault(t, [] if isinstance(toks[i + 1], tuple) else {})
+            nxt = node.setdefault(t, [] if isinstance(following, tuple) else {})
         node = nxt
+    if not isinstance(node, list if isinstance(toks[-1], tuple) else dict):
+        raise KeyError(f"{path}: {toks[-1]} of {type(node).__name__}")
+    return node, toks[-1]
+
+
+def apply_op(schema: dict, op: str, path: str, value) -> None:
+    """Apply one line to an effective schema (in place). Raises KeyError when the line finds no place: the path does not resolve, or leads to
+    a dict where the line means a list, or the other way round."""
+    node, last = _place(schema, op, path)
     if op == "-":
         if isinstance(last, tuple):
             item = _child(node, last)
             if item is _MISSING:
                 raise KeyError(f"{path}: item not found")
             node.remove(item)
-        elif isinstance(node, dict):
+        else:
             node.pop(last, None)
         return
     if op == "~":
-        items = node.get(last, []) if isinstance(node, dict) else []
-        if not isinstance(items, list):
-            raise KeyError(f"{path}: an order line over {type(items).__name__}, not a list")
-        rank = {u.lower(): i for i, u in enumerate(value)}
-        items.sort(key=lambda i: rank.get(str(i.get("UId", "")).lower(), len(rank)))
+        items = node.get(last, [])
+        if not isinstance(items, list) or not isinstance(value, list):
+            raise KeyError(f"{path}: an order line over {type(items).__name__} with {type(value).__name__}, not two lists")
+        rank = {str(u).lower(): i for i, u in enumerate(value)}
+        items.sort(key=lambda i: rank.get(str(i.get("UId", "")).lower() if isinstance(i, dict) else "", len(rank)))
         return
     if isinstance(last, tuple):
         item = _child(node, last)
+        if not isinstance(value, dict):
+            raise KeyError(f"{path}: an item is an object, not {type(value).__name__}")
         if item is _MISSING:
             node.append(value)
         else:
@@ -140,28 +154,34 @@ def apply_op(schema: dict, op: str, path: str, value) -> None:
         node[last] = value
 
 
+class Applied(NamedTuple):
+    """An effective schema, and the paths of the lines that found no place in the parent (the parent known here is not the whole
+    hierarchy the platform merges)."""
+    schema: dict
+    unresolved: list[str]
+
+
 class SchemaDiff:
     """The lines of a diff metadata.json: [op, path, raw value text, parsed value]."""
 
-    def __init__(self, text: str, nl: str = CRLF):
-        self.nl = nl
-        self.lines: list[list] = []
-        for op, path, raw in parse_diff(text.replace("\r\n", "\n").replace("\n", "\r\n")):
-            self.lines.append([op, path, raw, json.loads(raw) if raw else None])
+    def __init__(self, text: str):
+        self.lines: list[list] = [[op, path, raw, json.loads(raw) if raw else None] for op, path, raw in parse_diff(text)]
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, SchemaDiff) and self.render() == other.render()
 
     # -- read ---------------------------------------------------------------- #
 
-    def apply(self, parent: dict) -> dict:
-        """parent schema + these lines -> effective schema (a new dict). Lines whose path does not resolve in the
-        parent (the parent known here is not the whole hierarchy the platform merges) go to `self.unresolved`."""
+    def apply(self, parent: dict) -> Applied:
+        """parent schema + these lines -> effective schema, a new dict. Neither the parent nor this diff changes."""
         schema = copy.deepcopy(parent)
-        self.unresolved = []
+        unresolved = []
         for op, path, _, value in self.lines:
             try:
                 apply_op(schema, op, path, copy.deepcopy(value))
             except KeyError:
-                self.unresolved.append(path)
-        return schema
+                unresolved.append(path)
+        return Applied(schema, unresolved)
 
     def find(self, path: str, op: str | None = None) -> list | None:
         return next((ln for ln in self.lines if ln[1] == path and (op is None or ln[0] == op)), None)
@@ -221,12 +241,14 @@ class SchemaDiff:
     # -- write --------------------------------------------------------------- #
 
     def render(self) -> str:
-        parts = []
-        for ln in self.lines:
-            op, path, raw, value = ln
-            if raw is not None and (json.loads(raw) if raw else None) != value:
-                raw = None  # an item edited in place
-            if raw is None and op != "-":
-                raw = dump_json(value) if isinstance(value, dict) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-            parts.append(f"{op} {path}" + (f" {raw}" if raw else ""))
-        return CRLF.join(parts).replace(CRLF, self.nl)
+        """The lines as text. One nobody touched keeps its text; an item edited in place keeps the spelling of its other keys."""
+        return "\n".join(f"{op} {path}" + (f" {text}" if text else "") for op, path, text in
+                         ((op, path, self._text(op, path, raw, value)) for op, path, raw, value in self.lines))
+
+    @staticmethod
+    def _text(op: str, path: str, raw: str | None, value) -> str:
+        if op == "-" or raw is not None and json.dumps(json.loads(raw) if raw else None) == json.dumps(value):
+            return raw or ""
+        if raw and (lost := repeated_keys(raw)):
+            raise ValueError(f"{path}: the key {lost[0]!r} stands twice in the item, and a change would lose one of them")
+        return render_json(value, raw or "", compact=not isinstance(value, dict))

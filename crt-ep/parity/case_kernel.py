@@ -1,15 +1,15 @@
-"""Kernel parity over the toolkit fixtures and the optional training ground."""
+"""The ground of the model against the current tree, over the toolkit fixtures and the optional training ground.
+
+The questions are here, the two trees that answer them in `sides.py`, and with them the differences on purpose."""
 
 import json
 import tempfile
-import uuid
-from contextlib import contextmanager
-from itertools import count
+from collections import Counter
+from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
 
 from run import Case, TREES, difference
+from sides import Current, New, kind_of
 
 TOOLS = TREES["current"]
 TRAINING = TOOLS.parents[4] / "training-ground" / "packages"
@@ -25,51 +25,14 @@ UsrAmount,Amount,dec2,,,0
 """
 
 
+SAVED = {"UsrLegacy.cs": "\u041f\u0440\u0438\u0432\u0435\u0442".encode("cp1251"), "Schemas/UsrOrder/metadata.json": b"{}\r\n",
+         "Schemas/UsrOrder/descriptor.json": '\ufeff{"Descriptor":{"UId":"u","Name":"UsrOrder","ModifiedOnUtc":"/Date(1)/"}}'.encode(),
+         "Resources/UsrOrder.Entity/resource.en-US.xml": ('\ufeff<?xml version="1.0" encoding="utf-8"?>\r\n<Resources Culture="en-US">\r\n\t<Group Type="String">\r\n'
+                                                          '\t\t<Items>\r\n\t\t\t<Item Name="UsrZ.Caption" Value="Z" />\r\n\t\t</Items>\r\n\t</Group>\r\n</Resources>').encode()}
+
+
 def fail(error: OSError) -> None:
     raise error
-
-
-def round_trip(root, files, schema, resources, sqlscript) -> bytes:
-    """Compare each write to its input before comparing the two trees."""
-    results = []
-    with tempfile.TemporaryDirectory() as folder:
-        copy = Path(folder) / "copy"
-        for parent, _, names in root.walk(on_error=fail):
-            if root == TOOLS and "fixtures" not in parent.parts:
-                continue
-            rendered = {}
-            if any(name.startswith("resource.") and name.endswith(".xml") for name in names):
-                rendered.update(resources.Resources(parent).files())
-            if parent.parent.name == "SqlScripts" and "descriptor.json" in names:
-                rendered.update(sqlscript.SqlScript(parent.parent.parent, parent.name).files())
-            for name in names:
-                path = parent / name
-                if path in rendered:
-                    text, bom = rendered[path]
-                elif name == "descriptor.json":
-                    text, bom = schema.Descriptor(path).text, files.read_text(path)[1]
-                elif name == "metadata.json" or path.suffix in (".xml", ".sql"):
-                    text, bom = files.read_text(path)
-                else:
-                    continue
-                files.write_text(copy, text, bom)
-                before, after = path.read_bytes(), copy.read_bytes()
-                relative = path.relative_to(root).as_posix()
-                if before != after:
-                    at = next((i for i, pair in enumerate(zip(before, after)) if pair[0] != pair[1]), min(len(before), len(after)))
-                    raise AssertionError(f"{relative} byte {at}: {before[at:at+16]!r} -> {after[at:at+16]!r}")
-                results.append((relative, after))
-    return counted({"files": (len(results), 502 if root == TOOLS else 1)}, b"".join(name.encode() + b"\0" + data for name, data in sorted(results)))
-
-
-def current_files(root) -> bytes:
-    from creatio_schemas import files, resources, schema, sqlscript
-    return round_trip(root, files, schema, resources, sqlscript)
-
-
-def new_files(root) -> bytes:
-    from crt_ep.infrastructure.files import files, resources, schema, sqlscript
-    return round_trip(root, files, schema, resources, sqlscript)
 
 
 def row_tree(row):
@@ -150,34 +113,33 @@ def counted_case(name, current, new, compare=difference):
 
 def by_input(case, before, after) -> str:
     """The difference inside the first input whose results differ, with the name of that input."""
+    (_, _, before), (_, _, after) = before.partition(b"\n"), after.partition(b"\n")
     if before == after:
         return ""
-    old, new = (json.loads(side.partition(b"\n")[2]) for side in (before, after))
+    old, new = json.loads(before), json.loads(after)
     old, new = ({name: json.dumps(value).encode() for name, value in side.items()} for side in (old, new))
     names = [name for name in {**old, **new} if old.get(name) != new.get(name)]
-    if not names:  # the counts or the order of the inputs
+    if not names:  # the order of the inputs
         return difference(case, before, after)
     return f"{len(names)} input(s) differ, first {names[0]!r}: " + difference(case, old.get(names[0], b"absent"), new.get(names[0], b"absent"))
 
 
-def part_case(name, part):
-    """`part(tree)` gives (counts, {input: result}); a side hands in its own modules."""
+def part_case(name, part, on_purpose=None):
+    """`part(tree)` gives (counts, {input: result}); a tree is `Current` or `New`. `on_purpose`: how many inputs differ under
+    each name, exactly; None where the inputs are not in git."""
     def side(tree):
-        counts, results = part(tree())
+        tree = tree()
+        counts, results = part(tree)
+        if isinstance(tree, Current):
+            assert on_purpose is None or tree.named == on_purpose, f"on purpose: {dict(tree.named)}, expected {on_purpose}"
+            counts |= {f"on purpose: {name}": (n, 1) for name, n in tree.named.items()}
         return counted(counts, json.dumps(results).encode())
 
-    return counted_case(name, lambda: side(current), lambda: side(new), by_input)
+    return counted_case(name, lambda: side(Current), lambda: side(New), by_input)
 
 
-@contextmanager
-def fixed_ids():
-    """The same identifiers on both sides, from 1 again for each input."""
-    ids = count(1)
-    with patch.object(uuid, "uuid4", lambda: uuid.UUID(int=next(ids))):
-        yield
-
-
-def rebuild(filters, expressions) -> dict:
+def rebuild(tree) -> dict:
+    filters, expressions = tree.filters, tree.expressions
     probe = TOOLS / "process/tests/fixtures/UsrFilterProbe/Schemas"
     results = {}
     for path in sorted(probe.glob("*/metadata.json")):
@@ -193,51 +155,81 @@ def rebuild(filters, expressions) -> dict:
             text = filters.summarize(stored, decode=decode)
             root, _, grammar = text.partition(" where ")
             base = {"Id": ("Guid", None), "CreatedOn": ("DateTime", None)}
-            with fixed_ids():
-                built = filters.build(root, grammar, lambda e: {**base, **PROBE_COLUMNS.get(e, {})},
-                                      lambda value: expressions.encode(value, names),
-                                      lambda schema, value: rows.get(value))
+            built = tree.build(root, grammar, lambda e: {**base, **PROBE_COLUMNS.get(e, {})},
+                               lambda value: expressions.encode(value, names),
+                               lambda schema, value: rows.get(value))
             assert filters.summarize(filters.load(built), decode=decode) == text, text
             results[f"{path.parent.name}, stored filter {number}"] = text, built
     return results
 
 
+# ---------- the parts ----------
+
+FIXTURES = {"descriptor": 130, "whole metadata": 28, "metadata diff": 45, "properties": 68, "captions": 294, "SQL body": 5, "data": 54}
+CHANGED = {"the last line break stays": 25, "a date without the escaped slash stays so": 3}
+DIFFS = {"LF in the values of a diff": 73, "LF between the lines of a diff": 1}
+
+
+def files_of(root):
+    """(name, path, kind) of every file of the packages that the ground reads."""
+    for parent, _, names in root.walk(on_error=fail):
+        if root == TOOLS and "fixtures" not in parent.parts or ".creatio-index" in parent.parts:
+            continue
+        for path in (parent / name for name in names if name.endswith((".json", ".xml", ".sql"))):
+            if kind := kind_of(path, path.read_text(encoding="utf-8-sig")):
+                yield path.relative_to(root).as_posix(), path, kind
+
+
+def unchanged_files(root, tree):
+    results, kinds = {}, Counter()
+    for name, path, kind in files_of(root):
+        results[name] = tree.unchanged(path, kind)
+        assert results[name].encode() == path.read_bytes(), f"{name} does not come back"
+        kinds[kind] += 1
+    return {kind: (kinds[kind], least if root == TOOLS else 1) for kind, least in FIXTURES.items()}, results
+
+
+def changed_files(root, tree):
+    results, kinds = {}, Counter()
+    for name, path, kind in files_of(root):
+        for how, text in tree.changed(path, kind).items():
+            results[f"{name}, {how}"] = text
+            kinds[f"{kind}, {how}"] += 1
+    return {kind: (n, 1) for kind, n in kinds.items()}, results
+
+
+def whole_schemas(root, tree):
+    """Read whole by the one reader of the base, each is untouched. The current tree has a reader for each kind, so its side only says so."""
+    results = {}
+    for path in sorted(root.rglob("Schemas/*/metadata.json")):
+        if (root != TOOLS or "fixtures" in path.parts) and (path.parent / "descriptor.json").is_file():
+            results[path.relative_to(root).as_posix()] = isinstance(tree, Current) or tree.is_untouched(path.parents[2], path.parent.name)
+    return {"schemas": (len(results), 72 if root == TOOLS else 1)}, results
+
+
 def saves(tree):
-    schema, files = tree.schema, tree.files
-
-    class Sample(schema.Schema):
-        RESOURCE_SUFFIX = "Entity"
-
-        def load_metadata(self, text):
-            self.text = text
-
-        def render_metadata(self):
-            return self.text
-
-    with tempfile.TemporaryDirectory() as folder, patch.object(schema, "wcf_now", return_value="/Date(2)/"):
+    with tempfile.TemporaryDirectory() as folder:
         package = Path(folder)
-        legacy = package / "UsrLegacy.cs"
-        legacy.write_bytes("\u041f\u0440\u0438\u0432\u0435\u0442".encode("cp1251"))
-        results = {"a cp1251 file": [files.read_text(legacy), legacy.resolve() in files.LEGACY_ENCODED]}
-        base = package / "Schemas/UsrOrder"
-        base.mkdir(parents=True)
-        files.write_text(base / "metadata.json", "{}\r\n", False)
-        files.write_text(base / "descriptor.json", '{"Descriptor":{"ModifiedOnUtc":"/Date(1)/"}}', True)
-        item = Sample(package, "UsrOrder")
-        item.resources.set("UsrZ.Caption", "Z", ["en-US"])
-        for path, (text, bom) in item.resources.files().items():
-            files.write_text(path, text, bom)
-        item = Sample(package, "UsrOrder")
-        for name in ("saved without a change", "saved with a change"):
-            result = results[name] = []
-            if name == "saved with a change":
-                item.text = '{"UsrOrder": true}\r\n'
-                item.resources.set("UsrA.Caption", "A\tB")
-                result.append(item.resources.rename_prefix("UsrA", "UsrB"))
-            result.append(item.diff())
-            item.save()
-            result.append({path.relative_to(package).as_posix(): path.read_bytes().hex() for path in item.files()})
+        for name, data in SAVED.items():
+            (package / name).parent.mkdir(parents=True, exist_ok=True)
+            (package / name).write_bytes(data)
+        results = {"a cp1251 file": tree.encoding(package / "UsrLegacy.cs")}
+        for name, shown in tree.saves(package):
+            results[name] = [shown, {file: (package / file).read_bytes().hex() for file in SAVED}]
         return {"inputs": (len(results), 3)}, results
+
+
+def scripts(tree):
+    results = {}
+    for package in sorted({path.parents[2] for path in TOOLS.glob("*/tests/fixtures/**/SqlScripts/*/descriptor.json")}):
+        results |= {f"{package.relative_to(TOOLS).as_posix()}, {name}": words for name, words in tree.scripts(package).items()}
+    read = len(results)
+    with tempfile.TemporaryDirectory() as folder:
+        for given in (("UsrDemoPostgreSql", "select 1;\nselect 2;\n", "postgresql", "after-data"), ("UsrDemoPg", "do $$ x $$\nGO\n", "mssql", "before-package", True), ("UsrEmpty", "")):
+            words = tree.create_script(Path(folder), *given)
+            made = sorted((Path(folder) / "SqlScripts" / given[0]).iterdir())
+            results[f"created {given[0]}"] = [words, {path.name: path.read_bytes().hex() for path in made}]
+    return {"scripts": (read, 5), "created": (len(results) - read, 3)}, results
 
 
 def fixtures(pattern) -> dict:
@@ -253,7 +245,7 @@ def toon_blocks(tree):
         ("quotes, comments and a BOM", SAMPLE),
         ("indented rows", "Head,x\nRead,read\n  entity,UsrContract\n  filter\n    UsrAmount,>,1\n  collection,\nDone,end\n"))}
     paths = fixtures("*.toon")
-    results.update((name, rows(tree.toon.read_file(path))) for name, path in paths.items())
+    results.update((name, rows(tree.read_toon(path))) for name, path in paths.items())
     return {"*.toon": (len(paths), 27)}, results
 
 
@@ -269,80 +261,66 @@ def expression_texts(tree):
 
 
 def filter_texts(tree):
-    filters, results = tree.filters, {}
+    results = {}
     try:
-        filters.build("UsrOrder", "UsrClient.X = 1", {"UsrClient": ("Lookup", "Account")})
+        tree.build("UsrOrder", "UsrClient.X = 1", {"UsrClient": ("Lookup", "Account")})
     except KeyError as error:
         results["an unknown column"] = type(error).__name__, str(error), error.args
     else:
         raise AssertionError("unknown column accepted")
     columns = {"UsrNumber": ("ShortText", None), "UsrTotal": ("Float", None), "UsrA": ("ShortText", None)}
     for text in ("UsrA not contains z", "UsrNumber = A or UsrNumber = B; UsrTotal > 5"):
-        with fixed_ids():
-            built = filters.build("UsrOrder", text, columns)
-        results[text] = [built, filters.summarize(filters.load(built))]
-    rebuilt = rebuild(filters, tree.expressions)
+        built = tree.build("UsrOrder", text, columns)
+        results[text] = [built, tree.filters.summarize(tree.filters.load(built))]
+    rebuilt = rebuild(tree)
     return {"stored filters": (len(rebuilt), 12)}, {**results, **rebuilt}
 
 
 def diffs(tree):
     diff = tree.diff
     parent = {"D1": True, "D2": [{"UId": "c1", "A2": "Id", "E6": True}]}
-    change = diff.SchemaDiff('= MetaData.Schema.A2 "X"')
+    change = diff.SchemaDiff('= MetaData.Schema.A2 "X"\n= MetaData.Schema.D2.["gone"].E6 true')
     change.set(parent, diff.path_of("D10"), True)
     change.set(parent, diff.path_of("D2", ("c1",), "E6"), False)
     change.delete(parent, diff.path_of("D1"))
     paths = fixtures("metadata.json")
-    results = {name: diff.parse_diff(path.read_text(encoding="utf-8-sig")) for name, path in paths.items()}
-    return {"metadata.json": (len(paths), 73)}, {"a changed diff": [change.render(), change.apply(parent)], **results}
+    results = {name: tree.parse_diff(path.read_text(encoding="utf-8-sig")) for name, path in paths.items()}
+    return {"metadata.json": (len(paths), 73)}, {"a changed diff": [tree.rendered(change), *tree.apply(change, parent)], **results}
 
 
 def outlines(tree):
     paths, results, members = fixtures("*.cs"), {}, 0
     for name, path in paths.items():
-        outline = tree.source(path.parents[2], path)
-        results[name] = [outline.describe(), outline.members()]
-        for member in outline.members():
-            results[f"{name}, member {member['name']}"] = outline.member(member["name"])
-            members += 1
+        results[name], bodies, here = tree.outline(path.parents[2], path)
+        results |= {f"{name}, member {member}": body for member, body in bodies.items()}
+        members += here
     return {"*.cs": (len(paths), 17), "members": (members, 47)}, results
 
 
 def masks(tree):
     results = {text: tree.mask(text) for text in ('a = /[{"]/g; b = c / 2;', "x = `a{${b}`;\n// }")}
     paths = fixtures("*.cs")
-    results.update((name, tree.mask(tree.files.read_text(path)[0])) for name, path in paths.items())
+    results.update((name, tree.mask(tree.text(path))) for name, path in paths.items())
     return {"*.cs": (len(paths), 17)}, results
 
 
-def current():
-    from creatio_schemas.text import mask
-    from creatio_schemas import schema, files, diff, expressions, filters, toon
-    from creatio_schemas.csharp import CSharpSource
-    return SimpleNamespace(toon=toon, expressions=expressions, filters=filters, diff=diff, source=CSharpSource, mask=mask, schema=schema, files=files)
-
-
-def new():
-    from crt_ep.domain import expressions
-    from crt_ep.domain.expressions import filters
-    from crt_ep.domain.schema import diff
-    from crt_ep.shared.text import mask
-    from crt_ep.infrastructure.files import schema, files, toon
-    from crt_ep.infrastructure.files.csharp import CSharpSource
-    return SimpleNamespace(toon=toon, expressions=expressions, filters=filters, diff=diff, source=CSharpSource, mask=mask, schema=schema, files=files)
+def file_cases(name, root, none=None, changed=None):
+    return [part_case(f"{name} files, unchanged", partial(unchanged_files, root), none), part_case(f"{name} files, changed", partial(changed_files, root), changed),
+            part_case(f"{name} schemas, read whole", partial(whole_schemas, root), none)]
 
 
 CASES = [
-    counted_case("fixture files", lambda: current_files(TOOLS), lambda: new_files(TOOLS)),
-    part_case("TOON blocks", toon_blocks),
-    part_case("expressions and meta paths", expression_texts),
-    part_case("filters", filter_texts),
-    part_case("metadata diffs", diffs),
-    part_case("C# outlines", outlines),
-    part_case("masked source text", masks),
-    part_case("saved schemas and cp1251", saves),
+    *file_cases("fixture", TOOLS, {}, CHANGED),
+    part_case("SQL scripts", scripts, {}),
+    part_case("saved schemas and cp1251", saves, {"the stamp in the dry run": 1}),
+    part_case("TOON blocks", toon_blocks, {}),
+    part_case("expressions and meta paths", expression_texts, {}),
+    part_case("filters", filter_texts, {}),
+    part_case("metadata diffs", diffs, DIFFS),
+    part_case("C# outlines", outlines, {}),
+    part_case("masked source text", masks, {}),
 ]
 if TRAINING.is_dir():
-    CASES.append(counted_case("training files", lambda: current_files(TRAINING), lambda: new_files(TRAINING)))
+    CASES += file_cases("training", TRAINING)
 else:
     print("skipped training files: needs the training ground")

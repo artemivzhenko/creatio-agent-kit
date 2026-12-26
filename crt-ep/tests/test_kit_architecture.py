@@ -44,8 +44,8 @@ def clean(files, **changed):
 def test_the_empty_folders_and_every_allowed_edge_pass():
     clean({})
     clean({"shared/graphs.py": "import heapq\n", "shared/text.py": "from . import graphs\nfrom .graphs import a\n",
-           "domain/schema/identity.py": "from ...shared import text\nfrom ..package import order\n", "domain/package/order.py": "from ...shared import graphs\n",
-           "domain/expressions/terms.py": "from ..schema import identity\n", "domain/object/column.py": "from ..schema import identity\nfrom ..package import order\nfrom ..expressions import terms\n",
+           "domain/schema/identity.py": "from ...shared import text\n", "domain/package/order.py": "from ...shared import graphs\nfrom ..schema import identity\n", "domain/csharp/outline.py": "from ...shared import text\n",
+           "domain/expressions/terms.py": "from ..schema import identity\n", "domain/object/column.py": "from ..schema import identity\nfrom ..package import order\nfrom ..expressions import terms\nfrom ..csharp import outline\n",
            "application/ports/files.py": "from ...domain.object.column import a\n",
            "application/index/build.py": "from ..ports import files\nfrom ...domain.schema.identity import b\nfrom ...shared import graphs\n",
            "infrastructure/files/raw.py": "import os\n", "infrastructure/files/schema.py": "from .raw import a\nfrom ...domain.schema import identity\n",
@@ -102,9 +102,9 @@ def test_the_doors_do_not_import_each_other():
 
 
 def test_a_line_for_one_folder_goes_before_the_pattern():
-    files = {"domain/schema/a.py": "from ..package import b\n", "domain/package/b.py": ""}
+    files = {"domain/object/a.py": "from ..package import b\n", "domain/package/b.py": ""}
     clean(files)
-    only(files, "(domain.schema) may not import crt_ep.domain.package.b", layers=CONFIG["layers"] | {"domain.schema": ["shared"]})
+    only(files, "(domain.object) may not import crt_ep.domain.package.b", layers=CONFIG["layers"] | {"domain.object": ["shared"]})
 
 
 def test_a_reexport_does_not_hide_the_edge():
@@ -322,6 +322,29 @@ def test_a_pure_layer_does_not_reach_the_outside():
         for path in ("shared/f.py", "domain/object/column.py", "application/index/f.py", "application/ports/f.py"):
             only({path: text}, f"{Path(path).name}:{line}: {name} ", "this layer is pure")
             clean({"infrastructure/files/f.py": text, "interfaces/cli/f.py": text})
+
+
+def test_the_common_ground_of_the_kinds_has_one_direction():
+    files = {f"domain/{name}/m.py": "" for name in ("schema", "package", "expressions", "csharp", "object")}
+    for source, targets in {"schema": ("package", "expressions", "csharp", "object"), "package": ("expressions", "csharp", "object"),
+                            "expressions": ("package", "csharp", "object"), "csharp": ("schema", "package", "expressions", "object")}.items():
+        for target in targets:
+            only(files | {f"domain/{source}/m.py": f"from ..{target} import m\n"}, f"(domain.{source}) may not import crt_ep.domain.{target}.m")
+
+
+def test_a_pure_layer_reads_no_clock_and_makes_no_identifier():
+    ways = {"import uuid\nX = uuid.uuid4()\n": "uuid.uuid4", "from uuid import uuid4 as u\nX = u()\n": "uuid.uuid4", "import uuid as ids\ndef f(make=ids.uuid7):\n    return make()\n": "uuid.uuid7",
+            "from datetime import datetime\ndef f():\n    return datetime.now()\n": "datetime.datetime.now", "from datetime import datetime as D\nX = D.today()\n": "datetime.datetime.today",
+            "import datetime as d\nX = d.date.today()\n": "datetime.date.today", "from datetime import datetime\nX = datetime.fromtimestamp(1)\n": "datetime.datetime.fromtimestamp",
+            "from datetime import datetime\nX = datetime.utcnow()\n": "datetime.datetime.utcnow"}
+    ways |= {f"from uuid import {name}\n": f"uuid.{name}" for name in ("uuid1", "uuid6", "uuid8")}
+    for text, name in ways.items():
+        for path in ("shared/f.py", "domain/object/column.py", "application/index/f.py"):
+            only({path: text}, f"{name} reads the clock or makes an identifier")
+        clean({"infrastructure/files/f.py": text, "interfaces/cli/f.py": text})
+    clean({"domain/object/column.py": "import uuid\nfrom datetime import datetime\nX = uuid.UUID(int=1), datetime.fromisoformat('2026-01-01'), datetime(2026, 1, 1)\n"})
+    errors, _ = check({"shared/f.py": "from uuid import uuid4 as fresh\n", "domain/schema/a.py": "from ...shared.f import fresh\n"})
+    assert len(errors) == 2 and any("a.py:1: uuid.uuid4 reads" in error for error in errors), errors
 
 
 def test_a_reexport_does_not_hide_what_a_pure_layer_uses():

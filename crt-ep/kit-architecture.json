@@ -1,7 +1,11 @@
 {
   "layers": {
     "shared": [],
-    "domain.*": ["shared", "domain.package", "domain.schema", "domain.expressions"],
+    "domain.*": ["shared", "domain.package", "domain.schema", "domain.expressions", "domain.csharp"],
+    "domain.schema": ["shared"],
+    "domain.package": ["shared", "domain.schema"],
+    "domain.expressions": ["shared", "domain.schema"],
+    "domain.csharp": ["shared"],
     "application": ["domain", "shared", "application.ports"],
     "application.ports": ["domain", "shared"],
     "infrastructure.*": ["domain", "shared", "application.ports"],
@@ -16,9 +20,11 @@
     "layers": ["shared", "domain", "application"],
     "library": ["__future__", "abc", "base64", "binascii", "bisect", "collections", "contextlib", "copy", "csv", "dataclasses", "datetime", "decimal",
                 "difflib", "enum", "fractions", "functools", "graphlib", "hashlib", "heapq", "html", "io.StringIO", "itertools", "json", "keyword", "math", "numbers",
-                "operator", "re", "statistics", "string", "struct", "textwrap", "types", "typing", "unicodedata", "uuid"]
+                "operator", "re", "statistics", "string", "struct", "textwrap", "types", "typing", "unicodedata", "uuid"],
+    "forbidden": ["uuid.uuid1", "uuid.uuid4", "uuid.uuid6", "uuid.uuid7", "uuid.uuid8", "datetime.datetime.now", "datetime.datetime.utcnow",
+                  "datetime.datetime.today", "datetime.datetime.fromtimestamp", "datetime.date.today", "datetime.date.fromtimestamp"]
   },
   "bridge": {"module": "infrastructure.legacy.kinds", "package": "creatio_schemas"},
-  "state_owners": {"infrastructure.files.files:LEGACY_ENCODED": "S73-T04"},
+  "state_owners": {},
   "limits": {"function_lines": 150, "parameters": 8, "branches": 15}
 }

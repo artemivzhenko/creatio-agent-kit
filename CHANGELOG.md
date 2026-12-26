@@ -5,7 +5,12 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- Fixed: a new caption for a schema whose old caption holds a quote or a backslash wrote a broken `descriptor.json`. The whole old caption is
+  replaced now.
 - S73-T03 copies the schema diff, expressions, filters and package file readers into `crt_ep` with parity checks.
+- S73-T04 separates the model of a schema from its files in `crt_ep`: plain data and functions in `domain`, one `save` in `infrastructure/files` that
+  writes only what differs, keeps the spelling of the source and refuses to lose anything. The SQL script is the first kind by this pattern;
+  `crt-ep/docs/how-to-move-a-kind.md` has the steps for the next ones. The check forbids the clock and new identifiers in the pure layers.
 
 ### The platform's folder (S75)
 

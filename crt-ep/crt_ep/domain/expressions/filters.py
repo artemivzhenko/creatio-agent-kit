@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import re
-import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -22,6 +22,7 @@ from ..schema.columns import unknown_column
 from . import Const, Group, operand_text, parse
 from .conditions import operand
 from .metapath import SUGAR_RE
+from .render import SYMBOL
 
 # Terrasoft.Core.Entities.FilterComparisonType (= the client's Terrasoft.ComparisonType): 5 is Less, 7 Greater, 1 IsNull,
 # 15 Exists. The first form of this table had >/< and the null/exists pairs swapped, so `filter "X > 100"` wrote Less and
@@ -29,8 +30,6 @@ from .metapath import SUGAR_RE
 COMPARISON = {0: "between", 1: "is null", 2: "is not null", 3: "=", 4: "!=", 5: "<", 6: "<=", 7: ">", 8: ">=", 9: "starts with", 10: "not starts with",
               11: "contains", 12: "not contains", 13: "ends with", 14: "not ends with", 15: "exists", 16: "not exists"}
 OP_CODE = {"=": 3, "!=": 4, "<>": 4, "<": 5, "<=": 6, ">": 7, ">=": 8, "starts with": 9, "contains": 11, "not contains": 12, "ends with": 13}
-_SPELLING = {"eq": "=", "ne": "!=", "gt": ">", "ge": ">=", "lt": "<", "le": "<=", "starts": "starts with", "contains": "contains",
-             "not-contains": "not contains", "ends": "ends with", "empty": "is null", "filled": "is not null"}
 # Terrasoft.DataValueType of the client (Resources/ui/Terrasoft/core/enums/sysenums.js); texts the enum does not name are TEXT.
 CLIENT_TYPE = {"Guid": 0, "Text": 1, "ShortText": 27, "MediumText": 28, "MaxSizeText": 29, "RichText": 43, "SecureText": 24, "HashText": 23,
                "Integer": 4, "Float": 5, "Float1": 5, "Float2": 5, "Float3": 5, "Float4": 5, "Float8": 5, "Money": 6,
@@ -211,7 +210,7 @@ def _condition(piece: str) -> Cond:
     if len(found) != 1:
         raise ValueError(f"cannot read condition {piece.strip()!r}")
     c = found[0]
-    op = _SPELLING[c.op]
+    op = SYMBOL[c.op]
     return Cond(c.left, op, () if op in UNARY_OPS else (c.right.text if isinstance(c.right, Const) else operand_text(c.right),), enabled, date_only)
 
 
@@ -337,7 +336,7 @@ def parse_filter(text: str) -> Group:
 def parse_conditions(text: str) -> list[tuple[str, str, str]]:
     """`"UsrAmount > 100; UsrStatus is not null; UsrType = Parcel"` -> [(column, op, value)], ANDed; quotes around a value are dropped.
     The grammar is `expressions.parse`; `op` is the spelling `OP_CODE` knows."""
-    return [(c.left, _SPELLING[c.op], c.right.text if isinstance(c.right, Const) else operand_text(c.right)) for c in parse(text)]
+    return [(c.left, SYMBOL[c.op], c.right.text if isinstance(c.right, Const) else operand_text(c.right)) for c in parse(text)]
 
 
 # -- tree -> stored JSON ------------------------------------------------------- #
@@ -380,8 +379,8 @@ def _expression(dvt: int, edit_value, run_value) -> tuple[dict, dict]:
 
 
 class _Builder:
-    def __init__(self, columns_of, encode, lookup):
-        self.columns_of, self.encode, self.lookup = columns_of, encode, lookup
+    def __init__(self, columns_of, encode, lookup, new_id: Callable[[], str]):
+        self.columns_of, self.encode, self.lookup, self.new_id = columns_of, encode, lookup, new_id
 
     def column(self, root: str, path: str) -> tuple[str, str | None]:
         """(type name, referenced object) of a column or a forward path `A.B.C`; a hop no object knows stops, naming it."""
@@ -404,7 +403,7 @@ class _Builder:
             path = self.encode(val)[2:-2]  # `[#...#]` -> the bare meta path a filter parameter holds
             edit, run = {"value": path, "displayValue": ".".join(x for x in SUGAR_RE.fullmatch(val).groups()[1:] if x)}, {"value": path}
             if listed:  # an `in` item: the designer gives each its own Id, in both forms
-                edit["Id"] = run["Id"] = str(uuid.uuid4())
+                edit["Id"] = run["Id"] = self.new_id()
             return _expression(PARAMETER_VALUE_TYPE, edit, run)
         value = _typed(val, type_name or "", ref, self.lookup)
         if listed and type_name == "Lookup":  # the designer's list item: the row in four keys; the runtime form keeps the bare Id
@@ -456,7 +455,7 @@ class _Builder:
             raise KeyError(f"exists {x.obj}: {x.obj}.{'.'.join(x.link)} leads to {entity}, not to {root}")
         hops.reverse()
         path = ".".join(f"[{e}:{c}]" for e, c in hops) + ".Id"
-        sub_edit, sub_run = self.group(x.sub, x.obj, str(uuid.uuid4()))
+        sub_edit, sub_run = self.group(x.sub, x.obj, self.new_id())
         ctype = 16 if x.negated else 15
         edit = {"className": "Terrasoft.ExistsFilter", "filterType": 5, "comparisonType": ctype, "isEnabled": x.enabled, "trimDateTimeParameterToDate": False,
                 "leftExpression": {"className": "Terrasoft.ColumnExpression", "expressionType": 0, "columnPath": path}, "isAggregative": True,
@@ -468,7 +467,7 @@ class _Builder:
     def group(self, g: Group, root: str, key: str) -> tuple[dict, dict]:
         edit_items, run_items = {}, {}
         for item in g.items:
-            k = str(uuid.uuid4())
+            k = self.new_id()
             make = self.group if isinstance(item, Group) else self.exists if isinstance(item, Exists) else self.condition
             edit_items[k], run_items[k] = make(item, root, k)
         logic = 1 if g.logic == "or" else 0
@@ -477,7 +476,7 @@ class _Builder:
                 {"items": run_items, "logicalOperation": logic, "isEnabled": True, "filterType": 6, "rootSchemaName": root})
 
 
-def build(root: str, conditions, columns, encode=None, lookup=None) -> str:
+def build(root: str, conditions, columns, encode=None, lookup=None, *, new_id: Callable[[], str]) -> str:
     """The outer object a signal or a data element stores (designer form + runtime form), as the compact JSON string the
     platform expects. `conditions` is the filter text (`parse_filter`) or [(column, op, value)] ANDed. `columns` is
     `Workspace.columns(root)` (name -> (data value type name, referenced schema)) or a function object -> that dict, which
@@ -485,10 +484,10 @@ def build(root: str, conditions, columns, encode=None, lookup=None) -> str:
     `{Element:E.Parameter:P[.EntityColumn:C]}` reference becomes the designer's parameter right side: the meta path, the name
     as its display value. With `lookup(schema, text) -> (id, name) | None` (`Workspace.lookup_value`), a lookup value given as
     a name is written as its Id with the name as `displayValue`, and an Id gets its name too; a value it cannot find is an
-    error, never an Id written as the caption."""
+    error, never an Id written as the caption. `new_id` gives an identifier for each condition and group, in the order of the text."""
     tree = parse_filter(conditions) if isinstance(conditions, str) else \
         Group(tuple(Cond(c, op, () if op in UNARY_OPS else (v,)) for c, op, v in conditions))
     columns_of = columns if callable(columns) else (lambda entity: columns if entity == root else {})
-    edit, run = _Builder(columns_of, encode, lookup).group(tree, root, "")
+    edit, run = _Builder(columns_of, encode, lookup, new_id).group(tree, root, "")
     return json.dumps({"className": "Terrasoft.FilterGroup", "serializedFilterEditData": json.dumps(edit, **_COMPACT),
                        "dataSourceFilters": json.dumps(run, **_COMPACT)}, **_COMPACT)

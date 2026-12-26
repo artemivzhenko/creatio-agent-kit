@@ -2,11 +2,17 @@
 
 import json
 from dataclasses import replace
+from itertools import count
 
 from crt_ep.domain.schema.columns import ColumnStop, unknown_column
 from crt_ep.shared.text import mask
 from crt_ep.domain.expressions import filters
 from crt_ep.domain.expressions import Column, Condition, Const, Group, Null, Param, Setting, Sys, decode, describe, encode, lookup, parse
+
+def build(*args, **given) -> str:
+    ids = count(1)
+    return filters.build(*args, **given, new_id=lambda: f"id-{next(ids)}")
+
 
 SPELLINGS = {
     "eq": ["=", "==", "equal"], "ne": ["!=", "<>", "not-equal"], "lt": ["<", "less"], "le": ["<=", "less-or-equal"],
@@ -100,7 +106,7 @@ def test_filters_read_the_shared_grammar():
     assert filters.parse_conditions("UsrAmount > 100; UsrStatus is not null; UsrType == 'Parcel x'; UsrA <> 2; UsrB not contains z") == [
         ("UsrAmount", ">", "100"), ("UsrStatus", "is not null", ""), ("UsrType", "=", "Parcel x"), ("UsrA", "!=", "2"), ("UsrB", "not contains", "z")]
     assert filters.parse_conditions("UsrA filled; UsrB empty") == [("UsrA", "is not null", ""), ("UsrB", "is null", "")]
-    built = filters.build("UsrOrder", filters.parse_conditions("UsrA not contains z"), {"UsrA": ("ShortText", None)})
+    built = build("UsrOrder", filters.parse_conditions("UsrA not contains z"), {"UsrA": ("ShortText", None)})
     summary = filters.summarize(filters.load(built), "UsrOrder")
     assert summary == "UsrOrder where UsrA not contains z"
 
@@ -122,7 +128,7 @@ def test_an_apostrophe_inside_a_word_does_not_open_a_quote():
 def test_missing_columns_stop():
     for text in ("UsrMissing = 1", "exists UsrOrder where (UsrOrder.UsrMissing = Id and UsrOrder.UsrDone = false)"):
         try:
-            filters.build("Contact", text, {})
+            build("Contact", text, {})
         except ColumnStop as error:
             assert str(error).endswith("has no column UsrMissing; columns: ")
         else:
@@ -141,7 +147,7 @@ def test_process_filter_inputs():
     rows = {name.lower(): (f"5d2a1c3e-0000-4000-8000-00000000000{i}", name) for i, name in enumerate(("Open", "Paid", "Closed"), 1)}
 
     def items(text, root="UsrOrder"):
-        built = filters.build(root, text, columns.get, lambda value: encode(value, FakeNames()),
+        built = build(root, text, columns.get, lambda value: encode(value, FakeNames()),
                               lambda schema, value: rows[value.lower()])
         return list(filters.load(built)["items"].values())
 
@@ -178,7 +184,7 @@ def test_mask_template_over_two_lines():
 
 def test_a_disabled_condition_is_built_disabled():
     text = "UsrA = x (disabled) and UsrB = y"
-    built = filters.build("UsrOrder", text, {"UsrA": ("ShortText", None), "UsrB": ("ShortText", None)})
+    built = build("UsrOrder", text, {"UsrA": ("ShortText", None), "UsrB": ("ShortText", None)})
     for form in ("serializedFilterEditData", "dataSourceFilters"):  # the designer reads the first, the server the second
         assert [item["isEnabled"] for item in json.loads(json.loads(built)[form])["items"].values()] == [False, True], form
     assert filters.summarize(filters.load(built)) == "UsrOrder where " + text
@@ -200,7 +206,7 @@ def test_a_disabled_exists_is_written_but_not_read_back():
 def test_exists_with_a_link_to_another_object_is_refused():
     columns = {"UsrOrder": {}, "Contact": {"City": ("Lookup", "City")}}
     try:
-        filters.build("UsrOrder", "exists Contact where (Contact.City = Id)", columns.get)
+        build("UsrOrder", "exists Contact where (Contact.City = Id)", columns.get)
     except KeyError as error:
         assert "Contact.City leads to City, not to UsrOrder" in str(error)
     else:
@@ -209,6 +215,11 @@ def test_exists_with_a_link_to_another_object_is_refused():
 
 def test_mask_doubled_quote_in_a_verbatim_string():
     assert mask('x = @"a""{b}"; }') == 'x = "       "; }'
+
+
+def test_the_caller_gives_the_identifiers_in_the_order_of_the_text():
+    built = json.loads(json.loads(build("UsrOrder", "UsrA = x and (UsrA = y or UsrA = z)", {"UsrA": ("ShortText", None)}))["dataSourceFilters"])
+    assert list(built["items"]) == ["id-1", "id-2"] and list(built["items"]["id-2"]["items"]) == ["id-3", "id-4"]
 
 
 if __name__ == "__main__":
