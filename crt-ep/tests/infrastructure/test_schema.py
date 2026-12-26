@@ -7,7 +7,6 @@ from crt_ep.domain.schema.diff import SchemaDiff
 from crt_ep.domain.schema.model import Schema, effective, set_caption
 from crt_ep.infrastructure.files.package import read_package
 from crt_ep.infrastructure.files.schema import read_captions, read_descriptor, read_schema, resource_folders, stored_schema
-from crt_ep.infrastructure.files.store import changes, save
 
 TOOLS = Path(__file__).resolve().parents[3] / "creatio-knowledge-base" / "no-code" / "tools"
 PROCESSES = TOOLS / "process" / "tests" / "fixtures" / "UsrPkg"
@@ -24,7 +23,7 @@ def test_the_same_model_from_memory_and_from_a_folder():
     for metadata in ({"MetaData": {"Schema": {"UId": UID, "D1": True, "Unknown": [None]}}}, SchemaDiff('= MetaData.Schema.D1 true\n+ MetaData.Schema.D2 {"UId": "c1"}')):
         with tempfile.TemporaryDirectory() as folder:
             made = order(metadata)
-            save(stored_schema(folder, made, "Entity"), NOW)
+            stored_schema(folder, made, "Entity").save(NOW)
             read, parent = read_schema(folder, "UsrOrder", "Entity").model, {"D1": False, "D2": []}
             assert read == made and effective(read, parent) == effective(made, parent)
             assert (read.uid, read.manager, read.caption, read.replacing) == (UID, "EntitySchemaManager", "Order", False)
@@ -33,9 +32,9 @@ def test_the_same_model_from_memory_and_from_a_folder():
 
 def test_a_new_schema_is_never_saved_over_an_old_one():
     with tempfile.TemporaryDirectory() as folder:
-        save(stored_schema(folder, order({}), "Entity"), NOW)
+        stored_schema(folder, order({}), "Entity").save(NOW)
         try:
-            save(stored_schema(folder, order({}), "Entity"), NOW)
+            stored_schema(folder, order({}), "Entity").save(NOW)
         except FileExistsError as error:
             assert "UsrOrder" in str(error)
         else:
@@ -53,11 +52,11 @@ def test_a_caption_with_a_quote_can_be_replaced():
         for old in ('Order "A"', "C:\\", "plain"):
             made = order({})
             made.name, made.descriptor["Caption"] = f"Usr{len(old)}", old
-            save(stored_schema(folder, made, "Entity"), NOW)
+            stored_schema(folder, made, "Entity").save(NOW)
             stored = read_schema(folder, made.name, "Entity")
             before = stored.sources[stored.descriptor].text.split("\r\n")
             set_caption(stored.model, 'Orders "new"')
-            save(stored, NOW)
+            stored.save(NOW)
             after = read_schema(folder, made.name, "Entity")
             assert after.model.caption == 'Orders "new"'
             changed = [new for was, new in zip(before, after.sources[after.descriptor].text.split("\r\n"), strict=True) if was != new]
@@ -66,9 +65,9 @@ def test_a_caption_with_a_quote_can_be_replaced():
 
 def test_a_package_from_its_folder():
     stored = read_package(PROCESSES)
-    assert stored.model.name == "UsrPkg" and stored.model.uid and changes(stored, NOW) == {}
+    assert stored.model.name == "UsrPkg" and stored.model.uid and stored.changes(NOW) == {}
     stored.model.descriptor["Maintainer"] = "Usr"
-    assert list(changes(stored, NOW)) == ["descriptor.json"]
+    assert list(stored.changes(NOW)) == ["descriptor.json"]
 
 
 if __name__ == "__main__":

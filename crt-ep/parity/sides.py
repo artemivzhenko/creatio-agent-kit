@@ -249,7 +249,7 @@ class New:
         value = self.store.read_part(path.parent, path.name, format, sources)
         change(value)
         parts = {path.name: self.store.Part(format, value)}
-        found = self.store.changes(self.store.Stored(path.parent, "", None, lambda _: parts, sources), NOW)
+        found = self.store.Stored(path.parent, "", None, lambda _: parts, sources).changes(NOW)
         return (found[path.name].after if path.name in found else sources[path.name]).text
 
     def unchanged(self, path: Path, kind: str) -> str:
@@ -263,7 +263,7 @@ class New:
         root, JSON, part = root_of(self.text(path)), self.formats.JSON, self.store.Part
         sources: dict = {}
         parts = {path.name: part(JSON, self.store.read_part(path.parent, path.name, JSON, sources)), "a new file": part(self.formats.TEXT, "x")}
-        changes = self.store.changes(self.store.Stored(path.parent, "", None, lambda _: parts, sources), NOW)
+        changes = self.store.Stored(path.parent, "", None, lambda _: parts, sources).changes(NOW)
         stamped = changes[path.name].after if path.name in changes else sources[path.name]  # one without a date stays as it is
         found = {"a key set": self._saved(path, JSON, lambda tree: tree[root].update(UsrX=1)), "only stamped": stamped.text}
         if "Caption" in parts[path.name].value[root]:
@@ -303,20 +303,20 @@ class New:
     def _SQL_body(self, path):
         stored = self.reader.read_script(path.parents[2], path.parent.name)
         self.model.set_body(stored.model, stored.model.body + "\nselect 1;")
-        return {"a line added": self.store.changes(stored, NOW)[path.relative_to(path.parents[2]).as_posix()].after.text}
+        return {"a line added": stored.changes(NOW)[path.relative_to(path.parents[2]).as_posix()].after.text}
 
     # ---------- whole items ----------
 
     def saves(self, package):
         stored = self.schema.read_schema(package, "UsrOrder", "Entity")
-        shown = self.store.diff(stored, NOW)
-        self.store.save(stored, NOW)
+        shown = stored.diff(NOW)
+        stored.save(NOW)
         yield "saved without a change", shown
         stored.model.metadata["UsrOrder"] = True
         self.captions.set_text(stored.model.captions, "UsrA.Caption", "A\tB")
         self.captions.rename_prefix(stored.model.captions, "UsrA", "UsrB")
-        shown = self.store.diff(stored, NOW)
-        self.store.save(stored, NOW)
+        shown = stored.diff(NOW)
+        stored.save(NOW)
         yield "saved with a change", shown
 
     def _described(self, stored):
@@ -327,15 +327,15 @@ class New:
 
     def create_script(self, package, name, *given):
         stored = self.reader.stored_script(package, self.model.new_script(name, new_ids()(), *given))
-        self.store.save(stored, NOW)
+        stored.save(NOW)
         self.model.add_dependency(stored.model, "UsrA", str(uuid.UUID(int=5)))
-        self.store.save(stored, NOW)
+        stored.save(NOW)
         return self._described(stored)
 
     def is_untouched(self, package: Path, name: str) -> bool:
         """A schema read whole with the one reader of the base: nothing to write."""
         stored = self.schema.read_schema(package, name, self.schema.resource_folders(package).get(name, "None"))
-        return bool(stored.model.uid) and self.store.changes(stored, NOW) == {}
+        return bool(stored.model.uid) and stored.changes(NOW) == {}
 
 
 def kind_of(path: Path, text: str) -> str | None:

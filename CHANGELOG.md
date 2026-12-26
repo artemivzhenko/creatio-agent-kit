@@ -8,6 +8,7 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 - Added shared graph operations and package dependency resolution by UId in `crt-ep` (S73-T01). Each cyclic component yields one closed path with the original dependency entries.
 - Fixed: a new caption for a schema whose old caption holds a quote or a backslash wrote a broken `descriptor.json`. The whole old caption is
   replaced now.
+- S73-T05 adds a shared schema repository, SQL script changes with dry runs and a save guard against changing a descriptor UId.
 - S73-T03 copies the schema diff, expressions, filters and package file readers into `crt_ep` with parity checks.
 - S73-T04 separates the model of a schema from its files in `crt_ep`: plain data and functions in `domain`, one `save` in `infrastructure/files` that
   writes only what differs, keeps the spelling of the source and refuses to lose anything. The SQL script is the first kind by this pattern;

@@ -32,7 +32,7 @@ def check_identity(name: str, said: Identity) -> list[Problem]:
 
 
 def check_uid_unchanged(before: str, after: str) -> list[Problem]:
-    """The UId never changes, a rename keeps it. The use case asks before it saves."""
+    """The UId never changes, a rename keeps it. Every save asks this, no use case has to."""
     return [] if before.lower() == after.lower() else [Problem(f"the UId changed from {before} to {after}")]
 
 

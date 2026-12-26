@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from crt_ep.domain.schema.model import MODIFIED_ON, REQUIRED
+from crt_ep.domain.schema.rules import check_uid_unchanged
 from crt_ep.shared.text import CRLF, newline_of, plain_lines
 
 from .files import TextFile, UnreadableFile, read_text, write_text
@@ -43,18 +44,109 @@ class Part(NamedTuple):
 
 
 @dataclass
-class Stored:
+class Stored[Model]:
     """`files` says which files the model has now, by their path in the package. `folder` is the model's own: it holds the descriptor that
     a save stamps, and a new model finds no such folder. A model without a descriptor is not stamped."""
     package: Path
     folder: str
-    model: object
-    files: Callable[[object], dict[str, Part]]
+    model: Model
+    files: Callable[[Model], dict[str, Part]]
     sources: dict[str, TextFile] = field(default_factory=dict)
 
     @property
     def descriptor(self) -> str:
         return f"{self.folder}/descriptor.json" if self.folder else "descriptor.json"
+
+    def changes(self, now: datetime) -> dict[str, Change]:
+        """What `save` would write, the stamp in the descriptor included. Nothing changed, nothing to stamp."""
+        if now.tzinfo is None:
+            raise ValueError("the time of a save needs its zone: a bare one is taken for the zone of this machine")
+        files = self.files(self.model)
+        for path in self.sources:
+            if path not in files:
+                raise RefusedSave(path, "the model has no such file any more, and a save deletes nothing")
+        if not self.sources and (self.package / self.folder).exists():
+            raise FileExistsError(self.package / self.folder)
+        if self.descriptor in self.sources:
+            _check_uid(self.descriptor, self.sources[self.descriptor], files[self.descriptor])
+        found = {}
+        for path, part in files.items():
+            source = self.sources.get(path)
+            if source is None and (self.package / path).exists():
+                raise RefusedSave(path, "the file is there and was not read")
+            text = _new_text(path, part, source)
+            if source is None or text != source.text:
+                found[path] = Change(source, TextFile(text, source.bom if source else part.bom))
+        if not found:
+            return {}
+        for path, source in self.sources.items():  # also one that is not written: what changed was decided from all of them
+            if not _is_on_disk(self.package / path, source):
+                raise RefusedSave(path, "the file is not on disk as it was read")
+        path = self.descriptor
+        if path in files:
+            before, after = found.get(path) or Change(self.sources[path], self.sources[path])
+            found[path] = Change(before, TextFile(_stamped(after.text, now), after.bom))
+            if before and before.text == found[path].after.text:
+                del found[path]
+        return {path: found[path] for path in files if path in found}
+
+    def save(self, now: datetime) -> list[str]:
+        """The files written. What was written is the source of the next save, and the model has the new date.
+
+        Every file is prepared next to its place before the first one is replaced, so what cannot be written changes nothing. A failure between
+        two replacements says how far it came; the same `Stored` can be saved again and writes the rest. The descriptor goes first: it may differ
+        by its stamp alone, and that is forgotten once the other files are written."""
+        found = dict(sorted(self.changes(now).items(), key=lambda change: change[0] != self.descriptor))
+        prepared: dict[str, Path] = {}
+        made: list[Path] = []
+        written: list[str] = []
+        try:
+            for path, change in found.items():
+                target = self.package / path
+                made += [folder for folder in target.parents if not folder.exists()]
+                prepared[path] = target.with_name(target.name + ".saving")
+                write_text(prepared[path], change.after)
+                if target.exists():
+                    target.open("r+b").close()  # a missing right or another program's lock shows here
+                    shutil.copymode(target, prepared[path])
+            for path, change in found.items():
+                try:
+                    os.replace(prepared[path], self.package / path)
+                except OSError as error:
+                    raise OSError(error.errno, f"{error.strerror}; written: {', '.join(written) or 'nothing'}; not written: "
+                                               f"{', '.join(list(found)[len(written):])}; saved again, the rest is written") from error
+                written.append(path)
+                self.sources[path] = change.after
+                if path == self.descriptor:
+                    _take_date(self.files(self.model)[path].value, change.after.text)
+        finally:
+            for path in prepared.values():
+                with suppress(OSError):  # one that cannot be removed must not hide the error, nor keep the others
+                    path.unlink(missing_ok=True)
+            for folder in sorted(made, key=lambda folder: len(folder.parts), reverse=True):
+                with suppress(OSError):  # not there, or not empty: it stays as it is
+                    folder.rmdir()
+        return written
+
+    def diff(self, now: datetime) -> str:
+        """The changes as a unified diff: the dry run."""
+        chunks: list[str] = []
+        for path, (before, after) in self.changes(now).items():
+            chunks += difflib.unified_diff((before.text if before else "").splitlines(True), after.text.splitlines(True), f"a/{path}", f"b/{path}")
+        return "".join(chunks)
+
+
+@dataclass
+class FileRepository[Model]:
+    package: Path
+    read: Callable[[Path, str], Stored[Model]]
+    store: Callable[[Path, Model], Stored[Model]]
+
+    def open(self, name: str) -> Stored[Model]:
+        return self.read(self.package, name)
+
+    def new(self, model: Model) -> Stored[Model]:
+        return self.store(self.package, model)
 
 
 class Change(NamedTuple):
@@ -92,83 +184,11 @@ def read_own_descriptor(package: Path, path: str, key: str, sources: dict[str, T
 
 # ---------- writing ----------
 
-def changes(stored: Stored, now: datetime) -> dict[str, Change]:
-    """What `save` would write, the stamp in the descriptor included. Nothing changed, nothing to stamp."""
-    if now.tzinfo is None:
-        raise ValueError("the time of a save needs its zone: a bare one is taken for the zone of this machine")
-    files = stored.files(stored.model)
-    for path in stored.sources:
-        if path not in files:
-            raise RefusedSave(path, "the model has no such file any more, and a save deletes nothing")
-    if not stored.sources and (stored.package / stored.folder).exists():
-        raise FileExistsError(stored.package / stored.folder)
-    found = {}
-    for path, part in files.items():
-        source = stored.sources.get(path)
-        if source is None and (stored.package / path).exists():
-            raise RefusedSave(path, "the file is there and was not read")
-        text = _new_text(path, part, source)
-        if source is None or text != source.text:
-            found[path] = Change(source, TextFile(text, source.bom if source else part.bom))
-    if not found:
-        return {}
-    for path, source in stored.sources.items():  # also one that is not written: what changed was decided from all of them
-        if not _is_on_disk(stored.package / path, source):
-            raise RefusedSave(path, "the file is not on disk as it was read")
-    path = stored.descriptor
-    if path in files:
-        before, after = found.get(path) or Change(stored.sources[path], stored.sources[path])
-        found[path] = Change(before, TextFile(_stamped(after.text, now), after.bom))
-        if before and before.text == found[path].after.text:
-            del found[path]
-    return {path: found[path] for path in files if path in found}
-
-
-def save(stored: Stored, now: datetime) -> list[Path]:
-    """The files written. What was written is the source of the next save, and the model has the new date.
-
-    Every file is prepared next to its place before the first one is replaced, so what cannot be written changes nothing. A failure between
-    two replacements says how far it came; the same `Stored` can be saved again and writes the rest. The descriptor goes first: it may differ
-    by its stamp alone, and that is forgotten once the other files are written."""
-    found = dict(sorted(changes(stored, now).items(), key=lambda change: change[0] != stored.descriptor))
-    prepared: dict[str, Path] = {}
-    made: list[Path] = []
-    written: list[str] = []
-    try:
-        for path, change in found.items():
-            target = stored.package / path
-            made += [folder for folder in target.parents if not folder.exists()]
-            prepared[path] = target.with_name(target.name + ".saving")
-            write_text(prepared[path], change.after)
-            if target.exists():
-                target.open("r+b").close()  # a missing right or another program's lock shows here
-                shutil.copymode(target, prepared[path])
-        for path, change in found.items():
-            try:
-                os.replace(prepared[path], stored.package / path)
-            except OSError as error:
-                raise OSError(error.errno, f"{error.strerror}; written: {', '.join(written) or 'nothing'}; not written: "
-                                           f"{', '.join(list(found)[len(written):])}; saved again, the rest is written") from error
-            written.append(path)
-            stored.sources[path] = change.after
-            if path == stored.descriptor:
-                _take_date(stored.files(stored.model)[path].value, change.after.text)
-    finally:
-        for path in prepared.values():
-            with suppress(OSError):  # one that cannot be removed must not hide the error, nor keep the others
-                path.unlink(missing_ok=True)
-        for folder in sorted(made, key=lambda folder: len(folder.parts), reverse=True):
-            with suppress(OSError):  # not there, or not empty: it stays as it is
-                folder.rmdir()
-    return [stored.package / path for path in written]
-
-
-def diff(stored: Stored, now: datetime) -> str:
-    """The changes as a unified diff: the dry run."""
-    chunks: list[str] = []
-    for path, (before, after) in changes(stored, now).items():
-        chunks += difflib.unified_diff((before.text if before else "").splitlines(True), after.text.splitlines(True), f"a/{path}", f"b/{path}")
-    return "".join(chunks)
+def _check_uid(path: str, source: TextFile, part: Part) -> None:
+    for root, fields in JSON.parse(source.text).items():
+        current = part.value[root]
+        for problem in check_uid_unchanged(fields["UId"], str(current.get("UId", ""))):
+            raise RefusedSave(path, problem.text)
 
 
 def _new_text(path: str, part: Part, source: TextFile | None) -> str:

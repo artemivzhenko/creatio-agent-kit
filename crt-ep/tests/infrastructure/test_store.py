@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+from crt_ep.application.sqlscript.change import change
+from crt_ep.domain.sqlscript.model import new_script
 from crt_ep.domain.schema.captions import set_text
 from crt_ep.domain.schema.model import set_caption
 from crt_ep.infrastructure.files.files import TextFile, UnreadableFile, read_text
@@ -14,8 +16,8 @@ from crt_ep.infrastructure.files.formats import CAPTIONS, DIFF, JSON, TEXT, Form
 from crt_ep.infrastructure.files.package import read_package
 from crt_ep.infrastructure.files.project import read_project
 from crt_ep.infrastructure.files.schema import read_descriptor, read_schema, stored_schema
-from crt_ep.infrastructure.files.sqlscript.reader import read_script, script_uid
-from crt_ep.infrastructure.files.store import Part, RefusedSave, Stored, changes, diff, read_part, save
+from crt_ep.infrastructure.files.sqlscript.reader import read_script, script_uid, scripts
+from crt_ep.infrastructure.files.store import Part, RefusedSave, Stored, read_part
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 STAMP = int(NOW.timestamp()) * 1000
@@ -57,10 +59,10 @@ def rewrite(format, source: str, change) -> str:
         sources = {}
         descriptor, value = read_part(folder, "UsrX/descriptor.json", JSON, sources), read_part(folder, "UsrX/x", format, sources)
         stored = Stored(folder, "UsrX", value, lambda model: {"UsrX/descriptor.json": Part(JSON, descriptor), "UsrX/x": Part(format, model)}, sources)
-        assert changes(stored, NOW) == {}
+        assert stored.changes(NOW) == {}
         stored.model = change(value) or value
-        save(stored, NOW)
-        assert changes(stored, NOW) == {}
+        stored.save(NOW)
+        assert stored.changes(NOW) == {}
         return (folder / "UsrX/x").read_bytes().decode()
 
 
@@ -73,27 +75,58 @@ def test_unchanged_nothing_is_written():
     for files in (TREE, TREE | {f"{FOLDER}/descriptor.json": odd, f"{FOLDER}/metadata.json": lines, f"{RESOURCES}/resource.en-US.xml": commented}):
         with package(files) as folder:
             stored, before = read_schema(folder, "UsrOrder", "Entity"), content(folder)
-            assert changes(stored, NOW) == {} and diff(stored, NOW) == "" and save(stored, NOW) == [] and content(folder) == before
+            assert stored.changes(NOW) == {} and stored.diff(NOW) == "" and stored.save(NOW) == [] and content(folder) == before
+
+
+def test_change_through_the_repository():
+    uid = "5d2a1c3e-0000-4000-8000-000000000001"
+    with package({}) as folder:
+        repo = scripts(folder)
+        paths = ["SqlScripts/UsrOrder/descriptor.json", "SqlScripts/UsrOrder/UsrOrder.sql"]
+        assert repo.new(new_script("UsrOrder", uid, "select 1\n")).save(NOW) == paths
+        before = content(folder)
+        preview = change(repo, "UsrOrder", NOW, body="select 2\n", dry_run=True)
+        assert "+select 2" in preview.diff and not preview.paths and content(folder) == before
+        result = change(repo, "UsrOrder", NOW, body="select 2\n", engine="oracle")
+        assert result.paths == paths and not result.problems
+        assert content(folder) == {paths[0]: before[paths[0]].replace(b'"DBEngineType": 2', b'"DBEngineType": 1'), paths[1]: b"select 2\r\n"}
+        stored, before = repo.open("UsrOrder"), content(folder)
+        stored.model.body = "select 3"
+        stored.model.descriptor["UId"] = uid[:-1] + "2"
+        refused(lambda: stored.save(NOW), paths[0], f"the UId changed from {uid} to {uid[:-1]}2")
+        assert content(folder) == before
+        stored.model.descriptor["UId"] = uid.upper()
+        assert stored.save(NOW) == paths and uid.upper().encode() in content(folder)[paths[0]]
+
+
+def test_schema_uid_is_checked_before_preview_or_save():
+    with package(TREE) as folder:
+        stored, before = read_schema(folder, "UsrOrder", "Entity"), content(folder)
+        del stored.model.descriptor["UId"]
+        refused(lambda: stored.diff(NOW), stored.descriptor, "the UId changed from u to ")
+        stored.model.descriptor["UId"] = "v"
+        refused(lambda: stored.save(NOW), stored.descriptor, "the UId changed from u to v")
+        assert content(folder) == before
 
 
 def test_a_change_writes_its_file_and_stamps_the_descriptor():
     with package(TREE | {f"{RESOURCES}/resource.de-DE.xml": RESOURCE.replace("en-US", "de-DE")}) as folder:
         before, stored = content(folder), read_schema(folder, "UsrOrder", "Entity")
         set_text(stored.model.captions, "Caption", "Orders", ["en-US"])
-        dry = diff(stored, NOW)
+        dry = stored.diff(NOW)
         assert content(folder) == before and '-\t\t\t<Item Name="Caption" Value="Order" />' in dry and f'+    "ModifiedOnUtc": "\\/Date({STAMP})\\/",' in dry
-        assert [path.name for path in save(stored, NOW)] == ["descriptor.json", "resource.en-US.xml"]
+        assert [Path(path).name for path in stored.save(NOW)] == ["descriptor.json", "resource.en-US.xml"]
         assert content(folder) == before | {
             f"{RESOURCES}/resource.en-US.xml": before[f"{RESOURCES}/resource.en-US.xml"].replace(b'"Order"', b'"Orders"'),
             f"{FOLDER}/descriptor.json": before[f"{FOLDER}/descriptor.json"].replace(b"Date(1)", b"Date(%d)" % STAMP)}
-        assert save(stored, datetime(2027, 1, 1, tzinfo=timezone.utc)) == []  # what was written is the source now
+        assert stored.save(datetime(2027, 1, 1, tzinfo=timezone.utc)) == []  # what was written is the source now
 
 
 def test_a_changed_file_keeps_its_own_bom():
     with package({f"{FOLDER}/descriptor.json": DESCRIPTOR, f"{FOLDER}/metadata.json": "\ufeff" + METADATA}) as folder:  # each the other way round than a new file
         stored = read_schema(folder, "UsrOrder", "Entity")
         stored.model.descriptor["Name"] = stored.model.metadata["MetaData"]["Schema"]["A2"] = "UsrX"
-        save(stored, NOW)
+        stored.save(NOW)
         assert [read_text(folder / FOLDER / name).bom for name in ("descriptor.json", "metadata.json")] == [False, True]
 
 
@@ -103,7 +136,7 @@ def test_the_stamp_keeps_the_form_of_the_file_and_the_rest_of_its_text():
         with package(TREE | {f"{FOLDER}/descriptor.json": text % old}) as folder:
             stored = read_schema(folder, "UsrOrder", "Entity")
             stored.model.metadata["MetaData"]["Schema"]["A2"] = "UsrX"
-            save(stored, NOW)
+            stored.save(NOW)
             assert content(folder)[f"{FOLDER}/descriptor.json"].decode() == text % new
 
 
@@ -112,9 +145,9 @@ def test_a_refused_save_writes_nothing():
     with package(TREE | {f"{FOLDER}/metadata.json": twice}) as folder:
         before, stored = content(folder), read_schema(folder, "UsrOrder", "Entity")
         set_caption(stored.model, "Orders")  # alone a good change
-        assert {Path(path).name for path in changes(stored, NOW)} == {"descriptor.json", "resource.en-US.xml"}
+        assert {Path(path).name for path in stored.changes(NOW)} == {"descriptor.json", "resource.en-US.xml"}
         stored.model.metadata["MetaData"]["Schema"]["A3"] = 1
-        refused(lambda: save(stored, NOW), "metadata.json", "would lose it", "nothing was written")
+        refused(lambda: stored.save(NOW), "metadata.json", "would lose it", "nothing was written")
         assert content(folder) == before
 
 
@@ -122,11 +155,11 @@ def test_a_new_culture_is_written_and_a_removed_one_refused():
     with package(TREE) as folder:
         stored = read_schema(folder, "UsrOrder", "Entity")
         set_text(stored.model.captions, "Caption", "Auftrag", ["de-DE"])
-        save(stored, NOW)
+        stored.save(NOW)
         assert read_text(folder / RESOURCES / "resource.de-DE.xml") == TextFile(RESOURCE.replace("en-US", "de-DE").replace("Order", "Auftrag"), bom=True)
         del stored.model.captions.cultures["en-US"]
         before = content(folder)
-        refused(lambda: save(stored, NOW), "resource.en-US.xml", "deletes nothing")
+        refused(lambda: stored.save(NOW), "resource.en-US.xml", "deletes nothing")
         assert content(folder) == before
 
 
@@ -135,7 +168,7 @@ def test_a_file_that_was_not_read_is_not_written_over():
         stored = read_schema(folder, "UsrOrder", "Entity")
         (folder / RESOURCES / "resource.de-DE.xml").write_text("made meanwhile", encoding="utf-8")
         set_text(stored.model.captions, "Caption", "Auftrag", ["de-DE"])
-        refused(lambda: save(stored, NOW), "resource.de-DE.xml", "was not read")
+        refused(lambda: stored.save(NOW), "resource.de-DE.xml", "was not read")
 
 
 def test_a_file_changed_on_disk_meanwhile_refuses_the_save_and_the_dry_run():
@@ -143,14 +176,14 @@ def test_a_file_changed_on_disk_meanwhile_refuses_the_save_and_the_dry_run():
         with package(TREE | {f"{RESOURCES}/resource.de-DE.xml": RESOURCE.replace("en-US", "de-DE")}) as folder:
             stored = read_schema(folder, "UsrOrder", "Entity")
             (folder / name).write_bytes((folder / name).read_bytes() + b" ")
-            assert changes(stored, NOW) == {}  # nothing to write, nothing to refuse
+            assert stored.changes(NOW) == {}  # nothing to write, nothing to refuse
             set_text(stored.model.captions, "Caption", "Auftrag", ["de-DE"])
             before = content(folder)
-            for act in (save, diff):
-                refused(lambda: act(stored, NOW), name, "not on disk as it was read", "nothing was written")
+            for act in (stored.save, stored.diff):
+                refused(lambda: act(NOW), name, "not on disk as it was read", "nothing was written")
             assert content(folder) == before
             (folder / name).unlink()
-            refused(lambda: save(stored, NOW), name, "not on disk as it was read")
+            refused(lambda: stored.save(NOW), name, "not on disk as it was read")
 
 
 def test_a_save_that_cannot_be_prepared_changes_nothing():
@@ -173,19 +206,19 @@ def test_a_save_that_cannot_be_prepared_changes_nothing():
                 return real(self, *args, **more)
 
             with patch.object(Path, "write_text", write):
-                refused(lambda: save(stored, NOW), "", error=OSError)
+                refused(lambda: stored.save(NOW), "", error=OSError)
             os.chmod(locked, 0o666)
             assert content(folder) == before and stored.model.descriptor["ModifiedOnUtc"] == "/Date(1)/"
-            assert len(save(stored, NOW)) == 4 and changes(stored, NOW) == {}
+            assert len(stored.save(NOW)) == 4 and stored.changes(NOW) == {}
 
 
 def test_a_new_schema_that_cannot_be_prepared_leaves_no_folder():
     with package(TREE) as other, package({}) as folder:
         stored = stored_schema(folder, read_schema(other, "UsrOrder", "Entity").model, "Entity")
         with patch.object(Path, "write_text", side_effect=OSError(28, "No space left on device")):
-            refused(lambda: save(stored, NOW), "No space", error=OSError)
+            refused(lambda: stored.save(NOW), "No space", error=OSError)
         assert list(folder.iterdir()) == []
-        assert len(save(stored, NOW)) == 3
+        assert len(stored.save(NOW)) == 3
 
 
 def test_a_save_that_stops_half_way_says_so_and_can_be_finished():
@@ -197,7 +230,7 @@ def test_a_save_that_stops_half_way_says_so_and_can_be_finished():
                 stored.model.metadata["MetaData"]["Schema"]["A2"] = "UsrX"
                 if made_new:
                     folder, stored = empty, stored_schema(empty, stored.model, "Entity")
-                paths, before, real, done = sorted(changes(stored, NOW), key=lambda path: "descriptor" not in path), content(folder), os.replace, []
+                paths, before, real, done = sorted(stored.changes(NOW), key=lambda path: "descriptor" not in path), content(folder), os.replace, []
 
                 def replace(source, target):
                     if len(done) == stop:
@@ -207,7 +240,7 @@ def test_a_save_that_stops_half_way_says_so_and_can_be_finished():
 
                 with patch.object(os, "replace", replace):
                     try:
-                        save(stored, NOW)
+                        stored.save(NOW)
                     except PermissionError as error:
                         said, _, left = str(error).partition("not written")
                         assert all(path in said for path in paths[:stop]) and all(path in left for path in paths[stop:]), error
@@ -216,9 +249,9 @@ def test_a_save_that_stops_half_way_says_so_and_can_be_finished():
                 after = content(folder)
                 assert set(after) == set(before) | set(paths[:stop]) and all(after[path] == before.get(path) for path in paths[stop:] if path in before)
                 later = datetime(2026, 1, 2, tzinfo=timezone.utc)
-                save(stored, later)
+                stored.save(later)
                 again = read_schema(folder, "UsrOrder", "Entity")
-                assert again.model == stored.model and again.model.caption == "Orders" and set(content(folder)) == set(before) | set(paths) and changes(stored, NOW) == {}
+                assert again.model == stored.model and again.model.caption == "Orders" and set(content(folder)) == set(before) | set(paths) and stored.changes(NOW) == {}
                 assert again.model.descriptor["ModifiedOnUtc"] == f"/Date({int(later.timestamp()) * 1000})/"
 
 
@@ -228,8 +261,8 @@ def test_the_stamp_goes_to_the_own_field_of_the_descriptor():
         with package(TREE | {f"{FOLDER}/descriptor.json": text}) as folder:
             stored = read_schema(folder, "UsrOrder", "Entity")
             stored.model.metadata["MetaData"]["Schema"]["A2"] = "UsrX"
-            save(stored, NOW)
-            assert content(folder)[f"{FOLDER}/descriptor.json"].decode() == text.replace("Date(1)", f"Date({STAMP})") and changes(stored, NOW) == {}
+            stored.save(NOW)
+            assert content(folder)[f"{FOLDER}/descriptor.json"].decode() == text.replace("Date(1)", f"Date({STAMP})") and stored.changes(NOW) == {}
 
 
 def test_a_descriptor_that_stays_the_same_is_not_written():
@@ -237,11 +270,11 @@ def test_a_descriptor_that_stays_the_same_is_not_written():
         with package(TREE | {f"{FOLDER}/descriptor.json": '{"Descriptor": {%s"UId": "u", "Name": "UsrOrder"}}' % date}) as folder:
             stored = read_schema(folder, "UsrOrder", "Entity")
             stored.model.metadata["MetaData"]["Schema"]["A2"] = "UsrX"
-            assert list(changes(stored, NOW)) == [f"{FOLDER}/metadata.json"] == [path.relative_to(folder).as_posix() for path in save(stored, NOW)]
+            assert list(stored.changes(NOW)) == [f"{FOLDER}/metadata.json"] == stored.save(NOW)
     with package(TREE | {f"{FOLDER}/descriptor.json": DESCRIPTOR.replace("Date(1)", f"Date({STAMP})")}) as folder:
         stored = read_schema(folder, "UsrOrder", "Entity")
         stored.model.descriptor["ModifiedOnUtc"] = "/Date(1)/"  # the stamp makes it what is on disk
-        assert changes(stored, NOW) == {}
+        assert stored.changes(NOW) == {}
 
 
 def test_a_model_without_a_descriptor_is_saved_without_a_stamp():
@@ -249,9 +282,9 @@ def test_a_model_without_a_descriptor_is_saved_without_a_stamp():
         sources = {}
         text = read_part(folder, "Files/cs/UsrA.cs", TEXT, sources)
         stored = Stored(folder, "Files/cs", text, lambda model: {"Files/cs/UsrA.cs": Part(TEXT, model)}, sources)
-        assert changes(stored, NOW) == {}
+        assert stored.changes(NOW) == {}
         stored.model += "class UsrB { }\n"
-        assert len(save(stored, NOW)) == 1 and content(folder) == {"Files/cs/UsrA.cs": b"class UsrA { }\r\nclass UsrB { }\r\n"}
+        assert len(stored.save(NOW)) == 1 and content(folder) == {"Files/cs/UsrA.cs": b"class UsrA { }\r\nclass UsrB { }\r\n"}
 
 
 def test_a_stamp_that_could_not_be_written_is_not_forgotten():
@@ -266,9 +299,9 @@ def test_a_stamp_that_could_not_be_written_is_not_forgotten():
             real(source, target)
 
         with patch.object(os, "replace", replace):
-            refused(lambda: save(stored, NOW), "written: nothing", error=PermissionError)
+            refused(lambda: stored.save(NOW), "written: nothing", error=PermissionError)
         assert content(folder) == before
-        assert {path.name for path in save(stored, NOW)} == {"descriptor.json", "metadata.json"}
+        assert {Path(path).name for path in stored.save(NOW)} == {"descriptor.json", "metadata.json"}
         assert f"Date({STAMP})".encode() in content(folder)[f"{FOLDER}/descriptor.json"]
 
 
@@ -291,7 +324,7 @@ def test_a_leftover_that_cannot_be_removed_hides_nothing():
 
         for stuck in (False, True):
             with patch.object(Path, "write_text", write), patch.object(Path, "unlink", unlink):
-                refused(lambda: save(stored, NOW), "held by another program", error=PermissionError)
+                refused(lambda: stored.save(NOW), "held by another program", error=PermissionError)
             assert [path.name for path in folder.rglob("*") if path.is_file()] == (["metadata.json.saving"] if stuck else [])
             assert (folder / FOLDER).exists() == stuck  # an empty folder goes, so the save can be tried again
 
@@ -301,7 +334,7 @@ def test_a_file_that_cannot_be_read_again_is_not_called_changed():
         stored = read_schema(folder, "UsrOrder", "Entity")
         set_caption(stored.model, "Orders")
         with patch.object(Path, "read_bytes", side_effect=PermissionError(13, "held by another program")):
-            refused(lambda: save(stored, NOW), "held by another program", error=PermissionError)
+            refused(lambda: stored.save(NOW), "held by another program", error=PermissionError)
 
 
 # ---------- the formats ----------
@@ -408,7 +441,7 @@ def test_a_time_without_a_zone_is_refused():
     with package(TREE) as folder:
         stored = read_schema(folder, "UsrOrder", "Entity")
         set_caption(stored.model, "Orders")
-        refused(lambda: save(stored, datetime(2026, 1, 1)), "zone", error=ValueError)
+        refused(lambda: stored.save(datetime(2026, 1, 1)), "zone", error=ValueError)
         assert stored.sources[stored.descriptor].text == DESCRIPTOR and content(folder)[stored.descriptor] == TREE[stored.descriptor].encode()
 
 

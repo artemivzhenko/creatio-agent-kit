@@ -181,6 +181,7 @@ Creatio's data types and identifiers, and those go to `domain/schema`. Three imp
 - Pure already, straight to their place: the text helpers to `shared`; the metadata diff, expressions and filters to `domain`.
 - Mixed with files, to `infrastructure/files` first: the file helpers, resources, the schema base, SQL scripts, TOON, the C# outline.
 - **Then the pattern of the whole platform is made on one example**, the schema base: the model (`domain/schema`) and what reads and writes it (`infrastructure/files`). Every kind of stage 2 follows it, so it is reviewed as a design and not only as code.
+- **A use case opens and saves through one port** (`application/ports/schemas.py`: `Repository`, `Opened`) and ends in `application/saving.py`: check, then preview or save. The SQL script has the first one.
 - Copy with parity: read and write back every file of the test packages, unchanged; the same TOON, filter and expression results.
 - One place each for: the name rule, the default platform version, the platform's constant identifiers, the `project.json` reader. The version and the identifiers
   arrive in `domain/schema/constants.py` with their first user, the object.

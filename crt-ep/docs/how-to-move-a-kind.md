@@ -9,6 +9,8 @@ and **words** about it. The SQL script is the finished example. What a script ca
 | model, views, changes | `domain/sqlscript/model.py` | `domain/object/model.py`, with more modules beside it when it grows |
 | rules | `domain/sqlscript/rules.py` | `domain/object/rules.py` |
 | files | `infrastructure/files/sqlscript/reader.py` | `infrastructure/files/object/reader.py` |
+| repository | `scripts(package)` returns `FileRepository(package, read_script, stored_script)` | `FileRepository(package, read_entity, stored_entity)`; a kind that is a `Schema` and nothing more binds `suffix` with `partial` on `read_schema` and `stored_schema` |
+| use case | `application/sqlscript/change.py` | `application/object/change.py` |
 | words | `interfaces/text/sqlscript.py` | `interfaces/text/object.py` |
 
 ## The steps
@@ -17,8 +19,8 @@ and **words** about it. The SQL script is the finished example. What a script ca
 2. **Close the net.** Break the copy in a folder outside the repository, one line at a time. What no test notices gets a test before anything moves.
 3. **The model.** Take out what needs no file: the tree or trees, the views, the changes. The keys of the format go into the `model.py` of the kind.
 4. **The rules.** `validate()` becomes `check(...)`. It begins with `check_identity(name, identity)`: a valid name, the same in the folder and the descriptor, and a UId. What several kinds ask is in `domain/schema/rules.py`; the kind says in its own words what it means.
-5. **The files.** A function `files(model)` and a reader. There is no save to write.
-6. **The words.** `describe()` goes to `interfaces/text`.
+5. **The files.** A function `files(model)` and a reader. Add the repository line pairing the reader and constructor, as in `scripts(package)`.
+6. **The words and the use cases.** `describe()` goes to `interfaces/text`; what a command did in steps goes to `application/<kind>` and ends in `finish`.
 7. **The old class goes** from `crt_ep`; the current tree keeps its own. Each claim of the old tests stands in a new one, or the report says why it no longer applies.
 8. **Parity again,** with the new functions. A difference on purpose is an exact expected value (`parity/sides.py`, `Current`), counted, never a skipped input.
 
@@ -77,28 +79,30 @@ A new sort of file is a `Format`: `parse`, `render(value, source)`, and `content
 `Stored.folder` is the folder that must not exist yet (`Schemas/<Name>`). The other files are safe as well, because a file on disk that was not read is never written over.
 
 ```python
-stored = stored_script(package, new_script("UsrDemo", uid, "select 1;"))
-save(stored, now)
+stored = scripts(package).new(new_script("UsrDemo", uid, "select 1;"))
+stored.save(now)
 ```
 
 ### 4. The date and the dry run?
 
-A kind does nothing for either. The descriptor is `<folder>/descriptor.json`. `changes(stored, now)` lists what a save would write, with the stamp in the descriptor when anything differs;
-`diff(stored, now)` shows it, `save(stored, now)` writes it and puts the new date into the model. For that the part of the descriptor must hold the tree of the model, not a copy.
+A kind does nothing for either. The descriptor is `<folder>/descriptor.json`. `stored.changes(now)` lists what a save would write, with the stamp in the descriptor when anything differs;
+`stored.diff(now)` shows it, `stored.save(now)` writes it and puts the new date into the model. For that the part of the descriptor must hold the tree of the model, not a copy.
 
 ### 5. Who asks the rules, and with which facts?
 
-The use case in `application/`, when there is one; `save` does not judge. In this order: read, hand in the facts, change, check, save.
+The use case takes a `Repository[SqlScript]` from `application/ports/schemas.py`. The caller supplies `scripts(package)`.
+In `application/sqlscript/change.py` the body change alone looks like this:
 
 ```python
-problems = check(entity, parent, known_columns) + check_uid_unchanged(uid_before, entity.schema.uid)
-if not errors(problems):
-    save(stored, now)
+opened = repository.open(name)
+if body is not None:
+    set_body(opened.model, body)
+return finish(opened, check, now, dry_run)
 ```
 
-The use case does not import `save`: `application` may not reach `infrastructure`. It is handed a **port**, one small protocol in `application/ports` for all kinds: open a schema, look at its changes, save it.
-`infrastructure/files` implements it with `read_...`, `changes` and `save`; `interfaces` puts the two together. `check_uid_unchanged` is asked in that one place, so no use case can forget it.
-The protocol is written with the first use case, not before. Until then a kind brings its reader and its rules, and nothing in `application`.
+`finish` in `application/saving.py` returns the problems and stops on errors. Otherwise it returns the preview from `opened.diff(now)`
+for a dry run or the package-relative paths from `opened.save(now)`. Both call `Stored.changes`, which checks the descriptor UId
+against the original with `check_uid_unchanged`. A new model has no original.
 
 The facts are plain data the use case got from the index, a site or another reader: the parent's tree, `{object: columns}`, `{uid: name}`. Where the old class did
 `self.workspace.find(...)`, the new function has an argument. When a change needs a UId of another schema, the use case finds it first: compare `script_uid` and `add_dependency`.
@@ -126,6 +130,6 @@ A caption that stands in two places is changed by one function: `set_caption(sch
 
 ## Done
 
-- The kind is in its four places, and the old class is gone from `crt_ep`.
+- The kind is in the places in the table, and the old class is gone from `crt_ep`.
 - `python crt-ep/tests.py` is green, the check has no exception, and each difference from the current tree has a name and a count.
 - The row of `dev/architecture/PORTING.md` says `refactored`.
