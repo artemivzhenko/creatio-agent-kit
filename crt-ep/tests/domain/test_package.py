@@ -1,4 +1,5 @@
-from crt_ep.domain.package.model import Package, find_cycle
+from crt_ep.domain.package.dependencies import Dependency, dependencies, find_cycles
+from crt_ep.domain.package.model import Package
 from crt_ep.domain.schema.identity import Reference
 
 
@@ -11,15 +12,67 @@ def test_a_package_and_what_it_depends_on():
     assert (usr.uid, usr.name, usr.depends_on) == ("uid-UsrB", "UsrB", (Reference("UID-UsrA", "UsrA"),))
     assert Package({"UId": "u", "Name": "UsrC"}).depends_on == ()
     half = Package({"UId": "u", "Name": "UsrC", "DependsOn": [{"Name": "UsrA"}, {"UId": None, "Name": "UsrB"}]})
-    assert half.depends_on == (Reference("", "UsrA"), Reference("", "UsrB")) and find_cycle([half]) == []  # as a script answers
+    assert half.depends_on == (Reference("", "UsrA"), Reference("", "UsrB"))
+    assert find_cycles([half]) == []
 
 
 def test_packages_have_no_cycle():
-    assert find_cycle([package("UsrC", "UsrA", "UsrB"), package("UsrB", "UsrA"), package("UsrA", "CrtBase")]) == []  # CrtBase is not here, and no matter
-    way = find_cycle([package("UsrA", "UsrB"), package("UsrB", "UsrC"), package("UsrC", "UsrA"), package("UsrD", "UsrA")])
+    assert find_cycles([package("UsrC", "UsrA", "UsrB"), package("UsrB", "UsrA"), package("UsrA", "UsrBase")]) == []
+    [way] = find_cycles([package("UsrA", "UsrB"), package("UsrB", "UsrC"), package("UsrC", "UsrA"), package("UsrD", "UsrA")])
     needs = {"uid-usra": "uid-usrb", "uid-usrb": "uid-usrc", "uid-usrc": "uid-usra"}
-    assert way[0] == way[-1] and len(way) == 4 and all(needs[after] == before for before, after in zip(way, way[1:]))
-    assert find_cycle([package("UsrA", "UsrA")]) == ["uid-usra", "uid-usra"]
+    assert way == [(source, target, Dependency(0, "agreed")) for source, target in needs.items()]
+    assert find_cycles([package("UsrA", "UsrA")]) == [[("uid-usra", "uid-usra", Dependency(0, "agreed"))]]
+
+
+def test_resolution_by_entry():
+    source = package("UsrA", "UsrB")
+    source.descriptor["DependsOn"].extend([
+        {"Name": "UsrB"}, {"UId": "", "Name": "UsrB"}, {"UId": "unknown", "Name": "UsrB"},
+        {"Name": "usrb"}, {"UId": "UID-UsrB", "Name": "UsrA"}, {"UId": "unknown"}
+    ])
+    target = package("UsrB")
+    graph = dependencies([target, source])
+    assert list(graph.nodes.items()) == [("uid-usrb", target), ("uid-usra", source)]
+    expected = ["agreed", "no-uid", "no-uid", "mismatch", "outside", "stale-name", "outside"]
+    assert graph.entries == [("uid-usra", Dependency(i, r)) for i, r in enumerate(expected)]
+    assert graph.edges == [("uid-usra", "uid-usrb", Dependency(i, expected[i])) for i in (0, 1, 2, 3, 5)]
+
+
+def test_case_only_rename():
+    source = package("UsrA", "UsrB")
+    source.descriptor["DependsOn"][0]["Name"] = "usrb"
+    assert dependencies([source, package("UsrB")]).edges == [("uid-usra", "uid-usrb", Dependency(0, "stale-name"))]
+
+
+def test_rename_preserves_the_cycle():
+    packages = [package("UsrA", "UsrB"), package("UsrB", "UsrA")]
+    [before] = find_cycles(packages)
+    packages[1].descriptor["Name"] = "UsrC"
+    [after] = find_cycles(packages)
+    assert [edge[:2] for edge in after] == [edge[:2] for edge in before]
+    assert after[0][2] == Dependency(0, "stale-name")
+
+
+def test_ambiguous_identities():
+    first, second = package("UsrA"), package("UsrB")
+    second.descriptor["UId"] = first.uid.upper()
+    try:
+        dependencies([first, second])
+    except ValueError as error:
+        assert "UsrA" in str(error) and "UsrB" in str(error)
+    else:
+        assert False
+    second = package("UsrB")
+    second.descriptor["Name"] = first.name
+    source = package("UsrC", "UsrA")
+    assert dependencies([first, second, source]).edges == [("uid-usrc", "uid-usra", Dependency(0, "agreed"))]
+    del source.descriptor["DependsOn"][0]["UId"]
+    try:
+        dependencies([first, second, source])
+    except ValueError as error:
+        assert "uid-usra" in str(error) and "uid-usrb" in str(error)
+    else:
+        assert False
 
 
 if __name__ == "__main__":

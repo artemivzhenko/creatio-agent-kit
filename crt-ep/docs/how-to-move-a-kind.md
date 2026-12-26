@@ -96,6 +96,10 @@ if not errors(problems):
     save(stored, now)
 ```
 
+The use case does not import `save`: `application` may not reach `infrastructure`. It is handed a **port**, one small protocol in `application/ports` for all kinds: open a schema, look at its changes, save it.
+`infrastructure/files` implements it with `read_...`, `changes` and `save`; `interfaces` puts the two together. `check_uid_unchanged` is asked in that one place, so no use case can forget it.
+The protocol is written with the first use case, not before. Until then a kind brings its reader and its rules, and nothing in `application`.
+
 The facts are plain data the use case got from the index, a site or another reader: the parent's tree, `{object: columns}`, `{uid: name}`. Where the old class did
 `self.workspace.find(...)`, the new function has an argument. When a change needs a UId of another schema, the use case finds it first: compare `script_uid` and `add_dependency`.
 

@@ -5,6 +5,7 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- Added shared graph operations and package dependency resolution by UId in `crt-ep` (S73-T01). Each cyclic component yields one closed path with the original dependency entries.
 - Fixed: a new caption for a schema whose old caption holds a quote or a backslash wrote a broken `descriptor.json`. The whole old caption is
   replaced now.
 - S73-T03 copies the schema diff, expressions, filters and package file readers into `crt_ep` with parity checks.

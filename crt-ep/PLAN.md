@@ -3,7 +3,7 @@
 `crt-ep` is the engineering platform for Creatio that replaces the library under this kit. It grows here, beside the current tree,
 and takes the code over block by block. The Python package is `crt_ep`.
 
-Status, 2026-12-26: step 0 stands. Of step 1 the ground of the model and the pattern stand, with the SQL script as the first kind; `graphs` is open. Steps 2 to 6 are not begun.
+Status, 2026-12-26: steps 0 and 1 stand: the check, the ground of the model, the pattern with the SQL script as the first kind, `graphs` and the dependencies between packages. Checkpoint A is next; steps 2 to 6 are not begun.
 
 ## What stage 1 delivers
 
@@ -182,7 +182,8 @@ Creatio's data types and identifiers, and those go to `domain/schema`. Three imp
 - Mixed with files, to `infrastructure/files` first: the file helpers, resources, the schema base, SQL scripts, TOON, the C# outline.
 - **Then the pattern of the whole platform is made on one example**, the schema base: the model (`domain/schema`) and what reads and writes it (`infrastructure/files`). Every kind of stage 2 follows it, so it is reviewed as a design and not only as code.
 - Copy with parity: read and write back every file of the test packages, unchanged; the same TOON, filter and expression results.
-- One place each for: the name rule, the default platform version, the platform's constant identifiers, the `project.json` reader.
+- One place each for: the name rule, the default platform version, the platform's constant identifiers, the `project.json` reader. The version and the identifiers
+  arrive in `domain/schema/constants.py` with their first user, the object.
 - Reading a file reports its encoding in the result; the global list of old encodings goes.
 - `graphs`: a small module that knows nothing about Creatio (reachability, order, components, a cycle's path). A package reader keyed
   by UId feeds it. Its callers in push, merge and CI switch when their blocks move.
