@@ -4525,6 +4525,15 @@ def test_descriptor_touch_keeps_the_date_form_the_file_has():
         assert new != old and new.startswith(r"\/" if old.startswith("\\") else "/") and new.endswith(r")\/" if old.startswith("\\") else ")/"), (old, new)
 
 
+def test_a_caption_with_a_quote_can_be_replaced():
+    import json
+    from creatio_schemas.schema import Descriptor
+    for old in ('Order "A"', "C:\\", "plain"):
+        d = Descriptor(Path("x"), json.dumps({"Descriptor": {"Name": "UsrOrder", "Caption": old, "DependsOn": []}}, indent=2))
+        d.set_caption('Orders "new"')
+        assert d.data == {"Name": "UsrOrder", "Caption": 'Orders "new"', "DependsOn": []}, d.text
+
+
 def test_platform_version_comes_from_the_project():
     import json
     import shutil

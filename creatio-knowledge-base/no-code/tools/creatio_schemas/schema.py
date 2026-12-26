@@ -48,7 +48,7 @@ class Descriptor:
 
     def set_caption(self, value: str) -> None:
         literal = json.dumps(value, ensure_ascii=False)[1:-1]
-        self.text = re.sub(r'("Caption":\s*")[^"]*(")', lambda m: m.group(1) + literal + m.group(2), self.text, count=1)
+        self.text = re.sub(r'("Caption":\s*")(?:[^"\\]|\\.)*(")', lambda m: m.group(1) + literal + m.group(2), self.text, count=1)
 
     def touch(self) -> None:
         # the date in the form the file has it: `\/Date(n)\/` (an export) or `/Date(n)/` (clio add-package)
