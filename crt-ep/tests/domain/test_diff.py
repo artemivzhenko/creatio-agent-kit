@@ -36,6 +36,27 @@ def test_unresolved_order_and_missing_parent():
     assert diff.unresolved == ['MetaData.Schema.D2.["5d2a1c3e-0000-4000-8000-000000000001"].E16', "MetaData.Schema.EG1"], diff.unresolved
 
 
+def test_apply_leaves_the_parent_as_it_was():
+    parent = {"D1": True, "D2": [{"UId": "c1", "A2": "Id"}, {"UId": "c2", "A2": "UsrNote"}]}
+    before = json.dumps(parent)
+    effective = SchemaDiff('= MetaData.Schema.D1 false\n= MetaData.Schema.D2.["c1"].A2 "UsrCode"\n- MetaData.Schema.D2.["c2"]').apply(parent)
+    assert effective == {"D1": False, "D2": [{"UId": "c1", "A2": "UsrCode"}]}
+    assert json.dumps(parent) == before  # the next layer is compared with this same parent
+
+
+def test_items_added_edited_in_place_and_removed():
+    columns = "MetaData.Schema.D2"
+    diff = SchemaDiff(f'+ {columns} {{"UId": "c1", "A2": "UsrCode"}}\n~ {columns} ["c0","c1"]')
+    diff.add_item(columns, {"UId": "c2", "A2": "UsrNote"})  # before the order line, and last in the order
+    assert [(ln[0], ln[3]) for ln in diff.lines[1:]] == [("+", {"UId": "c2", "A2": "UsrNote"}), ("~", ["c0", "c1", "c2"])]
+    diff.added_items(columns)[0]["A2"] = "UsrNumber"  # a live dict: the edit reaches the text
+    written = SchemaDiff(diff.render())
+    assert [item["A2"] for item in written.added_items(columns)] == ["UsrNumber", "UsrNote"]
+    diff.put("=", path_of("D2", ("c1",), "E6"), True)
+    diff.remove_item(columns, "c1")  # the item, the line about it and its place in the order
+    assert [(ln[0], ln[1], ln[3]) for ln in SchemaDiff(diff.render()).lines] == [("+", columns, {"UId": "c2", "A2": "UsrNote"}), ("~", columns, ["c0", "c2"])]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

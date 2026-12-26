@@ -3,8 +3,10 @@
 import json
 import tempfile
 import uuid
+from contextlib import contextmanager
 from itertools import count
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from run import Case, TREES, difference
@@ -134,24 +136,54 @@ def counted(counts, payload):
     return json.dumps(counts).encode() + b"\n" + payload
 
 
-def counted_case(name, current, new):
+def counted_case(name, current, new, compare=difference):
+    """A case that prints how many inputs it had; `compare` finds the difference."""
     case = Case(name, current, new)
 
-    def compare(before, after):
+    def facts(before, after):
         counts = json.loads(before.partition(b"\n")[0])
         print(", ".join(f"{label} {n} (minimum {low})" for label, (n, low) in counts.items()))
+        return compare(case, before, after)
+
+    return Case(name, current, new, facts=facts)
+
+
+def by_input(case, before, after) -> str:
+    """The difference inside the first input whose results differ, with the name of that input."""
+    if before == after:
+        return ""
+    old, new = (json.loads(side.partition(b"\n")[2]) for side in (before, after))
+    old, new = ({name: json.dumps(value).encode() for name, value in side.items()} for side in (old, new))
+    names = [name for name in {**old, **new} if old.get(name) != new.get(name)]
+    if not names:  # the counts or the order of the inputs
         return difference(case, before, after)
+    return f"{len(names)} input(s) differ, first {names[0]!r}: " + difference(case, old.get(names[0], b"absent"), new.get(names[0], b"absent"))
 
-    return Case(name, current, new, facts=compare)
+
+def part_case(name, part):
+    """`part(tree)` gives (counts, {input: result}); a side hands in its own modules."""
+    def side(tree):
+        counts, results = part(tree())
+        return counted(counts, json.dumps(results).encode())
+
+    return counted_case(name, lambda: side(current), lambda: side(new), by_input)
 
 
-def rebuild(filters, expressions):
+@contextmanager
+def fixed_ids():
+    """The same identifiers on both sides, from 1 again for each input."""
+    ids = count(1)
+    with patch.object(uuid, "uuid4", lambda: uuid.UUID(int=next(ids))):
+        yield
+
+
+def rebuild(filters, expressions) -> dict:
     probe = TOOLS / "process/tests/fixtures/UsrFilterProbe/Schemas"
-    results = []
+    results = {}
     for path in sorted(probe.glob("*/metadata.json")):
         metadata = json.loads(path.read_text(encoding="utf-8-sig"))
         names = Names(metadata["MetaData"]["Schema"])
-        for raw in dict.fromkeys(_stored_filters(metadata)):
+        for number, raw in enumerate(dict.fromkeys(_stored_filters(metadata)), 1):
             stored = filters.load(raw)
             rows = dict(lookup_rows(stored))
 
@@ -161,15 +193,18 @@ def rebuild(filters, expressions):
             text = filters.summarize(stored, decode=decode)
             root, _, grammar = text.partition(" where ")
             base = {"Id": ("Guid", None), "CreatedOn": ("DateTime", None)}
-            built = filters.build(root, grammar, lambda e: {**base, **PROBE_COLUMNS.get(e, {})},
-                                  lambda value: expressions.encode(value, names),
-                                  lambda schema, value: rows.get(value))
+            with fixed_ids():
+                built = filters.build(root, grammar, lambda e: {**base, **PROBE_COLUMNS.get(e, {})},
+                                      lambda value: expressions.encode(value, names),
+                                      lambda schema, value: rows.get(value))
             assert filters.summarize(filters.load(built), decode=decode) == text, text
-            results.append((text, built))
+            results[f"{path.parent.name}, stored filter {number}"] = text, built
     return results
 
 
-def saves(schema, files):
+def saves(tree):
+    schema, files = tree.schema, tree.files
+
     class Sample(schema.Schema):
         RESOURCE_SUFFIX = "Entity"
 
@@ -183,7 +218,7 @@ def saves(schema, files):
         package = Path(folder)
         legacy = package / "UsrLegacy.cs"
         legacy.write_bytes("\u041f\u0440\u0438\u0432\u0435\u0442".encode("cp1251"))
-        results = [files.read_text(legacy), legacy.resolve() in files.LEGACY_ENCODED]
+        results = {"a cp1251 file": [files.read_text(legacy), legacy.resolve() in files.LEGACY_ENCODED]}
         base = package / "Schemas/UsrOrder"
         base.mkdir(parents=True)
         files.write_text(base / "metadata.json", "{}\r\n", False)
@@ -193,90 +228,119 @@ def saves(schema, files):
         for path, (text, bom) in item.resources.files().items():
             files.write_text(path, text, bom)
         item = Sample(package, "UsrOrder")
-        for changed in (False, True):
-            if changed:
+        for name in ("saved without a change", "saved with a change"):
+            result = results[name] = []
+            if name == "saved with a change":
                 item.text = '{"UsrOrder": true}\r\n'
                 item.resources.set("UsrA.Caption", "A\tB")
-                results.append(item.resources.rename_prefix("UsrA", "UsrB"))
-            results.append(item.diff())
+                result.append(item.resources.rename_prefix("UsrA", "UsrB"))
+            result.append(item.diff())
             item.save()
-            results.append({path.relative_to(package).as_posix(): path.read_bytes().hex() for path in item.files()})
-        return results
+            result.append({path.relative_to(package).as_posix(): path.read_bytes().hex() for path in item.files()})
+        return {"inputs": (len(results), 3)}, results
 
 
-def answers(toon, expressions, filters, diff, source, mask, schema, files) -> bytes:
-    results = []
-    for text in (SAMPLE, "Head,x\nRead,read\n  entity,UsrContract\n  filter\n    UsrAmount,>,1\n  collection,\nDone,end\n"):
-        results.append([[row_tree(row) for row in block] for block in toon.read_blocks(text)])
+def fixtures(pattern) -> dict:
+    """{name: path} of the test packages of every toolkit."""
+    return {path.relative_to(TOOLS).as_posix(): path for path in sorted(TOOLS.glob(f"*/tests/fixtures/**/{pattern}"))}
+
+
+def toon_blocks(tree):
+    def rows(blocks):
+        return [[row_tree(row) for row in block] for block in blocks]
+
+    results = {name: rows(tree.toon.read_blocks(text)) for name, text in (
+        ("quotes, comments and a BOM", SAMPLE),
+        ("indented rows", "Head,x\nRead,read\n  entity,UsrContract\n  filter\n    UsrAmount,>,1\n  collection,\nDone,end\n"))}
+    paths = fixtures("*.toon")
+    results.update((name, rows(tree.toon.read_file(path))) for name, path in paths.items())
+    return {"*.toon": (len(paths), 27)}, results
+
+
+def expression_texts(tree):
+    expressions, results = tree.expressions, {}
     for text in ("UsrAmount >= 100; UsrStatus filled; UsrType not-contain x; UsrOwner = sys:CurrentUser; UsrNote = 'a;b'",
                  "UsrA = {Parameter:Counter}; UsrB = {Record:UsrC}", "Name = O'Brien; UsrAmount > 1"):
-        results.append(expressions.describe(expressions.parse(text)))
-    results.extend(saves(schema, files))
-    results.extend([mask('a = /[{"]/g; b = c / 2;'), mask("x = `a{${b}`;\n// }")])
+        results[text] = expressions.describe(expressions.parse(text))
     for text in ("{Parameter:Counter}", "{Element:Step1.Parameter:Result.EntityColumn:UsrName}"):
         encoded = expressions.encode(text, Names())
-        results.extend([encoded, expressions.decode(encoded, Names())])
+        results[text] = [encoded, expressions.decode(encoded, Names())]
+    return {"texts": (len(results), 5)}, results
+
+
+def filter_texts(tree):
+    filters, results = tree.filters, {}
     try:
         filters.build("UsrOrder", "UsrClient.X = 1", {"UsrClient": ("Lookup", "Account")})
     except KeyError as error:
-        results.append((type(error).__name__, str(error), error.args))
+        results["an unknown column"] = type(error).__name__, str(error), error.args
     else:
         raise AssertionError("unknown column accepted")
     columns = {"UsrNumber": ("ShortText", None), "UsrTotal": ("Float", None), "UsrA": ("ShortText", None)}
-    ids = count(1)
-    with patch.object(uuid, "uuid4", lambda: uuid.UUID(int=next(ids))):
-        for text in ("UsrA not contains z", "UsrNumber = A or UsrNumber = B; UsrTotal > 5"):
+    for text in ("UsrA not contains z", "UsrNumber = A or UsrNumber = B; UsrTotal > 5"):
+        with fixed_ids():
             built = filters.build("UsrOrder", text, columns)
-            results.extend([built, filters.summarize(filters.load(built))])
-        rebuilt = rebuild(filters, expressions)
-        results.extend(rebuilt)
+        results[text] = [built, filters.summarize(filters.load(built))]
+    rebuilt = rebuild(filters, tree.expressions)
+    return {"stored filters": (len(rebuilt), 12)}, {**results, **rebuilt}
+
+
+def diffs(tree):
+    diff = tree.diff
     parent = {"D1": True, "D2": [{"UId": "c1", "A2": "Id", "E6": True}]}
     change = diff.SchemaDiff('= MetaData.Schema.A2 "X"')
     change.set(parent, diff.path_of("D10"), True)
     change.set(parent, diff.path_of("D2", ("c1",), "E6"), False)
     change.delete(parent, diff.path_of("D1"))
-    results.extend([change.render(), change.apply(parent)])
-    counts = {"stored filters": (len(rebuilt), 12)}
-    members = 0
-    for pattern, minimum in (("metadata.json", 73), ("*.toon", 27), ("*.cs", 17)):
-        paths = sorted(TOOLS.glob(f"*/tests/fixtures/**/{pattern}"))
-        counts[pattern] = len(paths), minimum
-        for path in paths:
-            results.append(path.relative_to(TOOLS).as_posix())
-            if pattern == "metadata.json":
-                results.append(diff.parse_diff(path.read_text(encoding="utf-8-sig")))
-            elif pattern == "*.toon":
-                results.append([[row_tree(row) for row in block] for block in toon.read_file(path)])
-            else:
-                outline = source(path.parents[2], path)
-                results.extend([outline.describe(), outline.members(), mask(outline.text)])
-                for member in outline.members():
-                    results.append(outline.member(member["name"]))
-                    members += 1
-    counts["members"] = members, 47
-    return counted(counts, json.dumps(results, ensure_ascii=False).encode())
+    paths = fixtures("metadata.json")
+    results = {name: diff.parse_diff(path.read_text(encoding="utf-8-sig")) for name, path in paths.items()}
+    return {"metadata.json": (len(paths), 73)}, {"a changed diff": [change.render(), change.apply(parent)], **results}
 
 
-def current() -> bytes:
+def outlines(tree):
+    paths, results, members = fixtures("*.cs"), {}, 0
+    for name, path in paths.items():
+        outline = tree.source(path.parents[2], path)
+        results[name] = [outline.describe(), outline.members()]
+        for member in outline.members():
+            results[f"{name}, member {member['name']}"] = outline.member(member["name"])
+            members += 1
+    return {"*.cs": (len(paths), 17), "members": (members, 47)}, results
+
+
+def masks(tree):
+    results = {text: tree.mask(text) for text in ('a = /[{"]/g; b = c / 2;', "x = `a{${b}`;\n// }")}
+    paths = fixtures("*.cs")
+    results.update((name, tree.mask(tree.files.read_text(path)[0])) for name, path in paths.items())
+    return {"*.cs": (len(paths), 17)}, results
+
+
+def current():
     from creatio_schemas.text import mask
     from creatio_schemas import schema, files, diff, expressions, filters, toon
     from creatio_schemas.csharp import CSharpSource
-    return answers(toon, expressions, filters, diff, CSharpSource, mask, schema, files)
+    return SimpleNamespace(toon=toon, expressions=expressions, filters=filters, diff=diff, source=CSharpSource, mask=mask, schema=schema, files=files)
 
 
-def new() -> bytes:
+def new():
     from crt_ep.domain import expressions
     from crt_ep.domain.expressions import filters
     from crt_ep.domain.schema import diff
     from crt_ep.shared.text import mask
     from crt_ep.infrastructure.files import schema, files, toon
     from crt_ep.infrastructure.files.csharp import CSharpSource
-    return answers(toon, expressions, filters, diff, CSharpSource, mask, schema, files)
+    return SimpleNamespace(toon=toon, expressions=expressions, filters=filters, diff=diff, source=CSharpSource, mask=mask, schema=schema, files=files)
 
 
 CASES = [
     counted_case("fixture files", lambda: current_files(TOOLS), lambda: new_files(TOOLS)),
-    counted_case("TOON, expressions, filters, diff and C# outlines", current, new),
+    part_case("TOON blocks", toon_blocks),
+    part_case("expressions and meta paths", expression_texts),
+    part_case("filters", filter_texts),
+    part_case("metadata diffs", diffs),
+    part_case("C# outlines", outlines),
+    part_case("masked source text", masks),
+    part_case("saved schemas and cp1251", saves),
 ]
 if TRAINING.is_dir():
     CASES.append(counted_case("training files", lambda: current_files(TRAINING), lambda: new_files(TRAINING)))

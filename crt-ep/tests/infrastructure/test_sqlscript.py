@@ -80,6 +80,15 @@ def test_create_and_change():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_a_dependency_added_twice_is_one_entry():
+    script = SqlScript(FIXTURES / "UsrPkg", "UsrSqlRunLogMSSql")
+    script.descriptor.set("DependsOn", [])
+    first, second = "5d2a1c3e-0000-4000-8000-000000000001", "5d2a1c3e-0000-4000-8000-000000000002"
+    for name, uid in (("UsrA", first), ("UsrB", first), ("UsrA", second)):
+        script.add_dependency(name, uid)
+    assert script.depends_on == [{"UId": first, "Name": "UsrB"}, {"UId": second, "Name": "UsrA"}]  # the last one given wins, and goes last
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

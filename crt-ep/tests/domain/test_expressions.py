@@ -1,5 +1,8 @@
 """Checks for the expression module (conditions grammar, meta paths, rendering), without a package."""
 
+import json
+from dataclasses import replace
+
 from crt_ep.domain.schema.columns import ColumnStop, unknown_column
 from crt_ep.shared.text import mask
 from crt_ep.domain.expressions import filters
@@ -167,6 +170,45 @@ def test_column_suggestions():
 def test_mask_regex_division_and_template():
     assert mask('a = /[{"]/g; b = c / 2;') == 'a = /    /g; b = c / 2;'
     assert mask("x = `a{${b}`;\n// }") == "x = `      `;\n    "
+
+
+def test_mask_template_over_two_lines():
+    assert mask("x = `a{\nb}`;\n}") == "x = `  \n  `;\n}"
+
+
+def test_a_disabled_condition_is_built_disabled():
+    text = "UsrA = x (disabled) and UsrB = y"
+    built = filters.build("UsrOrder", text, {"UsrA": ("ShortText", None), "UsrB": ("ShortText", None)})
+    for form in ("serializedFilterEditData", "dataSourceFilters"):  # the designer reads the first, the server the second
+        assert [item["isEnabled"] for item in json.loads(json.loads(built)[form])["items"].values()] == [False, True], form
+    assert filters.summarize(filters.load(built)) == "UsrOrder where " + text
+
+
+def test_a_disabled_exists_is_written_but_not_read_back():
+    # a defect of today's grammar, pinned: the text form of a stored filter that parse_filter refuses
+    tree = filters.parse_filter("exists UsrOrderItem where (UsrOrderItem.UsrOrder = Id)")
+    text = filters.filter_text(filters.Group((replace(tree.items[0], enabled=False),)))
+    assert text == "exists UsrOrderItem where (UsrOrderItem.UsrOrder = Id) (disabled)"
+    try:
+        filters.parse_filter(text)
+    except ValueError as error:
+        assert "expected and, or, ; or )" in str(error)
+    else:
+        raise AssertionError("a disabled exists is read now: turn this test into a round trip")
+
+
+def test_exists_with_a_link_to_another_object_is_refused():
+    columns = {"UsrOrder": {}, "Contact": {"City": ("Lookup", "City")}}
+    try:
+        filters.build("UsrOrder", "exists Contact where (Contact.City = Id)", columns.get)
+    except KeyError as error:
+        assert "Contact.City leads to City, not to UsrOrder" in str(error)
+    else:
+        raise AssertionError("a link to City accepted for UsrOrder")
+
+
+def test_mask_doubled_quote_in_a_verbatim_string():
+    assert mask('x = @"a""{b}"; }') == 'x = "       "; }'
 
 
 if __name__ == "__main__":

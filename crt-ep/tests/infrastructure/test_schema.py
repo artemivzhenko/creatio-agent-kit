@@ -80,6 +80,39 @@ def test_legacy_broken_and_tuple_sources():
         assert tup.member("Done") == "Done = 2" and tup.member("New") == "New"
 
 
+def resources_of(folder: str, items: str) -> Resources:
+    Path(folder, "resource.en-US.xml").write_text(f'<Resources Culture="en-US"><Group Type="String"><Items>{items}</Items></Group></Resources>', encoding="utf-8")
+    return Resources(Path(folder))
+
+
+def test_a_removed_image_leaves_no_attributes():
+    with tempfile.TemporaryDirectory() as folder:
+        res = resources_of(folder, '<Item Name="UsrLogo" Type="Image" Value="x" />')
+        assert ' Type="Image"' in res.render("en-US") and res.remove(lambda key: key == "UsrLogo") == 1
+        res.set("UsrLogo", "text")  # the same key again, now a plain string
+        assert '<Item Name="UsrLogo" Value="text" />' in res.render("en-US")
+
+
+def test_remove_prefix_stops_at_the_dot():
+    with tempfile.TemporaryDirectory() as folder:
+        res = resources_of(folder, "".join(f'<Item Name="{key}" Value="x" />' for key in ("Caption", "Caption.Hint", "CaptionX")))
+        assert res.remove_prefix("Caption") == 2 and list(res.cultures["en-US"]) == ["CaptionX"]
+
+
+def test_rename_prefix_stops_at_the_dot_and_keeps_attributes():
+    with tempfile.TemporaryDirectory() as folder:
+        res = resources_of(folder, '<Item Name="UsrA" Value="1" /><Item Name="UsrA.Logo" Type="Image" Value="2" /><Item Name="UsrAX" Value="3" />')
+        assert res.rename_prefix("UsrA", "UsrB") == 2
+        assert res.cultures["en-US"] == {"UsrAX": "3", "UsrB": "1", "UsrB.Logo": "2"} and res.attrs["en-US"] == {"UsrB.Logo": ' Type="Image"'}
+
+
+def test_descriptor_caption_changes_only_the_caption():
+    before = '{\r\n  "Descriptor": {\r\n    "Name": "UsrOrder",\r\n    "Caption": "Order",\r\n    "ModifiedOnUtc": "\\/Date(1)\\/"\r\n  }\r\n}'
+    descriptor = Descriptor(Path("x"), before)
+    descriptor.set_caption('Orders "new"')
+    assert descriptor.data["Caption"] == 'Orders "new"' and descriptor.text == before.replace('"Order"', '"Orders \\"new\\""')
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
