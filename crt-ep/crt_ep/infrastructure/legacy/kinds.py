@@ -126,8 +126,8 @@ _installed = False
 class _Recorder:
     """What one item asked for so far."""
 
-    def __init__(self, workspace: Path):
-        self.root = str(workspace)
+    def __init__(self, workspace: Path, packages: Path):
+        self.root, self.packages = str(workspace), packages
         self.real_root = os.path.realpath(self.root)
         self.is_fixture = _below(self.real_root, os.path.realpath(KIT)) is not None  # a workspace among the assets
         self.files, self.folders, self.absent = set(), set(), set()
@@ -187,7 +187,7 @@ def recording(package: Path) -> Iterator[_Recorder]:
         raise RuntimeError("an item is built inside another item: its inputs would be lost")
     _install()
     packages = Path(os.path.abspath(package)).parent
-    recorder = _HERE.recorder = _Recorder(packages.parent if packages.name == "packages" else packages)
+    recorder = _HERE.recorder = _Recorder(packages.parent if packages.name == "packages" else packages, packages)
     try:
         yield recorder
     finally:
@@ -281,7 +281,13 @@ def _quiet(real: Callable) -> Callable:
     @wraps(real)
     def called(*args, **kwargs):
         recorder = getattr(_HERE, "recorder", None)
-        return recorder.quietly(real, *args, **kwargs) if recorder else real(*args, **kwargs)
+        if not recorder:
+            return real(*args, **kwargs)
+        try:
+            return recorder.quietly(real, *args, **kwargs)
+        except Exception:
+            recorder.complete = False  # a scan that stopped leaves no look-up, and a file nobody named is the reason
+            raise
     return called
 
 
@@ -291,6 +297,8 @@ def _finding(real: Callable) -> Callable:
         recorder = getattr(_HERE, "recorder", None)
         if not recorder:
             return real(workspace, key, manager)
+        if Path(os.path.abspath(workspace.root)) != recorder.packages and os.path.realpath(workspace.root) != os.path.realpath(recorder.packages):
+            recorder.complete = False  # a look-up does not name its workspace, and this is another one
         hits = recorder.quietly(real, workspace, key, manager)
         recorder.lookups[key.lower(), manager] = tuple(
             Hit(f"{hit['dir'].parents[1].name}/Schemas/{hit['dir'].name}", hit["name"], hit["uid"], hit["base"], hit["manager"]) for hit in hits)

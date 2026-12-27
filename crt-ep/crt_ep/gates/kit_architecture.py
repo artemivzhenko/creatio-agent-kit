@@ -256,7 +256,8 @@ def _unowned_state(modules: dict[str, Module], names: dict[str, Names], root: st
     for module in modules.values():
         for state, line, why in [*_created_state(module, names[module.name]), *_written_state(module, modules, names)]:
             found.setdefault(state.removeprefix(f"{root}."), f"{module.path}:{line}: {why}")
-    return [f"{where}: mutable module state {state} has no owner" for state, where in found.items() if not owners.get(state)]
+    return [f"{where}: mutable module state {state} has no owner" for state, where in found.items() if not owners.get(state)] + [
+        f"the owner of {state} owns nothing: there is no such mutable state" for state in owners if state not in found]
 
 
 def _created_state(module: Module, names: Names) -> Iterator[tuple[str, int, str]]:

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from crt_ep.gates import kit_architecture
 
-CONFIG = json.loads(kit_architecture.CONFIG.read_text(encoding="utf-8")) | {"outside": {}, "exceptions": []}  # the planted trees use none of either, and an unused entry is an error
+CONFIG = json.loads(kit_architecture.CONFIG.read_text(encoding="utf-8")) | {"outside": {}, "exceptions": [], "state_owners": {}}  # the planted trees use none of either, and an unused entry is an error
 PORTS_SEE_USE_CASES = CONFIG["layers"] | {"application.ports": ["domain", "shared", "application.index", "application.queries"]}  # a looser table, so that a re-export has a way to take
 SKELETON = [path.relative_to(kit_architecture.PACKAGE).as_posix() for path in kit_architecture.PACKAGE.rglob("__init__.py")]
 
@@ -231,6 +231,7 @@ def test_mutable_module_state_needs_an_owner():
         only({"application/index/scan.py": text}, f"mutable module state application.index.scan:{name} has no owner")
         clean({"application/index/scan.py": text}, state_owners={f"application.index.scan:{name}": "the coordinator, dropped at every refresh"})
         only({"application/index/scan.py": text}, "has no owner", state_owners={f"application.index.scan:{name}": ""})
+    only({}, "the owner of application.index.scan:_GONE owns nothing", state_owners={"application.index.scan:_GONE": "nobody"})
 
 
 def test_state_written_from_another_module():
@@ -472,7 +473,7 @@ def test_the_command_fails_on_an_error_and_passes_on_a_warning():
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.touch()
         real = json.loads(kit_architecture.CONFIG.read_text(encoding="utf-8"))
-        (Path(temp) / "kit-architecture.json").write_text(json.dumps(real | {"exceptions": []}), encoding="utf-8")
+        (Path(temp) / "kit-architecture.json").write_text(json.dumps(real | {"exceptions": [], "state_owners": {}}), encoding="utf-8")
         for name in ["gates/import_graph.py", "gates/kit_architecture.py"]:
             (Path(temp) / "crt_ep" / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(kit_architecture.PACKAGE / name, Path(temp) / "crt_ep" / name)

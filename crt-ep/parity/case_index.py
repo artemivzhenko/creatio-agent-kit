@@ -59,6 +59,11 @@ class Current:
                 row["unreadable"] += sum((WS / "packages" / row["name"] / file.split(":")[0]).is_file() for file in refused.values())
         return rows
 
+    def without_label(self, said: list[str]) -> list[str]:
+        """The answers after the file is mended; no other file of the workspaces has the label."""
+        self.named["the label of a mended file, in an answer"] += sum(text.count(CP1251) for text in said)
+        return [text.replace(CP1251, "") for text in said]
+
 
 class New:
     """`crt_ep`, with the current tree behind the bridge."""
@@ -72,6 +77,9 @@ class New:
 
     def expected(self, rows, mended, refused):
         return rows
+
+    def without_label(self, said):
+        return said
 
 
 # ---------- changes ----------
@@ -262,6 +270,8 @@ def after_each_change(make, tree) -> dict:
         rows = tree.expected(tables(tree), changes.legacy.relative_to(changes.package).as_posix() if step == STEPS[-1] else "", {})
         assert rows != before, f"{step} changed nothing"
         states[step], before = rows, rows
+        said = answers(tree)
+        states[f"{step}, answers"] = tree.without_label(said) if step == STEPS[-1] else said
     if isinstance(tree, Current):  # the label lives as long as the process: the answers of the next one are meant
         tree.index.LEGACY_ENCODED.clear()
         tree.index.PackageIndex(changes.package).refresh(rebuild=True)
@@ -344,7 +354,7 @@ def two_passes(tree) -> dict:
     return {**states, "asked": made_up.asked, "only there": [tree.index.find_schema(WS, *tree.given, "UsrOnlyThere")]}
 
 
-MENDED = {"the label of a mended file": 1}
+MENDED = {"the label of a mended file": 1, "the label of a mended file, in an answer": 3}
 CASES = [
     index_case("index of the fixtures, twelve changes", partial(after_each_change, partial(fixture_workspace, WS)), MENDED),
     index_case("index of broken files", broken, {}),

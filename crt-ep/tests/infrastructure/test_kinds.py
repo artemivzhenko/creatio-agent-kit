@@ -173,6 +173,7 @@ def test_the_fields():
         package = small(temp)
         order, base = package / "Schemas/UsrOrder", package.parents[1] / ".creatio-bases/UsrPkg/UsrOrder.json"
         file = "packages/UsrPkg/Schemas/UsrOrder/descriptor.json"
+        (order / "note.xml").write_text("<a/>")
         for read, expected in (
                 (lambda: (order / "descriptor.json").read_bytes(), {"files": {file}}),
                 (lambda: (order / "descriptor.json").is_dir(), {"files": {file}}),
@@ -180,6 +181,7 @@ def test_the_fields():
                 (lambda: (order / "gone.json").exists(), {"absent": {"packages/UsrPkg/Schemas/UsrOrder/gone.json"}}),
                 (lambda: (package / "Empty").glob("*.js"), {"listed": {("packages/UsrPkg/Empty", "*.js"): ()}}),
                 (lambda: order.rglob("*.json"), {"listed": {("packages/UsrPkg/Schemas/UsrOrder", "**/*.json"): ("descriptor.json",)}}),
+                (lambda: (package / "Schemas").glob("*/*.xml"), {"listed": {("packages/UsrPkg/Schemas", "*/*.xml"): ("UsrOrder/note.xml",)}}),
                 (lambda: (package / "Schemas").iterdir(), {"listed": {("packages/UsrPkg/Schemas", "*"): ("UsrOrder", "UsrOrderPage")}}),
                 (lambda: (package / "NoData").glob("*"), {"absent": {"packages/UsrPkg/NoData"}}),
                 (lambda: package.parents[1].iterdir(), {"listed": {("", "*"): ("packages",)}}),  # the workspace folder itself is inside
@@ -207,6 +209,37 @@ def test_look_ups_with_their_misses():
         found, inputs = kinds.object_named(str(package), "UsrOrder", "")
         assert found == ("UsrOrder", hit.uid) and inputs.lookups == {("usrorder", "EntitySchemaManager"): (hit,)}
         assert kinds.object_named(str(package), "UsrGhost", "")[0] == ("UsrGhost", None)
+        layer = package.parent / "UsrPkg2/Schemas/UsrOrder/descriptor.json"
+        layer.parent.mkdir(parents=True)
+        layer.write_text(json.dumps({"Descriptor": {"UId": "own", "Name": "UsrOrder", "ManagerName": "EntitySchemaManager", "ExtendParent": True, "Parent": {"UId": hit.uid}}}))
+        assert written(package, lambda: OldWorkspace(package).find("own")).lookups == {
+            ("own", None): (kinds.Hit("UsrPkg2/Schemas/UsrOrder", "UsrOrder", "own", hit.uid, hit.manager),)}
+
+
+def test_a_scan_that_stops_makes_the_item_incomplete():
+    with tempfile.TemporaryDirectory() as temp:
+        workspace = fixture_workspace(Path(temp).resolve() / "ws")
+        calls = dict(items(workspace))
+        broken = workspace / "packages/UsrOther/Schemas/UsrBroken/descriptor.json"
+        broken.parent.mkdir(parents=True)
+        whole = {}
+        for text in ("{}", '{"Descriptor": {}}', "{}"):
+            broken.write_text(text)
+            for label in ("objects_UsrPkg/UsrOrder", "process_UsrPkg/UsrDeleteOldLogs_Process"):
+                OldWorkspace.forget(workspace / "packages")
+                item, inputs = calls[label]()
+                assert inputs.complete == (text == "{}") == (not item.edges_error), (label, text, item.edges_error)
+                if inputs.complete:
+                    assert whole.setdefault(label, (item, inputs)) == (item, inputs)
+
+
+def test_a_look_up_in_another_workspace_makes_the_item_incomplete():
+    with tempfile.TemporaryDirectory() as temp:
+        package = small(Path(temp) / "one")
+        for same in (package, package / "../UsrPkg", package.parent / "UsrOther"):
+            assert written(package, lambda: OldWorkspace(same).find("UsrOrder")).complete, same
+        for other in (small(Path(temp) / "two"), small(package.parents[1] / "nested")):
+            assert not written(package, lambda: OldWorkspace(other).find("UsrOrder")).complete, other
 
 
 def test_what_cannot_be_written_down_is_said():

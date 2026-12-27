@@ -91,7 +91,7 @@ Inside `infrastructure` one adapter does not import another: `files`, `index` an
    is it refactored. Never both in one commit. A module that mixes the model with files **lands in `infrastructure`**; its model is then taken out
    into `domain`. So the domain never holds mixed code, not even for a day.
 2. **The current tree is frozen.** Only a defect that blocks live work is fixed there, and the same fix lands here.
-3. **The dependency rule is a test from the first file.** It has no list of tolerated old violations. The one temporary exception is named below.
+3. **The dependency rule is a test from the first file.** It has no list of tolerated old violations. The temporary ones are named, each with the card that removes it.
 4. **Correct before fast.** No optimisation may change the meaning, the completeness or the trustworthiness of an answer. An
    uncertain dependency is shown as uncertain, never dropped.
 5. **No features.** A new capability waits until the new server is connected.
@@ -313,6 +313,21 @@ Then the owner connects the new server and disconnects the old one. That is the 
 Nothing of it is built now, but no contract may block it. A node is an opaque identity, not a schema name: a column, a method or an event
 can be one later. An edge carries its kind and its data, and two edges between the same nodes are allowed. A reader asks for edges by kind.
 A test in the graph module uses nodes that are not schemas.
+
+## Git
+
+Decided by the owner on 2026-12-28. It holds from the first tool that writes into a project; stage 1 connects none.
+
+| What the tool does | Git |
+|---|---|
+| reads, searches, answers, refreshes the index | not needed; the answers are the same without it |
+| writes into a project | **required**. Without a repository the tool refuses, writes nothing and says what to do |
+| writes into a file that has changes nobody committed | it stops, names the files and goes on only after the user has said yes |
+
+- **What it is for:** the way back after a bad or a cut-off save, the exact list of what changed, and other people's work kept safe. The platform has no undo of its own.
+- **The platform only reads git.** It never commits, stages, stashes, switches a branch or resets. The user does.
+- **The index does not ask git what changed.** Git compares with a commit, the index with what it read last: a file edited twice without a commit looks the same to git both times. Git also does not know what depends on a file.
+  Comparing the content costs as much: 0.6 s for the 7,098 files of the largest local project, `git status` 0.8 s, reading everything again 10.5 s (2026-12-28, the files already in the memory of the system).
 
 ## After stage 1
 

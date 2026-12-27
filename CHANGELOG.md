@@ -5,6 +5,7 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- Checkpoint B of `crt-ep`: an item is no longer called complete when the scan of the workspace stopped or a look-up went to another workspace; the architecture check refuses an owner of state that does not exist; parity compares the answers of the index after every change.
 - S73-T07 makes SQL script lookup return all logical UIds in `crt-ep`, refuses saves and previews after an interrupted write, and skips server checks without MCP 2.0 or newer.
 - S72-T04 copies the workspace index into `crt-ep` (run 1): the store, the scan, the site and installation passes and the answers of `find_schema`, `find_text`, `lookups` and `index_workspace`, equal to the
   current tree's table by table after every kind of change. It keeps a store of its own, `.creatio-index/crt-ep.sqlite`. Schemas are still read by the current tree, through one file that reports what every item
