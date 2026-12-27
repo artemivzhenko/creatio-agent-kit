@@ -13,6 +13,7 @@ from pathlib import Path
 from case_knowledge import next_page
 from run import Case, TREES
 
+HAS_MCP = find_spec("mcp") and find_spec("mcp.server") and find_spec("mcp.server.mcpserver")
 ROOT = TREES["current"].parents[1]
 ID = "Backend/C#/HowToRunBackgroundTask"
 QUESTIONS = [("recipe", given) for given in (
@@ -90,8 +91,8 @@ async def ask(server, file_of):
     return tools, answers
 
 
-if find_spec("mcp"):
+if HAS_MCP:
     CASES = [Case("servers through the protocol", current, new)]
 else:
-    print("skipped servers through the protocol: needs mcp")
+    print("skipped servers through the protocol: needs mcp 2.0 or newer")
     CASES = []

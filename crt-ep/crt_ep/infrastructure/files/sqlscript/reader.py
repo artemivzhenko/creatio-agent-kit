@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from crt_ep.domain.schema.identity import resolve
+from crt_ep.domain.schema.model import identity_of
 from crt_ep.domain.sqlscript.model import SqlScript
 from crt_ep.infrastructure.files.files import TextFile
 from crt_ep.infrastructure.files.formats import JSON, TEXT
@@ -43,11 +45,11 @@ def read_scripts(package: Path) -> list[Stored]:
     return [read_script(package, path.parent.name) for path in sorted((Path(package) / "SqlScripts").glob("*/descriptor.json"))]
 
 
-def script_uid(packages: Path, name: str) -> str | None:
-    """The UId of a script by its name, from the first package of the folder that has it."""
-    for path in sorted(Path(packages).glob(f"*/{_folder(name)}/descriptor.json")):
-        return SqlScript(name, read_own_descriptor(path.parents[2], f"{_folder(name)}/descriptor.json", "SqlScript", {}), "").uid
-    return None
+def script_uids(packages: Path, name: str) -> list[str]:
+    """All logical UIds for a script name across packages, in sorted order."""
+    relative = f"{_folder(name)}/descriptor.json"
+    return resolve(name, (identity_of(read_own_descriptor(path.parents[2], relative, "SqlScript", {}))
+                          for path in Path(packages).glob(f"*/{relative}")))
 
 
 def _folder(name: str) -> str:

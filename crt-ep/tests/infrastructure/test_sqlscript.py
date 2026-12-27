@@ -8,7 +8,7 @@ from crt_ep.domain.schema.rules import Problem, errors
 from crt_ep.domain.sqlscript import model
 from crt_ep.domain.sqlscript.rules import check
 from crt_ep.infrastructure.files.files import read_text
-from crt_ep.infrastructure.files.sqlscript.reader import read_script, read_scripts, script_uid, stored_script
+from crt_ep.infrastructure.files.sqlscript.reader import read_script, read_scripts, script_uids, stored_script
 from crt_ep.interfaces.text.sqlscript import describe
 
 FIXTURES = Path(__file__).resolve().parents[3] / "creatio-knowledge-base" / "no-code" / "tools" / "sqlscripts" / "tests" / "fixtures"
@@ -63,9 +63,10 @@ def test_create_and_change():
             raise AssertionError("created over an existing script")
 
         label = "UsrFnShipmentLabelPostgreSql"
-        assert script_uid(package.parent, label) == read_script(package, label).model.uid and script_uid(package.parent, "NoSuchScript") is None
+        assert script_uids(package.parent, label) == [read_script(package, label).model.uid] and script_uids(package.parent, "NoSuchScript") == []
         stored = read_script(package, "UsrDemoPostgreSql")
-        model.add_dependency(stored.model, label, script_uid(package.parent, label))
+        uid, = script_uids(package.parent, label)
+        model.add_dependency(stored.model, label, uid)
         stored.save(NOW)
         stored = read_script(package, "UsrDemoPostgreSql")
         assert stored.model.install_type == "after-data" and [needed.name for needed in stored.model.depends_on] == [label]

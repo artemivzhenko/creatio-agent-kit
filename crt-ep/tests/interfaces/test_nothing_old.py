@@ -16,6 +16,7 @@ from pathlib import Path
 
 from crt_ep.interfaces.actions import contexts
 
+HAS_MCP = find_spec("mcp") and find_spec("mcp.server") and find_spec("mcp.server.mcpserver")
 ROOT = Path(__file__).resolve().parents[2]
 OLD = ROOT.parent / "creatio-knowledge-base"
 OLD_SOURCES = [path for path in OLD.rglob("*.py") if ".venv" not in path.parts]
@@ -118,8 +119,8 @@ def test_a_planted_tool_is_found():
 if __name__ == "__main__":
     for name, test in list(globals().items()):
         if name.startswith("test_"):
-            if find_spec("mcp"):
+            if HAS_MCP:
                 test()
                 print("ok", name)
             else:
-                print(f"skipped {name}: needs mcp")
+                print(f"skipped {name}: needs mcp 2.0 or newer")

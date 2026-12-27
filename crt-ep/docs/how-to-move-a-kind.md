@@ -106,11 +106,16 @@ for a dry run or the package-relative paths from `opened.save(now)`. Both call `
 against the original with `check_uid_unchanged`. A new model has no original.
 
 The facts are plain data the use case got from the index, a site or another reader: the parent's tree, `{object: columns}`, `{uid: name}`. Where the old class did
-`self.workspace.find(...)`, the new function has an argument. When a change needs a UId of another schema, the use case finds it first: compare `script_uid` and `add_dependency`.
+`self.workspace.find(...)`, the new function has an argument. When a change needs a UId of another schema, the use case finds it first: `script_uids(packages, name)` reads every matching descriptor and raises if any is unreadable.
+It returns sorted, distinct logical UIds. Two layers of one schema are one logical UId and cause no ambiguity.
+The caller decides. An empty list is a miss, one UId goes to `add_dependency`, and with several the caller asks and writes nothing.
 
 A **`ValueError`** says that the caller asked for something that does not exist: an unknown engine, a bad name. The model stays as it was. A **`Problem`** says that the model as it stands
 breaks a rule, whoever made it so; an advisory one stops nothing. **`UnreadableFile`** names a file that cannot be read whole. A new model whose folder is there already is a `FileExistsError`. **`RefusedSave`** names a file a save would harm, also one that
 is not on disk any more as it was read; nothing was written. An `OSError` from a save that stopped between two files says which are written; save the same `Stored` again and the rest follows.
+
+If the process stops between replacements, the next dry run or save detects a leftover `.saving` file and refuses to proceed.
+Reading still works. The interruption is found, not repaired: compare the pending file with the one it was meant for, then put it in its place or delete it. After the last replacement there is nothing to find because nothing is missing.
 
 ### 6. Names of other schemas in the words?
 

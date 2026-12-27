@@ -2,7 +2,6 @@
 
 import ast
 import asyncio
-import importlib.util
 import io
 import json
 import os
@@ -12,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
+from importlib.util import find_spec
 from inspect import isfunction
 from pathlib import Path
 from unittest.mock import patch
@@ -21,7 +21,8 @@ from crt_ep.interfaces import actions
 from crt_ep.interfaces.cli import __main__ as cli
 from crt_ep.interfaces.text import knowledge as text
 
-if importlib.util.find_spec("mcp"):
+HAS_MCP = find_spec("mcp") and find_spec("mcp.server") and find_spec("mcp.server.mcpserver")
+if HAS_MCP:
     from mcp import Client
     from crt_ep.interfaces.mcp import __main__ as mcp
 
@@ -34,9 +35,9 @@ ID = "Backend/C#/HowToRunBackgroundTask"
 def needs_mcp(test):
     """Without the package `mcp` the test says so and passes."""
     def skipped():
-        print(f"skipped {test.__name__}: needs mcp")
+        print(f"skipped {test.__name__}: needs mcp 2.0 or newer")
         return "skipped"
-    return test if importlib.util.find_spec("mcp") else skipped
+    return test if HAS_MCP else skipped
 
 
 def command(*argv, contexts=lambda: CONTEXTS):
@@ -266,10 +267,26 @@ def test_the_help_names_the_commands():
 
 def test_a_folder_that_is_no_knowledge_base_stops_the_start():
     with tempfile.TemporaryDirectory() as folder:
-        for door in ["cli", "mcp"] if importlib.util.find_spec("mcp") else ["cli"]:
+        for door in ["cli", "mcp"] if HAS_MCP else ["cli"]:
             done = started(door, *["knowledge", "overview"][:2 * (door == "cli")], CREATIO_KB_ROOT=folder)
             lines = done.stderr.decode().splitlines()
             assert done.returncode == 1 and not done.stdout and len(lines) == 1 and str(Path(folder).resolve()) in lines[0] and "CREATIO_KB_ROOT" in lines[0], done
+
+
+def test_an_old_mcp_skips_the_server_checks():
+    root = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory() as temp:
+        server = Path(temp) / "mcp/server"
+        server.mkdir(parents=True)
+        for folder in (server.parent, server):
+            (folder / "__init__.py").touch()
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([temp, str(root)]))
+        doors = "import runpy, sys; runpy.run_path(sys.argv[1])['test_server_search_pages']()"
+        for args, name in ((["-c", doors, __file__], "test_server_search_pages"),
+                           ([str(root / "tests/interfaces/test_nothing_old.py")], "test_the_server_uses_nothing_old"),
+                           ([str(root / "parity/run.py"), str(root / "parity/case_server.py")], "servers through the protocol")):
+            done = subprocess.run([sys.executable, *args], env=env, capture_output=True, text=True)
+            assert done.returncode == 0 and f"skipped {name}: needs mcp 2.0 or newer" in done.stdout.splitlines(), done
 
 
 def test_the_server_without_its_package_says_what_to_install():

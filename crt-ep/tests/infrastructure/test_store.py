@@ -1,6 +1,8 @@
 """What a save does to each file. Every test here guards against a loss."""
 
 import os
+import subprocess
+import sys
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -16,7 +18,7 @@ from crt_ep.infrastructure.files.formats import CAPTIONS, DIFF, JSON, TEXT, Form
 from crt_ep.infrastructure.files.package import read_package
 from crt_ep.infrastructure.files.project import read_project
 from crt_ep.infrastructure.files.schema import read_descriptor, read_schema, stored_schema
-from crt_ep.infrastructure.files.sqlscript.reader import read_script, script_uid, scripts
+from crt_ep.infrastructure.files.sqlscript.reader import read_script, script_uids, scripts
 from crt_ep.infrastructure.files.store import Part, RefusedSave, Stored, read_part
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -427,7 +429,7 @@ def test_a_descriptor_that_does_not_say_whose_it_is_makes_no_model():
         with package(TREE | {f"{FOLDER}/descriptor.json": f'{{"Descriptor": {said}}}', "descriptor.json": f'{{"Descriptor": {said}}}',
                              "SqlScripts/UsrFix/descriptor.json": f'{{"SqlScript": {said}}}'}) as folder:
             for read in (lambda: read_schema(folder, "UsrOrder", "Entity"), lambda: read_descriptor(folder, "UsrOrder"), lambda: read_package(folder),
-                         lambda: read_script(folder, "UsrFix"), lambda: script_uid(folder.parent, "UsrFix")):
+                         lambda: read_script(folder, "UsrFix"), lambda: script_uids(folder.parent, "UsrFix")):
                 refused(read, "descriptor.json", words, error=UnreadableFile)
 
 
@@ -456,6 +458,76 @@ def test_the_settings_of_a_project():
         assert read_project(folder / "a") == {"culture": "de-DE"} and read_project(folder) == {}
         for name in "bc":
             refused(lambda: read_project(folder / name), "project.json", error=UnreadableFile)
+
+
+def test_all_script_uids_across_packages():
+    relative = "SqlScripts/UsrFix/descriptor.json"
+    with package({}) as root:
+        first, last = root / "UsrOrder", root / "UsrShipment"
+        for folder, uid in ((first, "b"), (last, "a")):
+            scripts(folder).new(new_script("UsrFix", uid, "select 1")).save(NOW)
+        assert script_uids(root, "UsrFix") == ["a", "b"]
+        first = first.rename(root / "UsrStatus")
+        assert script_uids(root, "UsrFix") == ["a", "b"]
+        for folder in (first, last):
+            path = folder / relative
+            original = path.read_bytes()
+            path.write_bytes(b"{")
+            refused(lambda: script_uids(root, "UsrFix"), str(path), error=UnreadableFile)
+            path.write_bytes(original)
+        path = first / relative
+        path.write_bytes(b'{"SqlScript":{"Name":"UsrFix","UId":"a"}}')
+        assert script_uids(root, "UsrFix") == ["a"]
+        path.write_bytes(b'{"SqlScript":{"Name":"UsrFix","UId":"b","ExtendParent":true,"Parent":{"UId":"A"}}}')
+        assert script_uids(root, "UsrFix") == ["a"]
+
+
+def test_a_save_cut_off_between_replacements():
+    crash = """
+import os, sys
+from datetime import datetime, timezone
+from pathlib import Path
+from crt_ep.domain.sqlscript.model import set_install_type
+from crt_ep.infrastructure.files.sqlscript.reader import read_script
+
+replace = os.replace
+def stop(source, target):
+    replace(source, target)
+    os._exit(17)
+
+stored = read_script(Path(sys.argv[1]), "UsrFix")
+set_install_type(stored.model, "before-package")
+stored.model.body = "select 2"
+os.replace = stop
+stored.save(datetime.now(timezone.utc))
+"""
+    with package({}) as root:
+        scripts(root).new(new_script("UsrFix", "a", "select 1")).save(NOW)
+        assert subprocess.run([sys.executable, "-c", crash, str(root)]).returncode == 17
+        stored = read_script(root, "UsrFix")
+        body = "SqlScripts/UsrFix/UsrFix.sql"
+        before = content(root)
+        assert stored.model.install_type == "before-package" and stored.model.body == "select 1"
+        assert before[body + ".saving"] == b"select 2"
+        words = (body + ".saving", "save was cut off", "holds what was not written yet", "or delete it")
+        refused(lambda: stored.changes(NOW), *words)
+        stored.model.body = "select 3"
+        refused(lambda: stored.diff(NOW), *words)
+        refused(lambda: stored.save(NOW), *words)
+        assert content(root) == before
+        (root / (body + ".saving")).unlink()
+        stored.save(NOW)
+        assert (root / body).read_bytes() == b"select 3"
+
+
+def test_a_new_file_of_a_save_cut_off_is_found_too():
+    for pending in (f"{RESOURCES}/resource.uk-UA.xml.saving", f"{FOLDER}/properties.json.saving"):
+        with package(TREE | {pending: "new"}) as folder:
+            stored = read_schema(folder, "UsrOrder", "Entity")
+            set_caption(stored.model, "Orders", ["en-US"])
+            before = content(folder)
+            refused(lambda: stored.save(NOW), "save was cut off", pending)
+            assert content(folder) == before
 
 
 if __name__ == "__main__":

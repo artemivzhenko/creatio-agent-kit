@@ -62,6 +62,7 @@ class Stored[Model]:
         if now.tzinfo is None:
             raise ValueError("the time of a save needs its zone: a bare one is taken for the zone of this machine")
         files = self.files(self.model)
+        _check_pending(self.package, files.keys() | self.sources.keys())
         for path in self.sources:
             if path not in files:
                 raise RefusedSave(path, "the model has no such file any more, and a save deletes nothing")
@@ -95,7 +96,10 @@ class Stored[Model]:
 
         Every file is prepared next to its place before the first one is replaced, so what cannot be written changes nothing. A failure between
         two replacements says how far it came; the same `Stored` can be saved again and writes the rest. The descriptor goes first: it may differ
-        by its stamp alone, and that is forgotten once the other files are written."""
+        by its stamp alone, and that is forgotten once the other files are written.
+
+        A process that ends between two replacements leaves `.saving` files. The next save finds them in the folders of the model and refuses; the user
+        repairs. Not found until its folder is used again: the first culture of a schema that had none. After the last replacement nothing is missing."""
         found = dict(sorted(self.changes(now).items(), key=lambda change: change[0] != self.descriptor))
         prepared: dict[str, Path] = {}
         made: list[Path] = []
@@ -183,6 +187,14 @@ def read_own_descriptor(package: Path, path: str, key: str, sources: dict[str, T
 
 
 # ---------- writing ----------
+
+def _check_pending(package: Path, paths: set[str]) -> None:
+    """Looks into the folders and not beside each file: a file that was new in the save that was cut off, a culture for example, is not in the model."""
+    for folder in sorted({(package / path).parent for path in paths}):
+        for pending in sorted(folder.glob("*.saving")):
+            path = pending.relative_to(package).as_posix().removesuffix(".saving")
+            raise RefusedSave(path, f"a save was cut off: {path}.saving holds what was not written yet. Put it in the place of {path} or delete it")
+
 
 def _check_uid(path: str, source: TextFile, part: Part) -> None:
     for root, fields in JSON.parse(source.text).items():

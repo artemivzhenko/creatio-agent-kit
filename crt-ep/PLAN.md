@@ -3,7 +3,7 @@
 `crt-ep` is the engineering platform for Creatio that replaces the library under this kit. It grows here, beside the current tree,
 and takes the code over block by block. The Python package is `crt_ep`.
 
-Status, 2026-12-27: steps 0 and 1 stand and checkpoint A is passed; the port of the schemas (S73-T05), the tightened check (S73-T06) the knowledge layer (S76-T01) and the two doors, command line and server (S76-T02), stand on them. The server is connected nowhere. Step 2, the index copied behind the bridge (S72-T04 run 1), stands as well: equal to the current tree's on the fixtures and on eleven real workspaces. Next is checkpoint B.
+Status, 2026-12-27: steps 0 and 1 stand and checkpoint A is passed; the port of the schemas (S73-T05), the tightened check (S73-T06), the knowledge layer (S76-T01) and the two doors, command line and server (S76-T02), stand on them. The server is connected nowhere. Step 2, the index copied behind the bridge (S72-T04 run 1), stands as well: equal to the current tree's on the fixtures and on eleven real workspaces. Next is checkpoint B.
 
 ## What stage 1 delivers
 
@@ -118,7 +118,7 @@ share a cache, because the file was opened for an earlier item. So the bridge is
 
 1. An item comes back as `(entry, inputs)`. Inputs are files read, files looked for and **absent**, folders listed, look-ups with their result
    **or their miss**, a fetched parent present or absent.
-2. No cache of results is shared between items. The price was within the noise of a full build (11.5 s against 9.9 to 12.0 s). A shared cache may
+2. No cache of results is shared between items. The price is real: on the two largest real workspaces (2026-12-27) a full build takes 19 to 24 % longer than the current tree, a refresh after one change 18 to 23 %, and most of it is this rule. A shared cache may
    return later only if it hands over the inputs together with the value.
 3. An independent test: every item is built with all caches dropped, and everything it opened must be in its record.
 4. What cannot be recorded is said: such an item is marked and computed again at every change of the workspace.
