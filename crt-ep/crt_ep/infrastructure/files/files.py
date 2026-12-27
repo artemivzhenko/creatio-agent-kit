@@ -24,7 +24,12 @@ class TextFile:
 
 
 def read_text(path: Path) -> TextFile:
-    raw, encoding = Path(path).read_bytes(), "utf-8"
+    return decode_text(Path(path).read_bytes(), path)
+
+
+def decode_text(raw: bytes, path: Path) -> TextFile:
+    """`read_text` for bytes already in hand: a search looks at them first and leaves binary files alone."""
+    encoding = "utf-8"
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):  # cp1251 would take every byte of it and make letters of the BOM
         raise UnreadableFile(Path(path), "UTF-16; the platform reads UTF-8")
     try:

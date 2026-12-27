@@ -1,0 +1,102 @@
+"""The shadow run on fixtures:  python tests/test_shadow.py"""
+
+import json
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+from unittest.mock import patch
+
+PARITY = Path(__file__).resolve().parents[1] / "parity"
+sys.path.append(str(PARITY))
+
+import shadow  # noqa: E402
+from shadow import TABLES, compared  # noqa: E402
+from workspaces import break_files, fixture_workspace  # noqa: E402
+
+
+def run(*arguments):
+    done = subprocess.run([sys.executable, str(PARITY / "shadow.py"), *map(str, arguments)], capture_output=True, text=True, encoding="utf-8")
+    return done.returncode, done.stdout + done.stderr
+
+
+def small_workspace(target):
+    return fixture_workspace(target, "objects_UsrPkg", "pages_UsrPkg")
+
+
+def test_two_workspaces_are_equal_and_no_name_is_said():
+    with tempfile.TemporaryDirectory() as temp:
+        whole, broken = small_workspace(Path(temp) / "UsrSecretOne"), fixture_workspace(Path(temp) / "UsrSecretTwo")
+        break_files(broken)
+        script = sorted(broken.glob("packages/sqlscripts_UsrPkg/SqlScripts/*/*.sql"))[0]
+        strings = sorted(broken.glob("packages/objects_UsrPkg/Resources/*/resource.en-US.xml"))[0].with_name("resource.mk-MK.xml")
+        strings.write_text("<Resources />", encoding="utf-8")
+        for path in (script, strings):  # the current tree counts the culture of the second as empty, the copy does not count it
+            path.write_bytes(path.read_bytes().decode("utf-8-sig").encode("utf-16"))
+        before = {path: path.stat().st_mtime_ns for path in Path(temp).rglob("*")}
+        code, out = run(whole, broken)
+        assert code == 0 and "equal: 2 of 2" in out and out.count("unchanged") == 2, out
+        assert out.count("differ: 0") == 2 * len(TABLES) and "nodes" in out and out.count("for a file the platform refuses") == 1, out
+        assert "Usr" not in out and temp not in out and before == {path: path.stat().st_mtime_ns for path in Path(temp).rglob("*")}, out
+
+
+def rows(**changed):
+    """The tables of a store with one item."""
+    node = {"package": "UsrPkg", "name": "UsrOrder", "entry": json.dumps({"kind": "object", **changed})}
+    return {table: Counter() for table in TABLES} | {"packages": Counter([json.dumps({"name": "UsrPkg", "unreadable": int("error" in changed)})]), "nodes": Counter([json.dumps(node)])}
+
+
+def test_a_difference_is_counted_and_only_a_refused_file_is_a_reason():
+    assert compared(rows(), rows())["nodes"] == (1, 0, 0)
+    assert compared(rows(), rows(caption="x"))["nodes"] == (1, 0, 2)
+    refused = compared(rows(), rows(error="Schemas/UsrOrder/x.sql: UTF-16; the platform reads UTF-8"))
+    assert refused["nodes"] == (1, 2, 0) and refused["packages"] == (1, 0, 0), refused
+    assert compared(rows(), rows(error="ValueError: x"))["nodes"] == (1, 0, 2)
+    assert compared(rows(error="x (raised at index.py:7)"), rows(error="x (raised at index.py:91)"))["nodes"] == (1, 0, 0)
+    assert compared(rows(error="x (raised at files.py:7)"), rows(error="x (raised at files.py:91)"))["nodes"] == (1, 0, 2)
+
+
+def test_the_cultures_of_a_package_are_read_from_both_places():
+    def packages(cultures, head):
+        with tempfile.TemporaryDirectory() as temp:
+            connection = sqlite3.connect(Path(temp) / "store.sqlite")
+            for table in TABLES:
+                connection.execute(f"create table {table} (name, cultures, head)")
+            connection.execute("insert into packages values ('UsrPkg', ?, ?)", (json.dumps(cultures), json.dumps({"cultures": head, "built": "now", "seconds": 1})))
+            connection.commit()
+            connection.close()
+            return shadow.rows_of(Path(temp) / "store.sqlite")["packages"]
+    one = packages({"en-US": 2, "mk-MK": 0}, {"en-US": 2, "mk-MK": 0})
+    assert one == packages({"en-US": 2}, {"en-US": 2}) and one != packages({"en-US": 3}, {"en-US": 2}) and one != packages({"en-US": 2}, {"en-US": 3})
+
+
+def test_a_failure_names_no_path():
+    with tempfile.TemporaryDirectory() as temp:
+        code, out = run(Path(temp) / "UsrSecret")
+        assert code == 1 and "the current side failed: FileNotFoundError" in out and "UsrSecret" not in out, out
+        code, out = run("--measure", Path(temp) / "UsrSecret")
+        assert code == 1 and "  failed: FileNotFoundError" in out and "UsrSecret" not in out and temp not in out, out
+    said = subprocess.CompletedProcess([], 1, "", "Traceback\nValueError: two lines\nUsrSecret")
+    with patch.object(shadow.subprocess, "run", return_value=said):
+        try:
+            shadow.side("new", False, "built", "", "")
+        except SystemExit as stop:
+            assert str(stop) == "the new side failed: ?", stop
+
+
+def test_the_baseline_leaves_the_workspace_alone():
+    with tempfile.TemporaryDirectory() as temp:
+        workspace = small_workspace(Path(temp) / "UsrSecret") / "packages"  # a folder of packages without a workspace around it
+        before = {path: path.stat().st_mtime_ns for path in workspace.rglob("*")}
+        code, out = run("--measure", workspace)
+        assert code == 0 and all(f"  {tree}, without orjson, {what}: " in out for tree in ("current", "new") for what in ("a full build", "nothing changed", "one object changed")), out
+        assert "with orjson" in out and "Usr" not in out and before == {path: path.stat().st_mtime_ns for path in workspace.rglob("*")}, out
+
+
+if __name__ == "__main__":
+    for name, test in sorted(globals().items()):
+        if name.startswith("test_"):
+            test()
+            print("ok", name)

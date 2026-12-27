@@ -5,6 +5,9 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S72-T04 copies the workspace index into `crt-ep` (run 1): the store, the scan, the site and installation passes and the answers of `find_schema`, `find_text`, `lookups` and `index_workspace`, equal to the
+  current tree's table by table after every kind of change. It keeps a store of its own, `.creatio-index/crt-ep.sqlite`. Schemas are still read by the current tree, through one file that reports what every item
+  was read from. On purpose: an edit inside a descriptor is seen in the same process, a file in UTF-16 is an error of its item, and a file mended to UTF-8 loses its `(cp1251)`. `parity/shadow.py` compares both indexes over real workspaces. Nothing uses it yet.
 - S76-T03 keeps the search area and page size in next-page hints on the crt-ep command line and server.
 - S76-T02 gives `crt-ep` its two doors to the recipes, the code style and the platform facts: `python -m crt_ep.interfaces.cli knowledge ...` and the server `python -m crt_ep.interfaces.mcp`
   (optional dependency `mcp`), both built from one table. The server has the tools `recipe` and `code_style` of creatio-kb; a test runs it and shows that it loads, opens and starts nothing of the current tree.

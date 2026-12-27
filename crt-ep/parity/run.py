@@ -16,7 +16,8 @@ A case file has a list `CASES`:
 Both calls return bytes. Each runs in a process of its own that has only its own tree on PYTHONPATH, so a case file imports a tree
 inside the call, never at its top. The bytes must be equal. A case whose results may differ in order or in generated identifiers
 gives `facts`, a function of both results that returns the first difference in words, or "" when they say the same. `remove` names
-the RULES that take a time stamp out of both results before they are compared; a stamp no rule names is a difference.
+the RULES that take a time stamp out of both results before they are compared; a stamp no rule names is a difference. `bridged` gives the new
+side the current tree as well, behind its own: only for a case of what still reads through `crt_ep/infrastructure/legacy`.
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ class Case:
     new: Callable[[], bytes]
     facts: Callable[[bytes, bytes], str] | None = None
     remove: tuple[str, ...] = ()
+    bridged: bool = False
 
 
 def cases_of(path: Path) -> dict[str, Case]:
@@ -56,11 +58,11 @@ def cases_of(path: Path) -> dict[str, Case]:
     return named
 
 
-def run_side(side: str, path: Path, name: str) -> bytes:
+def run_side(side: str, path: Path, name: str, trees: tuple[str, ...]) -> bytes:
     """The result of one call, from a new process; its own prints do not mix with it."""
     with tempfile.TemporaryDirectory() as folder:
         result = Path(folder) / "result"
-        env = dict(os.environ, PYTHONPATH=str(TREES[side]), PYTHONUTF8="1")
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(str(TREES[tree]) for tree in trees), PYTHONUTF8="1")
         done = subprocess.run([sys.executable, __file__, "--side", side, str(path), name, str(result)], env=env, cwd=folder,
                               capture_output=True, text=True, encoding="utf-8", errors="replace")
         if done.returncode:
@@ -93,7 +95,8 @@ def main(argv: list[str]) -> int:
     for path in paths:
         for case in cases_of(path).values():
             try:
-                problem = difference(case, run_side("current", path, case.name), run_side("new", path, case.name))
+                trees = ("new", "current") if case.bridged else ("new",)
+                problem = difference(case, run_side("current", path, case.name, ("current",)), run_side("new", path, case.name, trees))
             except Exception as error:  # one broken case must not stop the others
                 problem = f"{type(error).__name__}: {error}"
             ok, fail = ok + (not problem), fail + bool(problem)

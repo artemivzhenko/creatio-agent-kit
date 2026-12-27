@@ -1,0 +1,79 @@
+"""What the index asks of the kinds of schemas: only a reader of a kind can say it.
+
+A package is its folder as text. Every answer about one item comes with the inputs it was made from.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Protocol
+
+from crt_ep.domain.schema.references import SchemaEdge
+
+
+@dataclass(frozen=True)
+class Item:
+    """One schema, SQL script or C# file. What an exception kept a reader from saying has its default."""
+    kind: str = "?"
+    caption: str = ""
+    summary: str = ""
+    parent: str | None = None
+    manager: str | None = None
+    uid: str | None = None  # lower case
+    edges: tuple[SchemaEdge, ...] | None = None  # None: the reader failed before them
+    captions: dict[str, dict | list] = field(default_factory=dict)  # `columns`, `elements`, `parameters`, `rules`
+    error: str = ""  # the item cannot be read: `<file>:<byte>: <type>: <message>`
+    edges_error: str = ""  # only the edges are lost
+    captions_error: str = ""  # only the captions are lost
+
+
+@dataclass(frozen=True)
+class Hit:
+    """A schema that a look-up found, with all a reader can take from it."""
+    path: str  # its folder, `<package>/Schemas/<folder>`
+    name: str
+    uid: str
+    base: str
+    manager: str | None
+
+
+@dataclass(frozen=True)
+class Inputs:
+    """What one answer was made from; it is computed again when any of this changed. Paths are written from the workspace folder with `/`.
+
+    Not here is what the index gives by itself: the item's own files, the names of the whole workspace, the culture, the platform version.
+    """
+    files: frozenset[str]  # opened, or asked for and there
+    folders: frozenset[str]  # asked for and there
+    absent: frozenset[str]  # asked for, opened or listed, and not there
+    listed: Mapping[tuple[str, str], tuple[str, ...]]  # (folder, pattern): the names found
+    lookups: Mapping[tuple[str, str | None], tuple[Hit, ...]]  # (name or UId in lower case, manager): every copy found; () is a miss
+    bases: Mapping[str, bool]  # the file of a fetched base: there or not. No scan covers these files: who uses this has to look at them
+    complete: bool  # False: something was read that cannot be written down here, so any change of the workspace counts
+
+
+class Kinds(Protocol):
+    def names(self) -> tuple[str, ...]:
+        """The kinds in the order they are tried: another order can give an item another kind."""
+        ...
+
+    def build_item(self, package: str, name: str, files: Iterable[str], culture: str, platform: str) -> tuple[Item, Inputs]:
+        """`files` are the item's own, from the package: an error is found again in them. A failure is in the item, never raised."""
+        ...
+
+    def object_named(self, package: str, name: str, platform: str) -> tuple[tuple[str, str | None], Inputs]:
+        """(name, UId) of the object a data binding names; a name nobody knows comes back with None."""
+        ...
+
+    def own_columns(self, package: str, name: str) -> frozenset[str]:
+        """The columns the workspace gives an object, over all its copies, without the inherited ones."""
+        ...
+
+    def stock_lookups(self, platform: str) -> frozenset[str]:
+        """The look-ups among the objects of a platform version; "" is the newest."""
+        ...
+
+    def forget(self, packages: str) -> None:
+        """Drop what is remembered of the schemas in this folder of packages."""
+        ...

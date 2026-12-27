@@ -6582,7 +6582,7 @@ def test_partial_caption_and_dependency_search():
 
     with TemporaryDirectory() as tmp:
         pkg = _captioned_page(Path(tmp))
-        with patch.object(caption_search, "captions_of", side_effect=ValueError()):
+        with patch.object(caption_search, "captions_of", side_effect=ValueError):  # the class: one error object would keep its traceback, and with it the store, open
             text = caption_search.resolve_caption(pkg, "UsrName", culture="all")
             assert "UsrOrder.UsrName" in text
             _partial_tail(text, "UsrOrder")

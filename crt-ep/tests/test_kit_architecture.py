@@ -10,7 +10,7 @@ from pathlib import Path
 
 from crt_ep.gates import kit_architecture
 
-CONFIG = json.loads(kit_architecture.CONFIG.read_text(encoding="utf-8")) | {"outside": {}}  # the planted trees use no package from outside, and an unused entry is an error
+CONFIG = json.loads(kit_architecture.CONFIG.read_text(encoding="utf-8")) | {"outside": {}, "exceptions": []}  # the planted trees use none of either, and an unused entry is an error
 PORTS_SEE_USE_CASES = CONFIG["layers"] | {"application.ports": ["domain", "shared", "application.index", "application.queries"]}  # a looser table, so that a re-export has a way to take
 SKELETON = [path.relative_to(kit_architecture.PACKAGE).as_posix() for path in kit_architecture.PACKAGE.rglob("__init__.py")]
 
@@ -471,7 +471,9 @@ def test_the_command_fails_on_an_error_and_passes_on_a_warning():
             marker = Path(temp) / "crt_ep" / name
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.touch()
-        for name in ["gates/import_graph.py", "gates/kit_architecture.py", "../kit-architecture.json"]:
+        real = json.loads(kit_architecture.CONFIG.read_text(encoding="utf-8"))
+        (Path(temp) / "kit-architecture.json").write_text(json.dumps(real | {"exceptions": []}), encoding="utf-8")
+        for name in ["gates/import_graph.py", "gates/kit_architecture.py"]:
             (Path(temp) / "crt_ep" / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(kit_architecture.PACKAGE / name, Path(temp) / "crt_ep" / name)
         (Path(temp) / "crt_ep/interfaces/mcp/server.py").write_text("import mcp\n", encoding="utf-8")  # what the real table allows from outside

@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Both indexes over real workspaces. Only counts and seconds are printed: no name of a schema, a package or a folder.
+
+    python crt-ep/parity/shadow.py <workspace>...             the shadow run; exit 1 when a row differs for no named reason
+    python crt-ep/parity/shadow.py --measure <workspace>...   the baseline: seconds of three builds and refreshes on each side
+
+The shadow run writes both stores into a temporary folder and looks at the path, size and time of every file of the workspace before and after,
+without `.creatio-index`, which a running server may touch. Its seconds say little: the side that runs first reads the disk. The measurement
+changes an object, so it works on a copy of the packages.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+from importlib.util import find_spec
+from pathlib import Path
+
+from run import TREES
+
+TABLES = ("packages", "nodes", "files", "edges", "refs", "captions")
+SIDES = {"current": ("current",), "new": ("new", "current")}
+REFUSED = ("UTF-16; the platform reads UTF-8", "UnicodeDecodeError")  # what an item says that is an error only here, because the platform does not read a file of it
+
+
+def side(tree: str, orjson: bool, *arguments: object) -> dict:
+    """What one side answers, from a process of its own. A failure names its type and nothing else: a message can hold a name."""
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(str(TREES[name]) for name in SIDES[tree]), PYTHONUTF8="1")
+    done = subprocess.run([sys.executable, __file__, "--side", tree, str(int(orjson)), *map(str, arguments)], env=env, capture_output=True, text=True, encoding="utf-8")
+    if done.returncode:
+        last = (done.stderr.strip().splitlines() or [""])[-1]
+        raise SystemExit(f"the {tree} side failed: {last if re.fullmatch(r'[A-Za-z]+(Error|Exception|Exit)', last) else '?'}")
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+def index_of(tree: str, db: Path):
+    """The call that refreshes a workspace into the store `db`."""
+    if tree == "new":
+        from crt_ep.infrastructure.index import index
+        from crt_ep.infrastructure.legacy import kinds
+        return lambda workspace, **given: index.index_workspace(workspace, kinds, kinds, db=db, **given)
+    from creatio_schemas.describe import index
+    index.index_path = lambda package: db
+    return index.index_workspace
+
+
+# ---------- the shadow run ----------
+
+def built(tree: str, workspace: str, db: str) -> dict:
+    refresh, started = index_of(tree, Path(db)), time.perf_counter()
+    refresh(workspace)
+    return {"seconds": time.perf_counter() - started}
+
+
+def rows_of(db: Path) -> dict[str, Counter]:
+    connection, found = sqlite3.connect(db), {}
+    for table in TABLES:
+        columns = [row[1] for row in connection.execute(f"pragma table_info({table})")]
+        found[table] = Counter()
+        for values in connection.execute(f"select * from {table}"):
+            row = dict(zip(columns, values))
+            row.pop("refreshed_at", None)
+            if "head" in row:  # a culture without a key counts as none: the current tree reads a UTF-16 file as an empty one, the copy does not read it
+                head = {key: value for key, value in json.loads(row["head"]).items() if key not in ("built", "seconds")}
+                head["cultures"], cultures = ({culture: keys for culture, keys in counts.items() if keys} for counts in (head["cultures"], json.loads(row["cultures"])))
+                row |= {"head": json.dumps(head), "cultures": json.dumps(cultures)}
+            found[table][json.dumps(row)] += 1
+    connection.close()
+    return found
+
+
+def raised_apart(row: str) -> str:
+    """Without the line of the index that raised: the two files differ in their lines."""
+    head, mark, tail = row.partition("(raised at index.py:")
+    return head + mark + tail.lstrip("0123456789") if mark else row
+
+
+def compared(current: dict[str, Counter], new: dict[str, Counter]) -> dict[str, tuple[int, int, int]]:
+    """{table: (rows, rows that differ for a named reason, rows that differ for none)}; a changed row counts on both sides."""
+    refused = Counter()  # {package: items that are an error only on the new side}
+    items, entries = set(), {}
+    for row in map(json.loads, current["nodes"]):
+        entries[row["package"], row["name"]] = json.loads(row["entry"])
+    for row in map(json.loads, new["nodes"]):
+        item, error = (row["package"], row["name"]), json.loads(row["entry"]).get("error", "")
+        if error != entries.get(item, {}).get("error", "") and any(text in error for text in REFUSED):
+            items.add(item)
+            refused[row["package"]] += "error" not in entries.get(item, {})
+    found = {}
+    for table in TABLES:
+        sides = [Counter({raised_apart(row): count for row, count in rows[table].items()}) for rows in (current, new)]
+        named, unnamed = 0, 0
+        if table == "packages":  # the number of errors follows from the items
+            sides[0] = Counter(json.dumps(row | {"unreadable": row["unreadable"] + refused[row["name"]]}) for row in map(json.loads, sides[0]))
+        for row in [*(sides[0] - sides[1]).elements(), *(sides[1] - sides[0]).elements()]:
+            about = json.loads(row)
+            if (about.get("package"), about.get("node", about.get("name"))) in items:
+                named += 1
+            else:
+                unnamed += 1
+        found[table] = (sum(new[table].values()), named, unnamed)
+    return found
+
+
+def files_of(workspace: Path) -> dict[str, tuple[int, int]]:
+    found = {}
+    for folder, folders, names in os.walk(workspace):
+        folders[:] = [name for name in folders if name != ".creatio-index"]
+        for name in names:
+            seen = os.stat(os.path.join(folder, name))
+            found[os.path.join(folder, name)] = (seen.st_size, seen.st_mtime_ns)
+    return found
+
+
+def shadow(workspace: Path) -> bool:
+    before = files_of(workspace)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+        stores = {tree: Path(temp) / tree / "store.sqlite" for tree in SIDES}
+        seconds = {tree: side(tree, False, "built", workspace, db)["seconds"] for tree, db in stores.items()}
+        tables = compared(*(rows_of(db) for db in stores.values()))
+    for table, (rows, named, unnamed) in tables.items():
+        print(f"  {table:<9} {rows:>8} rows, differ: {unnamed}" + (f", and {named} for a file the platform refuses" if named else ""))
+    print("  seconds   " + ", ".join(f"{tree} {value:.1f}" for tree, value in seconds.items()))
+    untouched = files_of(workspace) == before
+    print(f"  the workspace: {len(before)} files, {'unchanged' if untouched else 'CHANGED during the run'}")
+    return untouched and not any(unnamed for _, _, unnamed in tables.values())
+
+
+# ---------- the baseline ----------
+
+def timed(tree: str, workspace: str, db: str) -> dict:
+    refresh, found = index_of(tree, Path(db)), {"a full build": [], "nothing changed": [], "one object changed": []}
+    refresh(workspace)  # the files are in the memory of the system, for every number alike
+    changed = next(path for path in sorted(Path(workspace).glob("packages/*/Schemas/*/metadata.json"))
+                   if b"EntitySchemaManager" in path.with_name("descriptor.json").read_bytes())
+    for _ in range(3):
+        for what, given in (("a full build", {"rebuild": True}), ("nothing changed", {}), ("one object changed", {})):
+            if what == "one object changed":
+                changed.write_bytes(changed.read_bytes() + b"\n")
+            started = time.perf_counter()
+            refresh(workspace, **given)
+            found[what].append(time.perf_counter() - started)
+    return found
+
+
+def measure(workspace: Path) -> bool:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+        for tree in SIDES:
+            for orjson in (False, True):
+                if orjson and not find_spec("orjson"):
+                    print(f"  {tree}, with orjson: not measured, this Python has none")
+                    continue
+                copy = Path(temp) / f"{tree}-{orjson}"
+                packages = workspace / "packages"
+                shutil.copytree(packages if packages.is_dir() else workspace, copy / "packages", ignore=shutil.ignore_patterns(".git", "bin", "obj", "node_modules"))
+                if (workspace / "project.json").is_file():
+                    shutil.copy2(workspace / "project.json", copy / "project.json")
+                for what, seconds in side(tree, orjson, "timed", copy, copy / "store/store.sqlite").items():
+                    print(f"  {tree}, {'with' if orjson else 'without'} orjson, {what}: " + ", ".join(f"{value:.3f}" for value in seconds) + " s", flush=True)
+    return True
+
+
+def main(arguments: list[str]) -> int:
+    if arguments[:1] == ["--side"]:
+        tree, orjson, what, workspace, db = arguments[1:]
+        if orjson == "0":
+            sys.modules["orjson"] = None
+        try:
+            print(json.dumps({"built": built, "timed": timed}[what](tree, workspace, db)))
+        except Exception as error:  # noqa: BLE001 - its message can hold a name
+            print(type(error).__name__, file=sys.stderr)
+            return 1
+        return 0
+    run = measure if arguments[:1] == ["--measure"] else shadow
+    workspaces = arguments[run is measure:]
+    if not workspaces:
+        raise SystemExit(__doc__)
+    good = 0
+    for number, workspace in enumerate(workspaces, 1):
+        print(f"workspace {number} of {len(workspaces)}", flush=True)
+        try:
+            good += run(Path(workspace).resolve())
+        except Exception as error:  # noqa: BLE001 - its message can hold a path
+            print(f"  failed: {type(error).__name__}")
+    print(f"{'measured' if run is measure else 'equal'}: {good} of {len(workspaces)}")
+    return 0 if good == len(workspaces) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

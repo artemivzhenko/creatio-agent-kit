@@ -1,0 +1,358 @@
+"""The index of a workspace: the store table by table, and the answers read from it.
+
+Each side works on a copy of its own under the same relative path, `ws`: an absolute path is cut in the middle by an answer. Every file a change
+writes gets the next second as its time, so the tables hold the same times without a rule."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sqlite3
+import sys
+import uuid
+from collections import Counter
+from functools import partial
+from pathlib import Path
+
+from run import TREES, Case
+from workspaces import BROKEN_AT, break_files, fixture_workspace
+
+TRAINING = TREES["current"].parents[4] / "training-ground"
+WS = Path("ws")
+TABLES = ("packages", "nodes", "files", "edges", "refs", "captions")
+PASSES = ("site_columns", "site_schemas", "platform_captions")
+TYPE = re.compile(r"\b(?:class|interface|struct|enum|record)\s+(\w+)")
+TEXT_COLUMN = "8b3f29bb-ea14-4ce5-a5c5-293a929b6ba2"
+CP1251 = " (cp1251)"
+CHANGING = {  # what differs without a meaning -> what stands there on both sides; each is counted, and the counts are compared as well
+    "store": (re.compile(r"\b(?:index|crt-ep)\.sqlite\b"), "<store>"), "log": (re.compile(r"\b(?:crt-ep-)?errors\.log\b(?!:)"), "<log>"),
+    "raised in the index": (re.compile(r"\(raised at index\.py:\d+\)"), "(raised)"), "seconds": (re.compile(r"\bin [\d.]+ s\b"), "in <s>"),
+    "built": (re.compile(r"\bbuilt \d\S+"), "built <at>"), "size": (re.compile(r"<store>: \d+ KB"), "<store>: <n> KB"),
+    "time of a pass": (re.compile(r"\d{4}-\d\d-\d\dT[\d:]+Z"), "<at>"), "day of a pass": (re.compile(r"(?<=[( ])\d{4}-\d\d-\d\d(?=\))"), "<day>")}
+
+
+class Current:
+    """The current tree."""
+
+    def __init__(self):
+        sys.modules["orjson"] = None  # its errors have other words than those of `json`, which `crt_ep` reads with
+        from creatio_schemas import environment
+        from creatio_schemas.describe import index
+        self.index, self.environment, self.given, self.sites = index, environment, (), ()
+        self.named = Counter()  # {a difference on purpose: how many}
+
+    def expected(self, rows: list[dict], mended: str, refused: dict[str, str]) -> list[dict]:
+        """The rows of a state as they should be: a mended file has no label any more, and a file in UTF-16 is an error and not cp1251."""
+        for row in rows:
+            entry = json.loads(row["entry"]) if "entry" in row else {}
+            if entry and row["name"] in (mended, *refused) and entry["summary"].endswith(CP1251):
+                entry["summary"] = row["summary"] = entry["summary"].removesuffix(CP1251)
+                self.named["the label of a mended file" if row["name"] == mended else "UTF-16 is not cp1251"] += 1
+            if entry and row["name"] in refused:
+                entry["error"] = refused[row["name"]]
+                self.named["UTF-16 is an error"] += 1
+            if "entry" in row:
+                row["entry"] = json.dumps(entry, ensure_ascii=False)
+            if "unreadable" in row:
+                row["unreadable"] += sum((WS / "packages" / row["name"] / file.split(":")[0]).is_file() for file in refused.values())
+        return rows
+
+
+class New:
+    """`crt_ep`, with the current tree behind the bridge."""
+
+    def __init__(self):
+        sys.modules["orjson"] = None
+        from creatio_schemas import environment
+        from crt_ep.infrastructure.index import index
+        from crt_ep.infrastructure.legacy import kinds
+        self.index, self.environment, self.given, self.sites = index, environment, (kinds,), (kinds,)
+
+    def expected(self, rows, mended, refused):
+        return rows
+
+
+# ---------- changes ----------
+
+class Changes:
+    """What happens to a workspace between two refreshes. A name is a step; it changes files and nothing else."""
+
+    def __init__(self):
+        self.packages, self.second = WS / "packages", 1_800_000_000
+        objects = [folder for folder in sorted(self.packages.glob("*/Schemas/*")) if self.is_own_object(folder)]
+        self.object = next(folder for folder in objects if list(folder.parents[1].glob(f"Resources/{folder.name}.*")))
+        self.victim = next(folder for folder in objects if folder != self.object)
+        self.package = self.object.parents[1]
+        self.next = next(folder for folder in sorted(self.packages.iterdir()) if folder != self.package and (folder / "descriptor.json").is_file())
+        self.renamed = self.package / "Schemas/UsrRenamedOne"
+        self.legacy = self.package / "Files/cs/UsrLegacyNote.cs"
+
+    @staticmethod
+    def says(folder: Path) -> dict:
+        return json.loads((folder / "descriptor.json").read_text(encoding="utf-8-sig"))["Descriptor"]
+
+    def is_own_object(self, folder: Path) -> bool:
+        if not (folder / "metadata.json").is_file() or not (folder / "descriptor.json").is_file():
+            return False
+        return self.says(folder).get("ManagerName") == "EntitySchemaManager" and not self.says(folder).get("ExtendParent")
+
+    def write(self, path: Path, content: bytes) -> None:
+        self.second += 1
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        os.utime(path, ns=(self.second * 10**9,) * 2)
+
+    def copy_object(self, name: str, uid: str) -> None:
+        old = self.object.name
+        for folder in (self.object, *sorted(self.package.glob(f"Resources/{old}.*"))):
+            for file in sorted(path for path in folder.rglob("*") if path.is_file()):
+                text = re.sub(rf"\b{old}\b", name, file.read_bytes().decode()).replace(self.says(self.object)["UId"], uid)
+                self.write(self.package / file.relative_to(self.package).as_posix().replace(old, name), text.encode())
+
+    def a_schema_added(self):
+        self.copy_object("UsrAddedOne", uid("added"))
+
+    def a_schema_removed(self):
+        shutil.rmtree(self.victim)
+
+    def a_schema_renamed(self):
+        self.copy_object(self.renamed.name, self.says(self.object)["UId"])
+        for folder in (self.object, *self.package.glob(f"Resources/{self.object.name}.*")):
+            shutil.rmtree(folder)
+
+    def a_column_added(self):
+        path = self.renamed / "metadata.json"
+        text = path.read_bytes().decode("utf-8-sig")
+        column = {"UId": uid("column"), "A2": "UsrNewColumn", "S2": TEXT_COLUMN}
+        if text.startswith("{"):
+            tree = json.loads(text)
+            tree["MetaData"]["Schema"].setdefault("D2", []).append(column)
+            text = json.dumps(tree, indent=2)
+        else:
+            text = text.rstrip() + "\r\n+ MetaData.Schema.D2 " + json.dumps(column, indent=2).replace("\n", "\r\n")
+        self.write(path, text.encode())
+
+    def a_binding_emptied(self):
+        self.write(sorted(self.packages.glob("*/Data/*/data.json"))[0], b"")
+
+    def a_type_renamed(self):
+        files = [*sorted(self.packages.glob("*/Files/**/*.cs")), *sorted(self.packages.glob("*/Schemas/*/*.cs"))]
+        path = next(path for path in files if TYPE.search(path.read_text(encoding="utf-8-sig")))
+        text = path.read_bytes().decode()
+        self.write(path, re.sub(rf"\b{TYPE.search(text)[1]}\b", "UsrRenamedType", text).encode())
+
+    def a_layer_added(self):
+        base, folder = self.says(self.renamed), self.next / "Schemas" / self.renamed.name
+        says = {**base, "UId": uid("layer"), "ExtendParent": True, "Parent": {"UId": base["UId"], "Name": base["Name"]}}
+        self.write(folder / "descriptor.json", json.dumps({"Descriptor": says}).encode())
+        self.write(folder / "metadata.json", b"+ MetaData.Schema.D2 " + json.dumps({"UId": uid("next column"), "A2": "UsrLayerColumn", "S2": TEXT_COLUMN}).encode())
+
+    def a_culture_added(self):
+        """It has more keys than en-US, so every caption of the package is read again in it."""
+        for path in sorted(self.package.glob("Resources/*/resource.en-US.xml")):
+            text = path.read_bytes().decode().replace("en-US", "uk-UA").replace("</Items>", '<Item Name="UsrMore.Caption" Value="More" /></Items>', 1)
+            self.write(path.with_name("resource.uk-UA.xml"), text.encode())
+
+    def a_file_broken(self):
+        self.kept = (self.renamed / "metadata.json").read_bytes()
+        self.write(self.renamed / "metadata.json", self.kept[:200])
+
+    def a_file_mended(self):
+        self.write(self.renamed / "metadata.json", self.kept)
+
+    def a_cp1251_file_added(self):
+        self.write(self.legacy, "// \u041f\u0440\u0438\u0432\u0435\u0442\npublic class UsrLegacyNote { }\n".encode("cp1251"))
+
+    def the_cp1251_file_mended(self):
+        self.write(self.legacy, self.legacy.read_bytes().decode("cp1251").encode())
+
+
+STEPS = ("a_schema_added", "a_schema_removed", "a_schema_renamed", "a_column_added", "a_binding_emptied", "a_type_renamed", "a_layer_added", "a_culture_added",
+         "a_file_broken", "a_file_mended", "a_cp1251_file_added", "the_cp1251_file_mended")
+
+
+def uid(name: str) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, name))
+
+
+# ---------- what is compared ----------
+
+def tables(tree, names=TABLES) -> list[dict]:
+    """Every row in the order it was written, with all its columns but the time of the refresh."""
+    connection = sqlite3.connect(tree.index.index_path(next((WS / "packages").iterdir())))
+    rows = []
+    for table in names:
+        found = connection.execute(f"select * from {table} order by rowid")
+        columns = [column[0] for column in found.description]
+        for values in found:
+            row = {"table": table, **dict(zip(columns, values))}
+            row.pop("refreshed_at", None)
+            if "head" in row:
+                head = json.loads(row["head"])
+                assert head.pop("built") and head.pop("seconds") >= 0
+                row["head"] = json.dumps(head, ensure_ascii=False)
+            rows.append(row)
+    connection.close()
+    return rows
+
+
+def answers(tree) -> list[str]:
+    index, given = tree.index, tree.given
+    names = sorted({folder.name for folder in WS.glob("packages/*/Schemas/*")})[::4] + ["UsrRenamedOne", "usrrenamedone", "UsrLegacyNote", "UsrNoSuch"]
+    said = [index.index_workspace(WS, *given, *tree.sites, stats=True), index.lookups(WS, *given, limit=0), index.lookups(WS, *given, limit=2, offset=1)]
+    said += [index.find_schema(WS, *given, name, limit) for name in names for limit in (0, 2)]
+    said += [index.find_text(WS, *given, pattern, kind, context, limit) for pattern, kind, context, limit in (
+        (r"Usr\w+Status", "", 1, 20), ("Caption", "resource", 0, 40), ("select", "sql", 0, 0), ("no such text", "page", 0, 40), ("no such text", "", 0, 40))]
+    read = index.Indexed(WS, *given)
+    said += [repr([one.lines(), one.lines("error"), one.lines("object")]) for one in read.indexes]
+    said.append(repr(sorted(read.referrer_counts().items())))
+    for name in names:
+        edges = [(package, kind, node, edge.line()) for package, kind, node, edge in read.dependents(name)]
+        said.append(repr([read.referrers(name), read.bindings(name), edges]))
+    return said
+
+
+def told(named: dict | None, tree, states: dict[str, list]) -> bytes:
+    """The result of a side. `named`: the differences on purpose, exactly; None where the workspace is not in git."""
+    if isinstance(tree, Current):
+        assert named is None or tree.named == named, f"on purpose: {dict(tree.named)}, expected {named}"
+    counts, text = Counter(), {}
+    for state, lines in states.items():
+        text[state] = "\n".join(line if isinstance(line, str) else json.dumps(line, ensure_ascii=False) for line in lines)
+        for label, (pattern, stays) in CHANGING.items():
+            text[state], count = pattern.subn(stays, text[state])
+            counts[label] += count
+    return json.dumps({"taken out": dict(counts), "lines": {state: len(lines) for state, lines in states.items()}, **text}).encode()
+
+
+def first_state(before: bytes, after: bytes) -> str:
+    """The first state whose results differ, and its first line that does."""
+    old, new = json.loads(before), json.loads(after)
+    print(f"{sum(old['lines'].values())} lines in {len(old['lines'])} states; taken out: {old['taken out']}")
+    for state in {**old, **new}:
+        if old.get(state) != new.get(state):
+            lines = zip(str(old.get(state)).split("\n"), str(new.get(state)).split("\n"))
+            return f"{state}: " + next((f"\n  current {a[:600]}\n  new     {b[:600]}" for a, b in lines if a != b), "one side has more lines")
+    return ""
+
+
+def index_case(name: str, part, named: dict | None = None) -> Case:
+    def side(kind):
+        tree = kind()
+        return told(named, tree, part(tree))
+    return Case(name, partial(side, Current), partial(side, New), facts=first_state, bridged=True)
+
+
+# ---------- the cases ----------
+
+def training() -> None:
+    shutil.copytree(TRAINING / "packages", WS / "packages")
+
+
+def after_each_change(make, tree) -> dict:
+    make()
+    tree.index.index_workspace(WS, *tree.given, *tree.sites)
+    changes, before = Changes(), tables(tree)
+    states = {"a full build": before, "a full build, answers": answers(tree)}
+    for step in STEPS:
+        getattr(changes, step)()
+        tree.index.index_workspace(WS, *tree.given, *tree.sites)
+        rows = tree.expected(tables(tree), changes.legacy.relative_to(changes.package).as_posix() if step == STEPS[-1] else "", {})
+        assert rows != before, f"{step} changed nothing"
+        states[step], before = rows, rows
+    if isinstance(tree, Current):  # the label lives as long as the process: the answers of the next one are meant
+        tree.index.LEGACY_ENCODED.clear()
+        tree.index.PackageIndex(changes.package).refresh(rebuild=True)
+    else:
+        tree.index.PackageIndex(changes.package, *tree.given).refresh(rebuild=True)
+    states["the last change, answers"] = answers(tree)
+    return states
+
+
+def broken(tree) -> dict:
+    fixture_workspace(WS)
+    damaged = break_files(WS)
+    assert len(damaged) == 12
+    return {"first refresh": [tree.index.index_workspace(WS, *tree.given, *tree.sites)], "tables": tables(tree), "answers": answers(tree),
+            "the broken ones": [tree.index.find_schema(WS, *tree.given, path.split("/")[2]) for path in damaged]}
+
+
+def utf_16(tree) -> dict:
+    """The reader of the current tree takes it for cp1251 and finds nothing in it; the platform does not read it."""
+    fixture_workspace(WS, "sqlscripts_UsrPkg", "describe_UsrPkg")
+    script = sorted(WS.glob("packages/sqlscripts_UsrPkg/SqlScripts/*/*.sql"))[0]
+    code = sorted(WS.glob("packages/describe_UsrPkg/Files/cs/*.cs"))[0]
+    for path in (script, code):
+        path.write_bytes(path.read_bytes().decode("utf-8-sig").encode("utf-16"))
+        os.utime(path, (BROKEN_AT, BROKEN_AT))
+    refused = {script.parent.name: f"SqlScripts/{script.parent.name}/{script.name}: UTF-16; the platform reads UTF-8",
+               f"Files/cs/{code.name}": f"Files/cs/{code.name}: UTF-16; the platform reads UTF-8"}
+    tree.index.index_workspace(WS, *tree.given, *tree.sites)
+    return {"tables": tree.expected(tables(tree), "", refused)}
+
+
+def with_a_project(tree) -> dict:
+    """The version picks the stock objects. One package is refreshed alone before the others hear of its change, and a folder lost its descriptor."""
+    fixture_workspace(WS, "describe_UsrPkg", "objects_UsrPkg", "pages_UsrPkg", "process_UsrPkg")
+    project = WS / "project.json"
+    project.write_text(json.dumps({"environment": {"platformVersion": "8.2.3"}, "culture": "uk-UA"}), encoding="utf-8")
+    index, given, states = tree.index, tree.given, {}
+    states["with the version"] = [index.index_workspace(WS, *given, *tree.sites, project=str(project)), *tables(tree), index.lookups(WS, *given, limit=0)]
+    changes = Changes()
+    changes.a_schema_renamed()
+    states["one package alone"] = [index.index_workspace(changes.package, *given, *tree.sites), *tables(tree)]
+    assert any('"touched"' in row.get("head", "") for row in states["one package alone"][1:])
+    states["and then all"] = [index.index_workspace(WS, *given, *tree.sites), *tables(tree)]
+    assert not any('"touched"' in row.get("head", "") for row in states["and then all"][1:])
+    (changes.renamed / "descriptor.json").unlink()
+    code = sorted(WS.glob("packages/*/Files/cs/*.cs"))[0]
+    states["found by"] = [index.find_schema(WS, *given, name) for name in (code.stem, code.name, f"Files/cs/{code.name}", changes.renamed.name)]
+    return states
+
+
+class MadeUpSite:
+    """The same rows for the same statement."""
+
+    def __init__(self):
+        self.asked = []
+
+    def sql(self, text: str) -> list[dict]:
+        self.asked.append(text)
+        names = re.findall(r"'(Usr\w+|Account|Contact)'", text)
+        if "information_schema" in text:
+            columns = (("Id", "uuid", None), ("UsrExtraId", "uuid", None), ("UsrLost", "character varying", "50"))
+            return [{"object": name, "column": column, "type": kind, "length": length} for name in names[:-1] for column, kind, length in columns]
+        if "with recursive" in text:
+            return [{"object": name, "key": "Columns.UsrExtra.Caption", "package": "UsrFar", "replacing": "false", "depth": "0", "caption": "Extra"} for name in names]
+        return [{"name": "UsrOnlyThere", "uid": uid("there").upper(), "manager": "EntitySchemaManager", "package": "UsrFar", "caption": ""}]
+
+
+def two_passes(tree) -> dict:
+    fixture_workspace(WS, "describe_UsrPkg", "objects_UsrPkg", "pages_UsrPkg")
+    strings = WS / "install/UsrBase/Resources/BaseEntity.Entity/resource.en-US.xml"
+    strings.parent.mkdir(parents=True)
+    strings.write_text('<Resources><Item Name="Columns.CreatedOn.Caption" Value="Created on" /><Item Name="Columns.UsrLost.Caption" Value="x" /></Resources>', encoding="utf-8")
+    (WS / "project.json").write_text(json.dumps({"paths": {"platform": "install"}}), encoding="utf-8")
+    made_up = MadeUpSite()
+    tree.environment.open_environment = lambda name, project=None: made_up
+    states = {turn: [tree.index.index_workspace(WS, *tree.given, *tree.sites, env="dev"), *tables(tree, PASSES)] for turn in ("first", "again")}
+    assert len(made_up.asked) == 6 and len(states["first"]) >= 11, (len(made_up.asked), len(states["first"]))
+    tree.environment.open_environment = lambda name, project=None: {}[name]
+    states["an unknown site"] = [tree.index.index_workspace(WS, *tree.given, *tree.sites, env="dev")]
+    return {**states, "asked": made_up.asked, "only there": [tree.index.find_schema(WS, *tree.given, "UsrOnlyThere")]}
+
+
+MENDED = {"the label of a mended file": 1}
+CASES = [
+    index_case("index of the fixtures, twelve changes", partial(after_each_change, partial(fixture_workspace, WS)), MENDED),
+    index_case("index of broken files", broken, {}),
+    index_case("index of files in UTF-16", utf_16, {"UTF-16 is not cp1251": 2, "UTF-16 is an error": 2}),
+    index_case("index with a project", with_a_project, {}),
+    index_case("site and installation of the index", two_passes, {}),
+]
+if TRAINING.is_dir():
+    CASES.append(index_case("index of the training ground, twelve changes", partial(after_each_change, training), MENDED))
+else:
+    print("skipped the index of the training ground: needs the training ground")

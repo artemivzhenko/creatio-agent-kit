@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/infrastructure/files/workspace.py on 2026-12-27
 """Packages and the workspace around them: schema lookup by name or UId, entity columns, page models."""
 
 from __future__ import annotations

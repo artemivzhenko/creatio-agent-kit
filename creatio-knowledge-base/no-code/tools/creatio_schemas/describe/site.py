@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/infrastructure/index/site.py on 2026-12-27
 """The site's columns and schemas the workspace does not hold (S31-T10, T11): `index --env <name>`.
 
 After the normal refresh, three read-only statements (the S23 way, through `env.sql`):

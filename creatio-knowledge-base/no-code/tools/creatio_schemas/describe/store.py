@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/infrastructure/index/store.py on 2026-12-27
 """The package index on disk: one SQLite file per workspace (S26-T01), stdlib `sqlite3`.
 
     <workspace>/.creatio-index/index.sqlite        (next to the package when it is not in a clio workspace)

@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/infrastructure/index/platform.py on 2026-12-27
 """The captions of the local platform install (S31-T09): base columns and base client schemas' strings the workspace does not hold.
 
 `project.json` `paths.platform` names the install: its root, its `Packages` folder (one `<Package>.gz` archive per package, the

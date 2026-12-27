@@ -51,6 +51,9 @@ def test_each_side_has_a_process_and_only_its_own_tree():
     tree = "import importlib.util, os\ndef tree(name):\n    return lambda: str(importlib.util.find_spec(name) is not None).encode()\n"
     assert run(tree + "CASES = [Case('a', tree('creatio_schemas'), lambda: b'True'), Case('b', lambda: b'True', tree('crt_ep')),\n"
                       "         Case('c', lambda: b'False', tree('creatio_schemas'))]\n")[0] == 0
+    assert run(tree + "CASES = [Case('a bridged case has both', lambda: b'True', tree('creatio_schemas'), bridged=True),\n"
+                      "         Case('its own first', lambda: b'True', lambda: str('crt-ep' in __import__('sys').path[1]).encode(), bridged=True),\n"
+                      "         Case('its current side does not', lambda: tree('crt_ep')(), lambda: b'False', bridged=True)]\n")[0] == 0
     code, out = run("import os\nCASES = [Case('process', lambda: b'%d' % os.getpid(), lambda: b'%d' % os.getpid())]\n")
     assert code == 1, out
 
