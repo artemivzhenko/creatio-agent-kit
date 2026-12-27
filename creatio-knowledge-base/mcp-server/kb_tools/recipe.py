@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/application/knowledge/{queries,facts,style}.py, crt_ep/interfaces/text/knowledge.py on 2026-12-27 (S76-T01)
 """The recipe and code_style families: recipes, facts, the API index and the code style guides."""
 
 from __future__ import annotations

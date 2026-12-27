@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/application/knowledge/facts.py, crt_ep/infrastructure/knowledge/folder.py on 2026-12-27 (S76-T01)
 """Read the generated platform facts ledger."""
 
 import json

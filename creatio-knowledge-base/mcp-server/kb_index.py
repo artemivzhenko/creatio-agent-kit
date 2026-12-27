@@ -1,3 +1,4 @@
+# frozen: ported to crt_ep/application/knowledge/{words,recipes,library,style}.py, crt_ep/infrastructure/knowledge/folder.py on 2026-12-27 (S76-T01)
 """
 Indexing and search core for the Creatio knowledge base.
 
