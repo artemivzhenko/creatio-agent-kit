@@ -1,1 +1,1 @@
-"""Algorithms and primitives: graphs, text, errors. Not here: any word of Creatio, any file, anything of the platform."""
+"""Algorithms and primitives: graphs, text, JSON in the spelling of its source, TOON rows. Not here: any word of Creatio, any file, anything of the platform."""

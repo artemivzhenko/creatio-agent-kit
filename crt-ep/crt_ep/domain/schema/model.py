@@ -1,4 +1,5 @@
-"""A schema: the four parts every kind has. The only module that knows the keys of `descriptor.json` and the root of `metadata.json`.
+"""A schema: the four parts every kind has. It knows the keys of a schema's descriptor and the root of `metadata.json`; what only the descriptor of a
+package or of a SQL script has is in the `model.py` of that folder.
 
 The trees are the truth and keep every key, known or not. Reading goes through the properties; a change is a function.
 """

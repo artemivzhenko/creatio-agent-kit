@@ -19,12 +19,12 @@ from typing import NamedTuple
 
 from crt_ep.domain.schema.model import MODIFIED_ON, REQUIRED
 from crt_ep.domain.schema.rules import check_uid_unchanged
+from crt_ep.shared.json_text import open_brackets
 from crt_ep.shared.text import CRLF, newline_of, plain_lines
 
 from .files import TextFile, UnreadableFile, read_text, write_text
 from .formats import JSON, Format
 
-_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
 _STAMP = re.compile(rf'("{MODIFIED_ON}"\s*:\s*)"(?:(\\?)/Date\([^)"]*\)\\?/)?"')
 
 
@@ -228,18 +228,12 @@ def _is_on_disk(path: Path, source: TextFile) -> bool:
 def _stamped(text: str, now: datetime) -> str:
     """The time in whole seconds, as an export has it, and in the form the file has: `\\/Date(n)\\/`, or `/Date(n)/` from clio add-package.
     Only the descriptor's own field, two brackets deep, is meant; of a repeated one the last, which is the one that counts."""
-    own = [found for found in _STAMP.finditer(text) if _depth(text[:found.start()]) == 2]
+    own = [found for found in _STAMP.finditer(text) if open_brackets(text[:found.start()]) == 2]
     if not own:
         return text
     found = own[-1]
     slash = "\\" if found[2] is None else found[2]
     return f'{text[:found.start()]}{found[1]}"{slash}/Date({int(now.timestamp()) * 1000}){slash}/"{text[found.end():]}'
-
-
-def _depth(text: str) -> int:
-    """How many brackets of a JSON text are open at its end."""
-    bare = _STRING.sub("", text)
-    return sum(bare.count(bracket) for bracket in "{[") - sum(bare.count(bracket) for bracket in "}]")
 
 
 def _take_date(value: dict, text: str) -> None:

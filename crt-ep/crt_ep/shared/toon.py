@@ -1,13 +1,12 @@
-"""The dev DSL file (S60): comma-separated rows, a blank line between blocks, `#` comments.
+"""TOON, the text of a file made of comma-separated rows: a blank line between blocks, `#` comments.
 
 A file is a list of blocks; a block is the rows between blank lines; a row is its cells (CSV quoting: a cell with a comma
-or a quote goes in double quotes). The first row of a block is its head (the object, the rule target, the process), the
-rows after it are its items. Cells are stripped; a row may stop early - callers pad with `cells(row, n)`. Positions carry
-the meaning, so there are no keys: every kind (objects, rules, processes) owns its column order and documents it in its
-README. One reader for the three kinds, so a quoting rule is never implemented twice.
+or a quote goes in double quotes). The first row of a block is its head, the rows
+after it are its items. Cells are stripped; a row may stop early - callers pad with `cells(row, n)`. Positions carry the
+meaning, so there are no keys: each caller owns its column order. One reader for all of them, so a quoting rule is never
+implemented twice.
 
-A row indented deeper than the row above belongs to it (S65-T02): it lands in that row's `sub`, not in the block. A file
-without indented rows reads exactly as before; only the process reader looks at `sub`."""
+A row indented deeper than the row above belongs to it: it lands in that row's `sub`, not in the block."""
 
 from __future__ import annotations
 

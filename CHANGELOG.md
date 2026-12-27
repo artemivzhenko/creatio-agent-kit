@@ -9,6 +9,8 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 - Fixed: a new caption for a schema whose old caption holds a quote or a backslash wrote a broken `descriptor.json`. The whole old caption is
   replaced now.
 - S73-T05 adds a shared schema repository, SQL script changes with dry runs and a save guard against changing a descriptor UId.
+- S73-T06 closes the holes checkpoint A found in the check of `crt_ep`: file readers see their own kind only, one context of use cases does not import another, `interfaces/text` is pure, and an import
+  under another name or of a computed name is an error. A caption for a schema without a culture is refused instead of lost.
 - S73-T03 copies the schema diff, expressions, filters and package file readers into `crt_ep` with parity checks.
 - S73-T04 separates the model of a schema from its files in `crt_ep`: plain data and functions in `domain`, one `save` in `infrastructure/files` that
   writes only what differs, keeps the spelling of the source and refuses to lose anything. The SQL script is the first kind by this pattern;

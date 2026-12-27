@@ -18,15 +18,9 @@ import json
 import re
 from typing import NamedTuple
 
-from crt_ep.shared.json_text import render_json, repeated_keys
+from crt_ep.shared.json_text import open_brackets, render_json, repeated_keys
 
 DIFF_LINE_RE = re.compile(r"^([=+\-~]) (MetaData\.Schema\S*)(?: (.*))?$")
-
-
-def _depth(text: str) -> int:
-    """Brackets a JSON fragment leaves open (strings ignored)."""
-    bare = re.sub(r'"(?:[^"\\]|\\.)*"', "", text)
-    return sum(bare.count(c) for c in "{[") - sum(bare.count(c) for c in "}]")
 
 
 def parse_diff(text: str) -> list[tuple[str, str, str]]:
@@ -42,10 +36,10 @@ def parse_diff(text: str) -> list[tuple[str, str, str]]:
             continue
         if m:
             ops.append([m.group(1), m.group(2), [m.group(3) or ""]])
-            depth = _depth(m.group(3) or "")
+            depth = open_brackets(m.group(3) or "")
         elif ops:
             ops[-1][2].append(line)
-            depth += _depth(line)
+            depth += open_brackets(line)
             if depth <= 0 and deferred:
                 ops += [[d.group(1), d.group(2), [d.group(3) or ""]] for d in deferred]
                 deferred = []

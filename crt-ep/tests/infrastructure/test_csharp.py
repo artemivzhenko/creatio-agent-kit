@@ -37,6 +37,26 @@ def test_an_outline_needs_no_file():
             raise AssertionError("an answer about nothing")
 
 
+def test_a_member_is_asked_of_one_type():
+    source = outline("public class UsrA { public void Run() { A(); } }\npublic class UsrB { public void Run() { B(); } public void Stop() { } }\n")
+    assert member(source, "UsrB.Run") == "public void Run() { B(); }" and member(source, "usra.run") == "public void Run() { A(); }"
+    assert member(source, "Run") == "public void Run() { A(); }\n\npublic void Run() { B(); }"
+    try:
+        member(source, "UsrA.Stop")
+    except KeyError as error:
+        assert "no member UsrA.Stop" in str(error)
+    else:
+        raise AssertionError("a member of another type")
+
+
+def test_the_role_of_a_listener_names_its_schema_and_an_interface_is_one():
+    listener = "[EntityEventListener({0})]\npublic class UsrOrderListener : BaseEntityEventListener {{ }}\n"
+    roles = {listener.format('SchemaName = "UsrOrder"'): "entity event listener of UsrOrder", listener.format("SchemaName = Names.Order"): "entity event listener",
+             "public interface IUsrOrder { void Run(); }": "interface", "public interface IUsrJob : IJobExecutor { }": "scheduler job"}
+    for text, role in roles.items():
+        assert [t.role for t in outline(text).types] == [role], text
+
+
 def test_legacy_broken_and_tuple_sources():
     with tempfile.TemporaryDirectory() as tmp:
         cs = Path(tmp) / "UsrPkg" / "Files" / "cs"

@@ -5,7 +5,7 @@ Two serialisations exist side by side: the designer's (`className` on every node
 runtime's (`dataSourceFilters`, the same tree without class names). A signal keeps both inside one outer
 object; a DCM case keeps only the designer form.
 
-The text (`parse_filter`, `filter_text`; the table is in process/README.md "Record filter grammar"):
+The text, which `parse_filter` reads and `filter_text` writes:
 `UsrState in (Open, Paid) and (UsrAmount > 100 or UsrClient.UsrRegion = {Parameter:Region}) and
 exists UsrOrderItem where (UsrOrderItem.UsrOrder = Id and UsrOrderItem.UsrDone = false)`.
 """
@@ -479,10 +479,10 @@ class _Builder:
 def build(root: str, conditions, columns, encode=None, lookup=None, *, new_id: Callable[[], str]) -> str:
     """The outer object a signal or a data element stores (designer form + runtime form), as the compact JSON string the
     platform expects. `conditions` is the filter text (`parse_filter`) or [(column, op, value)] ANDed. `columns` is
-    `Workspace.columns(root)` (name -> (data value type name, referenced schema)) or a function object -> that dict, which
+    the columns of `root` (name -> (data value type name, referenced schema)) or a function object -> that dict, which
     resolves column paths and exists. With `encode` (a process's `expressions.encode`), a value that is one `{Parameter:X}` /
     `{Element:E.Parameter:P[.EntityColumn:C]}` reference becomes the designer's parameter right side: the meta path, the name
-    as its display value. With `lookup(schema, text) -> (id, name) | None` (`Workspace.lookup_value`), a lookup value given as
+    as its display value. With `lookup(schema, text) -> (id, name) | None`, a lookup value given as
     a name is written as its Id with the name as `displayValue`, and an Id gets its name too; a value it cannot find is an
     error, never an Id written as the caption. `new_id` gives an identifier for each condition and group, in the order of the text."""
     tree = parse_filter(conditions) if isinstance(conditions, str) else \

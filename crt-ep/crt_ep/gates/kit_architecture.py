@@ -5,26 +5,26 @@
 Errors: a file Python cannot parse, or two files for one module; an import outside the layer table, of an unknown module, of anything that
 is neither the standard library nor this package, or of `*`; the current tree imported outside the bridge, or a name the bridge itself only
 imported; an import cycle between modules or between folders; an edit of `sys.path`; a use of `sys.modules`, which hands out a module without an
-import; a private name taken from another folder; mutable module state nobody owns; a pure layer that reaches the outside; an exception
-without a card or without a use.
-Warnings: a function too long, with too many parameters or branches (`if`, conditional expression, loop, `except`, `case`); an import of a
-computed name, which no rule here can judge.
+import; an import of a computed name, or an import function under another name, which no rule here can judge; a private name taken from
+another folder; mutable module state nobody owns; a pure layer that reaches the outside; an exception without a card or without a use.
+Warnings: a function too long, with too many parameters or branches (`if`, conditional expression, loop, `except`, `case`).
 
 The layer of a module is that of its folder: the longest key of the table that fits. `domain.*` makes every folder in `domain` a layer of its
 own. A layer may import itself and what its line lists, with all below it; of a folder it lies in itself, only the modules directly there and
 never its neighbours. A name taken through a re-export is judged by the module that defines it as well. Every mention of `sys.path` is taken for an edit: whoever holds the list can change it.
 
-A pure layer uses `pure.library` and no other part of the standard library: modules that only compute on what they are given. `open`, `input`,
-`print` and `breakpoint` are errors there wherever their value is used, and so is what `pure.forbidden` names: the clock and the identifiers
-of an allowed module, under whatever name they come in. Not seen: an object from outside handed in and asked to act (`path.read_text()`,
-`given.now()`); a class given another name by an assignment (`D = datetime; D.now()`); a module the standard library itself passes on
-(`contextlib.os`, `json.codecs`).
+A pure layer uses `pure.library` and no other part of the standard library: modules that only compute on what they are given. The builtins in
+`OUTSIDE` are errors there wherever their value is used, and so is what `pure.forbidden` names: the clock, the identifiers and the hold on the
+process of an allowed module, under whatever name they come in. Not seen: an object from outside handed in and asked to act
+(`path.read_text()`, `given.now()`); a class given another name or a child (`D = datetime`, `class D(datetime)`, then `D.now()`); a name fetched
+by its text (`getattr(datetime, "now")`, `globals()`) or from what Python puts into every module (`__loader__`); a module the standard library
+itself passes on (`contextlib.os`, `typing.sys.path`, `json.codecs`).
 
 Mutable module state is, at the level of a module or a class: a container created empty; anything that a function, or another module,
 writes; a function under `functools.cache` or `lru_cache`. A filled table nobody writes is a constant. A local variable with the name of a
 module level one is taken for it: give it another name. Not seen: a table changed through another name (a parameter, a local alias, `self` or
-`cls`), `setattr`, `globals()`, a mutable default argument, `f = functools.cache(g)`, an object of a class that keeps state inside.
-What the import rules cannot see is in `import_graph.py`.
+`cls`), `setattr`, `globals()`, `CACHE.__setitem__(...)`, a mutable default argument, `f = functools.cache(g)`, an object of a class that keeps state inside.
+What the import rules cannot see is in `import_graph.py`; so what the bridge imported can leave it under a name it gives itself (`Workspace = _W`).
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ WRITERS = {"add", "append", "appendleft", "clear", "difference_update", "discard
            "pop", "popitem", "popleft", "remove", "reverse", "setdefault", "sort", "symmetric_difference_update", "update"}
 PAST_THE_IMPORTS = {"sys.path": "an edit of sys.path", "site.addsitedir": "an edit of sys.path",
                     "sys.modules": "sys.modules is a way round the imports: import the module"}
-OUTSIDE = {"open", "input", "print", "breakpoint"}
+OUTSIDE = {"open", "input", "print", "breakpoint", "eval", "exec", "compile", "__builtins__"}
 BRANCHES = (ast.If, ast.IfExp, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.match_case)
 
 
@@ -72,7 +72,7 @@ def check(folder: Path, config: dict) -> tuple[list[str], list[str]]:
         if graph.is_missing(use, modules, root):
             errors.append(f"{where}{use.target}: no such module in {root}")
             continue
-        problems = [_foreign(use, root, config["bridge"]), _past_the_imports(use), _star(use), _out_of_the_bridge(use, modules, names, root, config["bridge"])]
+        problems = [_foreign(use, root, config["bridge"]), _past_the_imports(use), _star(use), _computed(use, modules, names), _out_of_the_bridge(use, modules, names, root, config["bridge"])]
         targets = _targets(use, modules, names)
         for module, _ in targets:
             wrong = _wrong_layer(modules[use.source], modules[module], config["layers"])
@@ -91,9 +91,7 @@ def check(folder: Path, config: dict) -> tuple[list[str], list[str]]:
     errors += _cycles(modules, graph.edges_of(modules, uses))
     errors += _unowned_state(modules, names, root, config["state_owners"])
 
-    warnings = [f"{modules[use.source].path}:{use.line}: an import of a computed name: the check cannot follow it"
-                for use in uses if use.how == "computed"]
-    warnings += [line for module in modules.values() for line in _large_functions(module, config["limits"])]
+    warnings = [line for module in modules.values() for line in _large_functions(module, config["limits"])]
     return list(dict.fromkeys(errors)), warnings
 
 
@@ -160,7 +158,7 @@ def _impure(use: Use, origins: set[tuple[str, tuple[str, ...]]], pure: dict[str,
                and not (use.how == "attribute" and origin == use.target)]  # `os.getcwd()`: the import of `os` was judged
     return [f"{origin} is not on the list of pure modules, and this layer is pure" for origin in outside
             if not any(_is_under(origin, name) for name in pure["library"])] + [
-        f"{origin} reads the clock or makes an identifier: the caller hands it in, this layer is pure" for origin, _ in sorted(origins)
+        f"{origin} reads the clock or makes an identifier, or changes the process: that is the caller's part, this layer is pure" for origin, _ in sorted(origins)
         if any(_is_under(origin, name) for name in pure["forbidden"])]
 
 
@@ -188,6 +186,12 @@ def _out_of_the_bridge(use: Use, modules: dict[str, Module], names: dict[str, Na
 
 def _star(use: Use) -> str | None:
     return "import * hides which names come in" if use.target.endswith(".*") else None
+
+
+def _computed(use: Use, modules: dict[str, Module], names: dict[str, Names]) -> str | None:
+    """An import function belongs to who calls it with a literal name: handed on, or taken from another module, it hides what it imports."""
+    taken = {origin for origin, _ in graph.origins(use.target, modules, names)} & graph.IMPORT_CALLS - {use.target}
+    return "an import of a computed name, or an import function under another name: the check cannot follow it" if taken or use.how == "computed" else None
 
 
 def _past_the_imports(use: Use) -> str | None:

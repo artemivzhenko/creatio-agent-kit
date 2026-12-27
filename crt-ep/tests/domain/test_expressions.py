@@ -222,6 +222,56 @@ def test_the_caller_gives_the_identifiers_in_the_order_of_the_text():
     assert list(built["items"]) == ["id-1", "id-2"] and list(built["items"]["id-2"]["items"]) == ["id-3", "id-4"]
 
 
+COLUMNS = {
+    "UsrOrder": {"UsrNumber": ("ShortText", None), "UsrState": ("Lookup", "UsrOrderState"), "UsrDue": ("DateTime", None), "UsrPaid": ("Boolean", None)},
+    "UsrOrderItem": {"UsrOrder": ("Lookup", "UsrOrder"), "UsrDone": ("Boolean", None)},
+}
+
+
+def refused(error, words, act):
+    try:
+        found = act()
+    except error as stop:
+        assert words in str(stop), stop
+    else:
+        raise AssertionError(found)
+
+
+def test_a_lookup_value_nobody_knows_is_refused_and_never_written_as_its_caption():
+    refused(KeyError, "no row 'Gone' in the data bindings of UsrOrderState", lambda: build("UsrOrder", "UsrState = Gone", COLUMNS.get, lookup=lambda schema, value: None))
+
+
+def test_a_path_goes_on_through_lookups_only():
+    refused(KeyError, "UsrNumber.Name: UsrOrder.UsrNumber is not a lookup, the path cannot go on", lambda: build("UsrOrder", "UsrNumber.Name = A", COLUMNS.get))
+    refused(KeyError, "UsrOrderItem.UsrDone is not a lookup", lambda: build("UsrOrder", "exists UsrOrderItem where (UsrOrderItem.UsrDone = Id)", COLUMNS.get))
+
+
+def test_an_unreadable_filter_is_not_an_empty_one():
+    for raw in ('{"items": ', json.dumps({"className": "Terrasoft.FilterGroup", "serializedFilterEditData": '{"items": '})):
+        assert filters.load(raw) == {"raw": raw}
+        assert filters.summarize(filters.load(raw), "UsrOrder") == f"(unreadable filter: {raw[:60]})"
+    assert filters.load("") is None and filters.summarize(None) == "every record"
+
+
+def test_an_in_list_without_a_value_is_refused():
+    for text in ("UsrState in ()", "UsrState not in ( , )"):
+        refused(ValueError, "an in list needs a value", lambda: filters.parse_filter(text))
+
+
+def test_a_wrong_date_is_refused_and_a_right_one_written_in_full():
+    refused(ValueError, "'31.01.2026' is neither an ISO date", lambda: build("UsrOrder", "UsrDue > 31.01.2026", COLUMNS.get))
+    due, = filters.load(build("UsrOrder", "UsrDue > 2026-01-31", COLUMNS.get))["items"].values()
+    assert due["rightExpression"]["parameter"]["value"] == '"2026-01-31T00:00:00.000"'
+
+
+def test_a_boolean_is_a_boolean_in_both_forms():
+    for word, value in {"true": True, "Yes": True, "1": True, "false": False, "no": False, "0": False}.items():
+        built = json.loads(build("UsrOrder", f"UsrPaid = {word}", COLUMNS.get))
+        for form in ("serializedFilterEditData", "dataSourceFilters"):
+            item, = json.loads(built[form])["items"].values()
+            assert item["rightExpression"]["parameter"]["value"] is value, (word, form)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

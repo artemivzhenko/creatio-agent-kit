@@ -40,8 +40,11 @@ def missing(captions: Captions, source: str = "en-US") -> dict[str, list[str]]:
 # ---------- changing ----------
 
 def set_text(captions: Captions, key: str, text: str, cultures: Iterable[str] | None = None) -> None:
-    """In the given cultures, or in every culture the schema has."""
-    for name in list(captions.cultures) if cultures is None else cultures:
+    """In the given cultures, or in every culture the schema has. Without any the text would be lost: a `ValueError`."""
+    names = list(captions.cultures if cultures is None else cultures)
+    if not names:
+        raise ValueError(f"{key}: no culture to keep the text in; name one")
+    for name in names:
         captions.cultures.setdefault(name, Culture(name)).values[key] = text
 
 

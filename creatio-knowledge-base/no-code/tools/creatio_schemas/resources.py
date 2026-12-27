@@ -1,4 +1,4 @@
-# frozen: ported to crt_ep/infrastructure/files/resources.py on 2026-12-25
+# frozen: ported to crt_ep/domain/schema/captions.py, crt_ep/infrastructure/files/{formats,schema}.py on 2026-12-25
 """Localizable strings of a schema: Resources/<Schema>.<Kind>/resource.<culture>.xml."""
 
 from __future__ import annotations

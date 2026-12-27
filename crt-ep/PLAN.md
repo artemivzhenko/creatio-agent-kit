@@ -66,13 +66,13 @@ Folders appear with their first module, not before.
 |---|---|---|
 | `shared` | algorithms and primitives | nothing of the platform |
 | `domain` | structure, properties **and rules** of packages and schemas | `shared` |
-| `application` | use cases and their ports; a port knows no use case | `domain`, `shared` |
-| `infrastructure` | files, store, site; implements the ports | `domain`, `shared`, `application.ports` |
+| `application` | use cases and their ports; a port knows no use case, one context knows no other | `domain`, `shared`, the ports and what lies directly in `application` |
+| `infrastructure` | files, store, site; implements the ports | `domain`, `shared`, `application.ports`; `files` only the common ground of `domain`, and the folder of a kind its own kind as well |
 | `interfaces` | arguments in, text out; puts the parts together at the start | all of them; `interfaces/text` only `application`, `domain`, `shared` |
 | `gates` | - | the standard library |
 
-**`shared`, `domain` and `application` are pure.** They never touch a file, a database, a process or the network. A use case that opened SQLite itself would walk past its own port. The check enforces it with a list of the
-standard modules that only compute; everything else, and `open`, `input` and `print`, is an error there.
+**`shared`, `domain`, `application` and `interfaces/text` are pure.** They never touch a file, a database, a process or the network. A use case that opened SQLite itself would walk past its own port. The check enforces it with a list of the
+standard modules that only compute; everything else, and builtins such as `open`, `print` and `eval`, is an error there.
 
 ### Rules of the model
 
@@ -161,7 +161,7 @@ Each step ends with a commit that is complete on its own. A step starts only whe
 - `pyproject.toml`, the package, the test runner, connected to the root `tests.py` and to CI on Windows and Linux.
 - The architecture check. **Errors**, which fail: an edge against the layer table, an import cycle between modules **or
   between folders** (an import inside a function counts), an import of the current tree outside the
-  bridge, a `sys.path` edit, a private import across packages, mutable module state without an owner. **Warnings**, which are printed and
+  bridge, a `sys.path` edit, an import of a computed name, a private import across packages, mutable module state without an owner. **Warnings**, which are printed and
   counted: a function over 150 lines or 8 parameters, high branching. A number is a reason to look, not a reason to cut a function in two.
 - The parity runner: one input, both trees, a byte comparison.
 

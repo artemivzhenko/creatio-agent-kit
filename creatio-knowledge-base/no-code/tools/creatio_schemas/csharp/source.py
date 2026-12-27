@@ -1,4 +1,4 @@
-# frozen: ported to crt_ep/infrastructure/files/csharp/source.py on 2026-12-25
+# frozen: ported to crt_ep/domain/csharp/outline.py, crt_ep/infrastructure/files/csharp.py, crt_ep/interfaces/text/csharp.py on 2026-12-25
 """A C# file by signatures: namespaces, usings, regions, types with bases and attributes, members as one-line
 signatures, one member's body on request, the Creatio role of each type and the platform operations the code
 performs. Regex and brace matching over a comment/string-masked copy - not a compiler; roslyn-codelens is the

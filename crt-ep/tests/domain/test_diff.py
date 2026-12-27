@@ -36,6 +36,12 @@ def test_unresolved_order_and_missing_parent():
     assert unresolved == ['MetaData.Schema.D2.["5d2a1c3e-0000-4000-8000-000000000001"].E16', "MetaData.Schema.EG1"], unresolved
 
 
+def test_a_new_object_with_a_uid_is_the_first_item_of_a_list_except_under_four_keys():
+    item = {"UId": "u1"}
+    for key, expected in {"D2": [item], "D36": item, "D35": item, "D20": item, "EG1": item}.items():
+        assert SchemaDiff(f"+ MetaData.Schema.{key} {json.dumps(item)}").apply({}) == ({key: expected}, []), key
+
+
 def test_a_line_over_the_wrong_container_is_unresolved():
     parent = {"D2": [{"UId": "c1", "A2": "Id"}], "A": {"B": 1}, "S": "text", "L": ["b", "a"]}
     for line in ("= MetaData.Schema.D2.E16 1", "- MetaData.Schema.D2.E16", "~ MetaData.Schema.D2.E16 []", "= MetaData.Schema.D2.E16.F 1", "= MetaData.Schema.S.T.F 1",

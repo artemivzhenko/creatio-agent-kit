@@ -12,6 +12,7 @@ import re
 from collections import Counter
 from difflib import SequenceMatcher
 
+_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
 _SCALAR = re.compile(r'"(?:[^"\\]|\\.)*"|-?(?:\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|Infinity)|NaN|true|false|null')
 _DATE = re.compile(r'"/(Date\([^)"]*\))/"')
 _INDENT = re.compile(r"\n([ \t]+)\S")
@@ -34,6 +35,12 @@ def repeated_keys(text: str) -> list[str]:
     found: list[str] = []
     json.loads(text, object_pairs_hook=lambda pairs: found.extend(key for key, times in Counter(key for key, _ in pairs).items() if times > 1))
     return found
+
+
+def open_brackets(text: str) -> int:
+    """How many brackets are open at the end of a piece of JSON; those inside its strings do not count."""
+    bare = _STRING.sub("", text)
+    return sum(bare.count(bracket) for bracket in "{[") - sum(bare.count(bracket) for bracket in "}]")
 
 
 def _usual(value) -> str:

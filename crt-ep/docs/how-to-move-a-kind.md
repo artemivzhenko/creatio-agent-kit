@@ -19,7 +19,8 @@ and **words** about it. The SQL script is the finished example. What a script ca
 2. **Close the net.** Break the copy in a folder outside the repository, one line at a time. What no test notices gets a test before anything moves.
 3. **The model.** Take out what needs no file: the tree or trees, the views, the changes. The keys of the format go into the `model.py` of the kind.
 4. **The rules.** `validate()` becomes `check(...)`. It begins with `check_identity(name, identity)`: a valid name, the same in the folder and the descriptor, and a UId. What several kinds ask is in `domain/schema/rules.py`; the kind says in its own words what it means.
-5. **The files.** A function `files(model)` and a reader. Add the repository line pairing the reader and constructor, as in `scripts(package)`.
+5. **The files.** The kind gets its line in `kit-architecture.json`: `infrastructure.files.<kind>` is the line of `infrastructure.files.*` with `domain.<kind>` added, as `infrastructure.files.sqlscript` has it.
+   Without it the check lets the folder import no kind. Then a function `files(model)` and a reader. Add the repository line pairing the reader and constructor, as in `scripts(package)`.
 6. **The words and the use cases.** `describe()` goes to `interfaces/text`; what a command did in steps goes to `application/<kind>` and ends in `finish`.
 7. **The old class goes** from `crt_ep`; the current tree keeps its own. Each claim of the old tests stands in a new one, or the report says why it no longer applies.
 8. **Parity again,** with the new functions. A difference on purpose is an exact expected value (`parity/sides.py`, `Current`), counted, never a skipped input.
@@ -120,6 +121,7 @@ A name it was not given is shown as the UId.
 
 A small table is Python data in the domain, as the data types in `domain/schema/constants.py`. A large one, such as the stock objects, stays a file that `infrastructure` reads and hands in.
 A caption that stands in two places is changed by one function: `set_caption(schema, text, cultures)` writes the resource string and, for en-US, the descriptor.
+A new schema has no culture yet: name one, or it is a `ValueError`.
 
 ## Its tests
 

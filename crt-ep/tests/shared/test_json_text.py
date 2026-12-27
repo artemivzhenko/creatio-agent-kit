@@ -1,6 +1,6 @@
 import json
 
-from crt_ep.shared.json_text import render_json, repeated_keys
+from crt_ep.shared.json_text import open_brackets, render_json, repeated_keys
 
 
 def changed(source: str, change) -> str:
@@ -46,6 +46,11 @@ def test_layout_of_the_source():
 def test_line_ends_inside_a_string_are_data():
     source = '{\n  "CH1": "a;\\r\\nb;\\nc;"\n}'
     assert changed(source, lambda v: v.update(B=1)) == '{\n  "CH1": "a;\\r\\nb;\\nc;",\n  "B": 1\n}'
+
+
+def test_open_brackets_outside_the_strings():
+    cases = {"": 0, '{"A": [1, {': 3, '{"A": [1]}': 0, "}]": -2, '{"A": "{[\\"{"': 1}
+    assert {text: open_brackets(text) for text in cases} == cases
 
 
 def test_repeated_keys():

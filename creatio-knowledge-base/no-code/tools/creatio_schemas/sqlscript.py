@@ -1,4 +1,4 @@
-# frozen: ported to crt_ep/infrastructure/files/sqlscript.py on 2026-12-25
+# frozen: ported to crt_ep/domain/sqlscript/, crt_ep/infrastructure/files/sqlscript/, crt_ep/interfaces/text/sqlscript.py on 2026-12-25
 """A SQL script of a package: SqlScripts/<Name>/{descriptor.json, <Name>.sql}.
 
     descriptor  {"SqlScript": {UId, Name, DBEngineType, InstallType, ModifiedOnUtc, BackwardCompatibilityConfirmed, DependsOn}}

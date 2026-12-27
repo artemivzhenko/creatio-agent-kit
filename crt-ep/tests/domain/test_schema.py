@@ -1,5 +1,6 @@
 """The model every kind shares, from memory: no file is needed for any of it."""
 
+import copy
 import json
 from pathlib import Path
 
@@ -36,6 +37,21 @@ def test_a_caption_goes_to_the_cultures_and_the_descriptor():
     del schema.descriptor["Caption"]
     set_caption(schema, "X")
     assert "Caption" not in schema.descriptor
+
+
+def test_a_caption_without_a_culture_is_refused_and_nothing_changes():
+    for schema, cultures in ((Schema("UsrOrder", {"Caption": "Order"}, {}), None), (Schema("UsrOrder", {"Caption": "Order"}, {}), []), (order({}), [])):
+        before = copy.deepcopy(schema)
+        try:
+            set_caption(schema, "Orders", cultures)
+        except ValueError as error:
+            assert "Caption: no culture" in str(error)
+        else:
+            raise AssertionError("a caption lost without a word")
+        assert schema == before
+    first = Schema("UsrOrder", {"Caption": "Order"}, {})
+    set_caption(first, "Orders", ["en-US"])  # named, the first culture is made
+    assert first.caption == "Orders" and caption_of(first.captions, "Caption") == "Orders"
 
 
 def test_a_value_is_set_in_the_tree_or_as_a_line_against_the_parent():

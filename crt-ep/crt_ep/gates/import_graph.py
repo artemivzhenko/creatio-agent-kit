@@ -10,8 +10,10 @@ Names are read strictly: a local variable, a parameter or a loop variable with t
 name. An import inside a function or a class belongs to that function or class and to what stands in it.
 
 What a reader of files cannot see: a module loaded from a path, code in a string (`exec`, `runpy`), a name fetched with `getattr` or a
-module's `__getattr__`, an import function, a module or a class under a new name (`load = importlib.import_module`), an object handed over at
-run time (an argument, a result, a callback). An import of a computed name is reported as one, without its target.
+module's `__getattr__`, a module or a class under a new name (`here = there`), an object handed over at run time (an argument, a result, a
+callback). An import of a computed name is reported as one, without its target; so is an import function that is not called where it is named
+(`load = importlib.import_module`). Not seen either: what is asked of the result of an import call (`__import__("uuid").uuid4()`; the import itself is), `__builtins__` outside
+the pure layers, and the finders of the standard library (`importlib.util.find_spec`, `pkgutil.resolve_name`, `pydoc.locate`).
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from pathlib import Path
 
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 SCOPES = (*FUNCTIONS, ast.ClassDef)
-IMPORT_CALLS = ("importlib.import_module", "importlib.__import__", "__import__", "builtins.__import__")
+IMPORT_CALLS = {"importlib.import_module", "importlib.__import__", "__import__", "builtins.__import__"}
 
 
 @dataclass(frozen=True)
@@ -140,8 +142,12 @@ def dotted_names(node: ast.AST, names: Names) -> set[str]:
 
 def uses_of(module: Module) -> list[Use]:
     """Everything the module takes from elsewhere, the standard library included."""
-    found, inner = [], set()
+    found, inner, called_here = [], set(), set()
     for node, names, _ in nodes_with_names(module):
+        if isinstance(node, ast.Call):
+            called_here.add(id(node.func))
+        elif isinstance(node, (ast.Name, ast.Attribute)) and id(node) not in called_here and dotted_names(node, names) & IMPORT_CALLS:
+            found.append(Use(module.name, "", node.lineno, "computed"))  # handed on: what it will import is said somewhere else
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             how = "import" if isinstance(node, ast.Import) else "from"
             found += [Use(module.name, target, node.lineno, how) for target, _, _ in _imported(node, module)]
@@ -149,7 +155,7 @@ def uses_of(module: Module) -> list[Use]:
             inner.add(id(node.value))  # `a.b` inside `a.b.c` is no use of its own
             if id(node) not in inner:
                 found += [Use(module.name, target, node.lineno, "attribute") for target in sorted(dotted_names(node, names))]
-        elif isinstance(node, ast.Call) and (called := dotted_names(node.func, names) & set(IMPORT_CALLS)):
+        elif isinstance(node, ast.Call) and (called := dotted_names(node.func, names) & IMPORT_CALLS):
             found += _call_uses(node, module, any(name.endswith("import_module") for name in called))
     return found
 

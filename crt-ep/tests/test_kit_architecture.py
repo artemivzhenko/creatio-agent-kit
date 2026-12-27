@@ -11,7 +11,7 @@ from pathlib import Path
 from crt_ep.gates import kit_architecture
 
 CONFIG = json.loads(kit_architecture.CONFIG.read_text(encoding="utf-8"))
-PORTS_SEE_USE_CASES = CONFIG["layers"] | {"application.ports": ["domain", "shared", "application"]}  # a looser table, so that a re-export has a way to take
+PORTS_SEE_USE_CASES = CONFIG["layers"] | {"application.ports": ["domain", "shared", "application.index", "application.queries"]}  # a looser table, so that a re-export has a way to take
 SKELETON = [path.relative_to(kit_architecture.PACKAGE).as_posix() for path in kit_architecture.PACKAGE.rglob("__init__.py")]
 
 
@@ -47,9 +47,11 @@ def test_the_empty_folders_and_every_allowed_edge_pass():
            "domain/schema/identity.py": "from ...shared import text\n", "domain/package/order.py": "from ...shared import graphs\nfrom ..schema import identity\n", "domain/csharp/outline.py": "from ...shared import text\n",
            "domain/expressions/terms.py": "from ..schema import identity\n", "domain/object/column.py": "from ..schema import identity\nfrom ..package import order\nfrom ..expressions import terms\nfrom ..csharp import outline\n",
            "application/ports/files.py": "from ...domain.object.column import a\n",
-           "application/index/build.py": "from ..ports import files\nfrom ...domain.schema.identity import b\nfrom ...shared import graphs\n",
+           "application/saving.py": "from .ports import files\nfrom ..domain.schema import identity\n",
+           "application/index/build.py": "from ..ports import files\nfrom ..saving import finish\nfrom ...domain.schema.identity import b\nfrom ...shared import graphs\n",
            "infrastructure/files/raw.py": "import os\n", "infrastructure/files/schema.py": "from .raw import a\nfrom ...domain.schema import identity\n",
-           "infrastructure/files/object/read.py": "from ..schema import b\nfrom .. import raw\nfrom ....domain.object import column\nfrom ....application.ports import files\n",
+           "infrastructure/files/object/read.py": "from ..schema import b\nfrom .. import raw\nfrom ....domain.expressions import terms\nfrom ....application.ports import files\n",
+           "domain/sqlscript/model.py": "", "infrastructure/files/sqlscript/reader.py": "from ..schema import b\nfrom ....domain.sqlscript import model\nfrom ....domain.package import order\n",
            "infrastructure/site/sql.py": "from ...application.ports import files\nfrom ...shared import text\n",
            "infrastructure/site/site_pass.py": "from . import sql\nimport crt_ep.application.ports.files\nX = crt_ep.application.ports.files.Y\n",
            "interfaces/start.py": "from ..infrastructure.files.object import read\nfrom ..infrastructure.site import sql\nfrom ..application.index import build\n"
@@ -68,8 +70,8 @@ def test_an_edge_outside_the_table():
     only({"shared/f.py": "from ..domain.schema import identity\n", "domain/schema/identity.py": ""}, "(shared) may not import crt_ep.domain.schema.identity")
     only({"domain/schema/d.py": "from ...application.index import scan\n", **scan}, "(domain.schema) may not import crt_ep.application.index.scan")
     only({"domain/schema/d.py": "from ...infrastructure.files import raw\n", "infrastructure/files/raw.py": ""}, "(domain.schema) may not import crt_ep.infrastructure.files.raw")
-    only({"application/index/scan.py": "from ...infrastructure.index import store\n", "infrastructure/index/store.py": ""}, "(application) may not import crt_ep.infrastructure.index.store")
-    only({"application/index/build.py": "from ...interfaces import cli\n", "interfaces/cli/__init__.py": ""}, "(application) may not import crt_ep.interfaces.cli")
+    only({"application/index/scan.py": "from ...infrastructure.index import store\n", "infrastructure/index/store.py": ""}, "(application.index) may not import crt_ep.infrastructure.index.store")
+    only({"application/index/build.py": "from ...interfaces import cli\n", "interfaces/cli/__init__.py": ""}, "(application.index) may not import crt_ep.interfaces.cli")
     only({"application/ports/p.py": "from ..index import scan\n", **scan}, "(application.ports) may not import crt_ep.application.index.scan")
     only({"infrastructure/index/store.py": "from ...application.index import scan\n", **scan}, "(infrastructure.index) may not import crt_ep.application.index.scan")
     only({"infrastructure/index/store.py": "from ... import interfaces\n"}, "(infrastructure.index) may not import crt_ep.interfaces")
@@ -88,6 +90,25 @@ def test_a_folder_nobody_named_yet_is_alone():
          "(infrastructure.files) may not import crt_ep.infrastructure.files.object.read")
     only({"infrastructure/files/object/a.py": "from ...site import sql\n", "infrastructure/site/sql.py": ""}, "(infrastructure.files.object) may not import crt_ep.infrastructure.site.sql")
     only({"infrastructure/site/a.py": "from ..files.object import read\n", "infrastructure/files/object/read.py": ""}, "may not import crt_ep.infrastructure.files.object.read")
+
+
+def test_a_file_reader_sees_the_common_ground_and_its_own_kind():
+    kinds = {f"domain/{name}/m.py": "" for name in ("schema", "package", "expressions", "csharp", "object", "sqlscript")}
+    ground = "from ..{0}domain.schema import m\nfrom ..{0}domain.package import m as p\nfrom ..{0}domain.expressions import m as e\nfrom ..{0}domain.csharp import m as c\n"
+    clean(kinds | {"infrastructure/files/a.py": ground.format("."), "infrastructure/files/gadget/a.py": ground.format(".."), "infrastructure/files/sqlscript/a.py": ground.format("..")
+                   + "from ....domain.sqlscript import m as own\n"})
+    for folder, dots, kind in (("infrastructure/files", "...", "sqlscript"), ("infrastructure/files/sqlscript", "....", "object"), ("infrastructure/files/object", "....", "sqlscript"),
+                               ("infrastructure/files/object", "....", "object")):  # the last one: a kind without a line of its own sees no kind, its own neither
+        only(kinds | {f"{folder}/a.py": f"from {dots}domain.{kind} import m\n"}, f"({folder.replace('/', '.')}) may not import crt_ep.domain.{kind}.m")
+
+
+def test_a_context_of_the_use_cases_does_not_import_another():
+    other = {"application/knowledge/b.py": ""}
+    only({**other, "application/index/a.py": "from ..knowledge import b\n"}, "(application.index) may not import crt_ep.application.knowledge.b")
+    only({"application/knowledge/__init__.py": "", "application/index/a.py": "def f():\n    from crt_ep.application import knowledge\n"}, "a.py:2", "(application.index) may not import crt_ep.application.knowledge")
+    only({**other, "application/saving.py": "from .knowledge import b\n"}, "(application) may not import crt_ep.application.knowledge.b")
+    only({"application/saving.py": "", "application/ports/p.py": "from .. import saving\n"}, "(application.ports) may not import crt_ep.application.saving")
+    clean({"application/saving.py": "from .ports import p\n", "application/ports/p.py": "", "application/index/a.py": "from .. import saving\nfrom ..ports import p\nfrom . import c\n", "application/index/c.py": ""})
 
 
 def test_the_doors_do_not_import_each_other():
@@ -146,6 +167,20 @@ def test_the_current_tree_only_through_the_bridge():
     clean({"infrastructure/legacy/kinds.py": "from creatio_schemas.describe.core import open_item\n"})
 
 
+def test_an_import_function_is_called_with_a_literal_name_where_it_is_named():
+    ways = ("imp = __import__\nX = imp('creatio_schemas')\n", "def f(load=__import__): ...\n", "X = [*map(__import__, ['creatio_schemas'])]\n", "X = __import__('creatio_' + 'schemas')\n",
+            "X = __import__.__call__('creatio_schemas')\n", "import builtins\nimp = builtins.__import__\n", "import importlib\nload = importlib.import_module\n",
+            "from importlib import import_module\nload = import_module\n", "import importlib\ndef f(name):\n    return importlib.import_module(name)\n")
+    words = "an import of a computed name, or an import function under another name"
+    for text in ways:
+        for path in ("infrastructure/index/a.py", "infrastructure/legacy/kinds.py", "interfaces/cli/a.py", "gates/a.py"):
+            only({path: text}, "a.py:" if path.endswith("a.py") else "kinds.py:", words)
+        found({"domain/schema/a.py": text}, words)
+    for text in ("from .load import load\nX = load('creatio_schemas')\n", "from . import load\nX = load.importlib.import_module('creatio_schemas')\n"):
+        found({"infrastructure/index/load.py": "import importlib\nfrom importlib import import_module as load\n", "infrastructure/index/a.py": text}, "a.py:", words)
+    clean({"shared/f.py": "", "infrastructure/index/a.py": "import importlib\nX = importlib.import_module('crt_ep.shared.f'), __import__('json')\n", "domain/schema/a.py": "X = __import__('json')\n"})
+
+
 def test_a_package_outside_the_standard_library():
     only({"shared/f.py": "try:\n    from orjson import loads\nexcept ImportError:\n    from json import loads\n"}, "f.py:2", "orjson is not in the standard library")
 
@@ -181,6 +216,15 @@ def test_state_written_from_another_module():
     table = {"application/index/store.py": "KINDS = {1: 2}\n"}
     only({**table, "application/index/scan.py": "from .store import KINDS\nKINDS[2] = 3\n"}, "scan.py:2", "written by another module", "application.index.store:KINDS")
     only({**table, "application/index/scan.py": "from . import store\n\ndef f():\n    store.KINDS = {}\n"}, "scan.py:4", "application.index.store:KINDS")
+
+
+def test_a_container_made_any_way_is_state_when_it_is_written():
+    for made in ("{k: v for k, v in ()}", "[x for x in ()]", "{x for x in ()}", "dict.fromkeys([])", "dict.fromkeys('ab', 0)", "[0] * 8", "8 * [None]", "[1] + [2]"):
+        write = {"{x": "CACHE.add(1)", "[x": "CACHE.append(1)"}.get(made[:2], "CACHE[0] = 1")
+        only({"application/index/store.py": f"CACHE = {made}\n\ndef f():\n    {write}\n"}, "store.py:4", "application.index.store:CACHE", "written by a function")
+        only({"application/index/store.py": f"class C:\n    CACHE = {made}\n\ndef f():\n    C.{write}\n"}, "store.py:5", "application.index.store:C.CACHE")
+        only({"application/index/store.py": f"CACHE = {made}\n", "application/index/scan.py": f"from .store import CACHE\n{write}\n"}, "scan.py:2", "application.index.store:CACHE", "written by another module")
+        clean({"application/index/store.py": f"CACHE = {made}\n"})  # filled and never written: a constant
 
 
 def test_a_constant_a_local_name_and_a_method_are_no_state():
@@ -316,10 +360,12 @@ def test_a_pure_layer_does_not_reach_the_outside():
             "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from pathlib import Path\n": (3, "pathlib.Path"), "from io import StringIO, BytesIO\n": (1, "io.BytesIO"),
             "X = __import__('subprocess')\n": (1, "subprocess"), "from xml.etree import ElementTree\n": (1, "xml.etree.ElementTree"), "import collections, glob\n": (1, "glob"),
             "def f(p):\n    with open(p) as file:\n        return file\n": (2, "open"), "def f():\n    print('x')\n": (2, "print"), "X = input()\n": (1, "input"), "def f():\n    breakpoint()\n": (2, "breakpoint"),
-            "def f(out=print):\n    out('x')\n": (1, "print")}
+            "def f(out=print):\n    out('x')\n": (1, "print"), "def f():\n    return eval(\"open('x')\")\n": (2, "eval"), "X = 1\nexec('import os')\n": (2, "exec"),
+            "run = exec\n": (1, "exec"), "X = compile('1', 'x', 'eval')\n": (1, "compile"), "def f(p):\n    return __builtins__['open'](p)\n": (2, "__builtins__"),
+            "X = __builtins__.open\n": (1, "__builtins__")}
     ways |= {f"import {name}\n": (1, name) for name in ("urllib.request", "http.client", "socket", "shutil", "tempfile", "io", "sys", "time", "logging")}
     for text, (line, name) in ways.items():
-        for path in ("shared/f.py", "domain/object/column.py", "application/index/f.py", "application/ports/f.py"):
+        for path in ("shared/f.py", "domain/object/column.py", "application/index/f.py", "application/ports/f.py", "application/f.py", "interfaces/text/f.py"):
             only({path: text}, f"{Path(path).name}:{line}: {name} ", "this layer is pure")
             clean({"infrastructure/files/f.py": text, "interfaces/cli/f.py": text})
 
@@ -338,8 +384,11 @@ def test_a_pure_layer_reads_no_clock_and_makes_no_identifier():
             "import datetime as d\nX = d.date.today()\n": "datetime.date.today", "from datetime import datetime\nX = datetime.fromtimestamp(1)\n": "datetime.datetime.fromtimestamp",
             "from datetime import datetime\nX = datetime.utcnow()\n": "datetime.datetime.utcnow"}
     ways |= {f"from uuid import {name}\n": f"uuid.{name}" for name in ("uuid1", "uuid6", "uuid8")}
+    ways |= {"import uuid\nX = uuid.getnode()\n": "uuid.getnode", "from datetime import datetime\nX = datetime.utcfromtimestamp(0)\n": "datetime.datetime.utcfromtimestamp",
+             "import contextlib\ndef f():\n    return contextlib.chdir('.')\n": "contextlib.chdir", "from contextlib import redirect_stdout as to\n": "contextlib.redirect_stdout",
+             "import contextlib as c\nX = c.redirect_stderr\n": "contextlib.redirect_stderr"}
     for text, name in ways.items():
-        for path in ("shared/f.py", "domain/object/column.py", "application/index/f.py"):
+        for path in ("shared/f.py", "domain/object/column.py", "application/index/f.py", "interfaces/text/f.py"):
             only({path: text}, f"{name} reads the clock or makes an identifier")
         clean({"infrastructure/files/f.py": text, "interfaces/cli/f.py": text})
     clean({"domain/object/column.py": "import uuid\nfrom datetime import datetime\nX = uuid.UUID(int=1), datetime.fromisoformat('2026-01-01'), datetime(2026, 1, 1)\n"})
@@ -389,7 +438,7 @@ def test_size_is_a_warning_and_no_error():
     many = "def f(x):\n" + "    if x: ...\n" * 15
     clean({"application/index/scan.py": long, "application/index/read.py": wide.format(""), "application/index/store.py": many})
     for text, word in ((long + "    x = 1\n", "151 lines, over 150"), (wide.format(", j"), "9 parameters, over 8"),
-                       (many + "    for y in x: ...\n", "16 branches, over 15"), ("def f(x):\n    return __import__(x)\n", "computed name")):
+                       (many + "    for y in x: ...\n", "16 branches, over 15")):
         errors, warnings = check({"application/index/scan.py": text})
         assert not errors and len(warnings) == 1 and word in warnings[0], (errors, warnings)
 
@@ -404,7 +453,7 @@ def test_the_command_fails_on_an_error_and_passes_on_a_warning():
         for name in ["gates/import_graph.py", "gates/kit_architecture.py", "../kit-architecture.json"]:
             (Path(temp) / "crt_ep" / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(kit_architecture.PACKAGE / name, Path(temp) / "crt_ep" / name)
-        for text, code, last in (("def f(x):\n    return __import__(x)\n", 0, "0 errors, 1 warnings"), ("import sys\nsys.path.pop()\n", 1, "1 errors, 0 warnings")):
+        for text, code, last in (("X = 1\ndef f(a, b, c, d, e, g, h, i, j): ...\n", 0, "0 errors, 1 warnings"), ("import sys\nsys.path.pop()\n", 1, "1 errors, 0 warnings")):
             (Path(temp) / "crt_ep" / "interfaces" / "planted.py").write_text(text, encoding="utf-8")
             done = subprocess.run([sys.executable, "-m", "crt_ep.gates.kit_architecture"], cwd=temp, env=dict(os.environ, PYTHONPATH=temp),
                                   capture_output=True, text=True, encoding="utf-8")
