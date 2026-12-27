@@ -108,6 +108,7 @@ against the original with `check_uid_unchanged`. A new model has no original.
 The facts are plain data the use case got from the index, a site or another reader: the parent's tree, `{object: columns}`, `{uid: name}`. Where the old class did
 `self.workspace.find(...)`, the new function has an argument. When a change needs a UId of another schema, the use case finds it first: `script_uids(packages, name)` reads every matching descriptor and raises if any is unreadable.
 It returns sorted, distinct logical UIds. Two layers of one schema are one logical UId and cause no ambiguity.
+A new kind gets no search over all packages of its own: the look-up will come from the names the index holds, and `script_uids` goes when it is there.
 The caller decides. An empty list is a miss, one UId goes to `add_dependency`, and with several the caller asks and writes nothing.
 
 A **`ValueError`** says that the caller asked for something that does not exist: an unknown engine, a bad name. The model stays as it was. A **`Problem`** says that the model as it stands

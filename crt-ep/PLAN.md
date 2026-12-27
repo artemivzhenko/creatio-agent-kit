@@ -47,9 +47,9 @@ crt-ep/
       knowledge/        recipes, code style, facts
       describe/ generate/ merge/ delivery/ ...    (later stages)
     infrastructure/   the ports made real
-      files/            Creatio's files: bytes, encoding, folders; what all kinds share lies directly here,
+      files/            Creatio's files: bytes, encoding, folders, the one scan of the packages; what all kinds share lies directly here,
                         and one folder per kind, the SQL script first, the others in stage 2
-      index/            the disk scan, the SQLite store
+      index/            the SQLite store
       site/             a site, clio, a local installation
       legacy/           the bridge, until stage 2
     interfaces/       how it is called
@@ -108,7 +108,7 @@ with the current tree. Four conditions keep the bridge honest:
 - it is the only file in `crt_ep` that may import the current tree, and the architecture check enforces that;
 - the coordinator drops the old workspace cache together with its own, so that both see the same files;
 - **it returns the inputs of every result, not only the result** (below);
-- stage 2 replaces the file and changes nothing else in the index.
+- stage 2 takes one kind after the other out of this file. The choice of the kind and the look-ups move into the building of an entry (`application/index`); nothing else in the index changes.
 
 ### The contract of the bridge: every input is reported
 
@@ -217,8 +217,8 @@ Written **before** the index is taken apart, because it judges everything after.
 
 ### Step 4. The index in six parts
 
-- The copy landed in `infrastructure/index` whole. Now it goes to its layers: `scan`, `store` and the SQL queries stay; `symbols`, `build` and the `coordinator` become use cases in `application/index`; the text answers go to `interfaces/text`; the rules of identity to `domain/schema`.
-- Nothing is improved here: the same answers, the same list of known differences.
+- The copy landed in `infrastructure/index` whole. Now it goes to its layers: the `store` and the SQL queries stay; the `scan` goes to `infrastructure/files`, which alone knows how a package lies on the disk; `symbols`, `build` and the `coordinator` become use cases in `application/index`; the text answers go to `interfaces/text`; the rules of identity to `domain/schema`.
+- Nothing is improved here: the same answers, the same list of known differences. One that belongs to a way in that no longer exists leaves the list by name.
 
 **Exit:** the answers still byte-equal, the list unchanged, the check at zero, the named exceptions for the first copies gone.
 
