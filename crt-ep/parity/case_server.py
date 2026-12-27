@@ -10,11 +10,13 @@ from collections import Counter
 from importlib.util import find_spec
 from pathlib import Path
 
+from case_knowledge import next_page
 from run import Case, TREES
 
 ROOT = TREES["current"].parents[1]
 ID = "Backend/C#/HowToRunBackgroundTask"
 QUESTIONS = [("recipe", given) for given in (
+    {"action": "search", "area": "SQL", "limit": 3},
     {"action": "search", "query": "event"}, {"action": "search", "query": "event", "limit": 0}, {"action": "search", "query": "event", "limit": 3, "offset": 2},
     {"action": "search", "area": "SQL"}, {"action": "search", "query": "event", "limit": 25}, {"action": "search", "query": "zzqq"}, {"action": "search"},
     {"action": "get", "recipe_id": ID}, {"action": "get", "recipe_id": ID, "part": "traps", "query": "event"}, {"action": "get", "recipe_id": "P-A4"},
@@ -51,8 +53,11 @@ def current():
         elif text.startswith("error: ") and not failed:
             named["an error is marked as one"] += 1
             failed = True
+        if given["action"] == "search" and not failed:
+            text = next_page(text, named, given.get("query", ""), given.get("area", ""), given.get("limit") or 8, given.get("offset", 0))
         answers[at] = [text, failed]
-    assert named == {"description": 2, "instructions": 1, "bare name": 6, "a needed argument is asked for": 3, "an error is marked as one": 1}, named
+    assert named == {"description": 2, "instructions": 1, "bare name": 6, "a needed argument is asked for": 3,
+                     "an error is marked as one": 1, "next page keeps search arguments": 2}, named
     return json.dumps([tools, answers], ensure_ascii=False).encode()
 
 

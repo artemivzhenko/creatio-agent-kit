@@ -39,6 +39,16 @@ class StandIn:
         return lambda fn: fn
 
 
+def next_page(text, named, query="", area="", limit=8, offset=0):
+    size = max(1, min(limit, 25))
+    old = f'next: recipe("search", query, offset={max(offset, 0) + size})'
+    args = ("query, " if query.strip() else "") + (f"area={area!r}, " if area else "") + (f"limit={size}, " if size != 8 else "")
+    if args != "query, " and old in text:
+        named["next page keeps search arguments"] += 1
+        return text.replace(old, old.replace("query, ", args))
+    return text
+
+
 def current(mode):
     # run.py gives this side its own temporary working directory.
     os.environ.update(KB_TOOLS=mode, CREATIO_KB_STATS_DIR=str(Path.cwd()), CREATIO_KB_ROOT=str(ROOT))
@@ -75,7 +85,12 @@ def current(mode):
         return json.dumps([changed, skipped, refused, recipe.get_code_style()]).encode()
     base = server.kb()
     server.kb = lambda: base
-    return answers(mode, base.recipes, base.skipped, base.areas(), facts.load(), {key: getattr(recipe, tool) for key, tool in TOOLS.items()})
+    ask = {key: getattr(recipe, tool) for key, tool in TOOLS.items()}
+    named = Counter()
+    ask["search"] = lambda *args: next_page(recipe.search_recipes(*args), named, *args)
+    result = answers(mode, base.recipes, base.skipped, base.areas(), facts.load(), ask)
+    assert named["next page keeps search arguments"] == (0 if mode == "flat" else 27), named
+    return result
 
 
 def sample(fingerprint):

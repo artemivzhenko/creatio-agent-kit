@@ -76,22 +76,26 @@ def _select(base: Library, name: str, part: str = "", detail: bool = False) -> S
     return Selection(name, recipe, [], content=recipe_part(recipe, "summary"), traps=recipe_part(recipe, "traps"), size=size)
 
 
+PAGE_SIZE = 8
+
+
 @dataclass(frozen=True)
 class Page:
     query: str
     area: str
+    limit: int
     offset: int
     total: int
     recipes: list[Recipe]
     single: Selection | None
 
 
-def search(kb: KnowledgeBase, query: str, area: str = "", limit: int = 8, offset: int = 0) -> Page:
+def search(kb: KnowledgeBase, query: str, area: str = "", limit: int = PAGE_SIZE, offset: int = 0) -> Page:
     base = kb._index()
     limit, offset = max(1, min(limit, 25)), max(offset, 0)
     results = [(r, 0.0) for r in base.list(area=area)] if area and not query.strip() else base.search(query, area=area or None, limit=25)
     single = _select(base, results[0][0].id) if len(results) == 1 else None
-    return Page(query, area, offset, len(results), [r for r, _ in results[offset:offset + limit]], single)
+    return Page(query, area, limit, offset, len(results), [r for r, _ in results[offset:offset + limit]], single)
 
 
 def api(kb: KnowledgeBase, symbol: str, limit: int = 10) -> list[tuple[Recipe, int]]:

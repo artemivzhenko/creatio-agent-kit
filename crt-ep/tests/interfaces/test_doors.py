@@ -145,6 +145,41 @@ def hints(door, ask):
     return given
 
 
+def follow_pages(ask):
+    for given in ({"area": "SQL"}, {"query": "event"}, {"query": "event", "area": "Backend"}):
+        whole, failed = in_command_line("search", given | {"limit": 25})
+        expected = whole.splitlines()[:-1]
+        assert not failed and 3 < len(expected) <= 25
+        answer, failed = ask("search", given | {"limit": 3})
+        seen = []
+        while True:
+            assert not failed
+            rows, _, _ = answer.rpartition("\nUse ")
+            hits, more, hint = rows.partition("\nshowing ")
+            seen.extend(hits.splitlines())
+            if not more:
+                break
+            assert len(hits.splitlines()) == 3 and len(seen) < len(expected)
+            hint = hint.split("; next: ")[1]
+            if ask is in_command_line:
+                answer, failed = command(*shlex.split(hint.replace("<query>", "event"))[3:])
+            else:
+                call = ast.parse(hint, mode="eval").body
+                assert [ast.unparse(arg) for arg in call.args[1:]] == (["query"] if "query" in given else [])
+                args = {key.arg: key.value.value for key in call.keywords}
+                answer, failed = tool(call.func.id, {"action": call.args[0].value, **args, **({"query": "event"} if call.args[1:] else {})})
+        assert seen == expected
+
+
+def test_command_search_pages():
+    follow_pages(in_command_line)
+
+
+@needs_mcp
+def test_server_search_pages():
+    follow_pages(in_server)
+
+
 def test_a_hint_of_the_command_line_is_a_command():
     given = hints(cli, in_command_line)
     knowledge = f"{PROGRAM} knowledge "

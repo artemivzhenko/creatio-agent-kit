@@ -20,7 +20,7 @@ NEXT = "\n\nnext: style[guide=<guide>] before writing code. Use 'csharp' for C# 
 
 def test_publisher():
     selection = Selection(ORDER.id, ORDER, [], content="Order\nTrap", traps="Trap\nGap", size=1)
-    single = Page("order", "", 0, 1, [ORDER], selection)
+    single = Page("order", "", 8, 0, 1, [ORDER], selection)
     body = HEADER + """Order
 Trap
 
@@ -32,7 +32,7 @@ code: 1 lines - get['UsrOrder', part="code"]"""
     missing = Selection(ORDER.id, ORDER, [], part="traps")
     assert text.get(missing, call) == HEADER + "(this recipe has no traps part)" + NEXT
     for offset, more in [(0, "showing 1 of 2; next: search[query, offset=1]\n"), (1, "")]:
-        page = Page("order", "", offset, 2, [ORDER], None)
+        page = Page("order", "", 8, offset, 2, [ORDER], None)
         assert text.search(page, call, cut) == ("<search>UsrOrder [SQL] Order\n" + more
                                                + "Use get[<id>] to read the full recipe with its code.</search>")
     assert text.api("Order", [(ORDER, 2)], call) == (
@@ -62,9 +62,9 @@ def test_a_whole_recipe_and_a_long_hit():
     header = HEADER.replace("area: SQL", "area: SQL / Views")
     assert text.get(Selection("UsrOrder", recipe, [], True, "select 1", part="all"), call, cut) == header + "select 1" + NEXT
     assert text.get(Selection("UsrOrder", recipe, [], True, "", part="all"), call, cut) == header.rstrip() + NEXT  # an empty file, not a part that is not there
-    assert text.search(Page("order", "", 0, 2, [recipe], None), call).splitlines()[0] == "UsrOrder [SQL] " + "x" * 160
+    assert text.search(Page("order", "", 8, 0, 2, [recipe], None), call).splitlines()[0] == "UsrOrder [SQL] " + "x" * 160
     recipe = Recipe("UsrOrder", "Order", "SQL", "", "UsrOrder.sql", "First. Second")
-    assert text.search(Page("order", "", 0, 2, [recipe], None), call).splitlines()[0] == "UsrOrder [SQL] First"
+    assert text.search(Page("order", "", 8, 0, 2, [recipe], None), call).splitlines()[0] == "UsrOrder [SQL] First"
 
 
 def test_refusals():
@@ -75,11 +75,11 @@ def test_refusals():
     assert text.get(Selection("UsrLead", None, []), call) == (
         """No recipe with id "UsrLead". Use search to find the right id.\ntry: search['UsrLead']""")
     assert text.get(Selection("js/UsrLead", None, []), call).endswith("try: search['UsrLead']")
-    assert text.search(Page("", "", 0, 0, [], None), call).endswith("try: search['lookup']")
+    assert text.search(Page("", "", 8, 0, 0, [], None), call).endswith("try: search['lookup']")
     error = "part must be one of summary, code, traps, all"
     assert text.get(Selection("UsrOrder", ORDER, [], error=error), call) == (
         """error: part must be one of summary, code, traps, all\ntry: get['UsrOrder', part="code"]""")
-    assert text.search(Page("lead", "SQL", 0, 0, [], None), call) == (
+    assert text.search(Page("lead", "SQL", 8, 0, 0, [], None), call) == (
         'No recipe matched "lead" in area SQL.\nTry fewer or more general words, or call overview to see what exists.\n'
         "try: search['lead']")
     assert text.api("Lead", [], call) == (

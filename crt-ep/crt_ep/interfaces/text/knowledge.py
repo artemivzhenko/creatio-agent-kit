@@ -3,7 +3,7 @@
 import json
 from collections.abc import Callable
 
-from crt_ep.application.knowledge.queries import Fact, Facts, Guide, Overview, Page, Selection
+from crt_ep.application.knowledge.queries import PAGE_SIZE, Fact, Facts, Guide, Overview, Page, Selection
 from crt_ep.application.knowledge.recipes import Recipe
 
 # call(action, None) gives the action name alone for use in prose, call(None, args) the arguments alone.
@@ -67,7 +67,13 @@ def search(result: Page, call: Call, cut: Cut = _uncut) -> str:
         sentence = recipe.summary(300).split(". ")[0][:160] if recipe.description.strip() else recipe.title
         lines.append(f"{recipe.id} [{recipe.area}] {sentence}")
     if offset + len(page) < result.total:
-        lines.append(f"showing {len(page)} of {result.total}; next: {call('search', f'query, offset={offset + len(page)}')}")
+        args = ["query"] if query.strip() else []
+        if area:
+            args.append(f"area={area!r}")
+        if result.limit != PAGE_SIZE:
+            args.append(f"limit={result.limit}")
+        args.append(f"offset={offset + len(page)}")
+        lines.append(f"showing {len(page)} of {result.total}; next: {call('search', ', '.join(args))}")
     lines.append(f"Use {call('get', '<id>')} to read the full recipe with its code.")
     return cut("search", "\n".join(lines))
 

@@ -51,7 +51,7 @@ def run(action: Action, arguments: dict, call: Call, cut: Cut) -> tuple[str, boo
 def _knowledge(kb: KnowledgeBase) -> list[Action]:
     # `limit` 0 means "not given", as in the old server: the two actions that share it have different defaults.
     def search(call: Call, cut: Cut, query: str = "", area: str = "", limit: int = 0, offset: int = 0) -> str:
-        return text.search(queries.search(kb, query, area, limit or 8, offset), call, cut)
+        return text.search(queries.search(kb, query, area, limit or queries.PAGE_SIZE, offset), call, cut)
 
     def get(call: Call, cut: Cut, recipe_id: str, part: str = "", detail: bool = False) -> str:
         return text.get(queries.get(kb, recipe_id, part, detail), call, cut)
