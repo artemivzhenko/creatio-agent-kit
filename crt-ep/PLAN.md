@@ -3,7 +3,7 @@
 `crt-ep` is the engineering platform for Creatio that replaces the library under this kit. It grows here, beside the current tree,
 and takes the code over block by block. The Python package is `crt_ep`.
 
-Status, 2026-12-27: steps 0 and 1 stand and checkpoint A is passed; the port of the schemas (S73-T05), the tightened check (S73-T06) and the knowledge layer (S76-T01) stand on them. The new server (S76-T02) is next, then step 2.
+Status, 2026-12-27: steps 0 and 1 stand and checkpoint A is passed; the port of the schemas (S73-T05), the tightened check (S73-T06) the knowledge layer (S76-T01) and the two doors, command line and server (S76-T02), stand on them. The server is connected nowhere. Next is step 2.
 
 ## What stage 1 delivers
 

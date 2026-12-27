@@ -6,8 +6,8 @@ from collections.abc import Callable
 from crt_ep.application.knowledge.queries import Fact, Facts, Guide, Overview, Page, Selection
 from crt_ep.application.knowledge.recipes import Recipe
 
-# call(action, None) gives the action name alone for use in prose.
-Call = Callable[[str, str | None], str]
+# call(action, None) gives the action name alone for use in prose, call(None, args) the arguments alone.
+Call = Callable[[str | None, str | None], str]
 Cut = Callable[[str, str], str]
 
 
@@ -19,10 +19,12 @@ def overview(base: Overview, call: Call) -> str:
     clio_search = call("search", "query, area='Clio'")
     clio_get = call("get", "'execute-sql-script'")
     clio_block = call("get", "'clio-sql-and-data'")
+    csharp, frontend = call(None, "guide='csharp'"), call(None, "guide='frontend'")
     lines = [
         f"Creatio knowledge base at {base.place}", f"{base.count} recipes.",
+        *([f"{len(base.unreadable)} more could not be read:", *(f"   {line}" for line in base.unreadable)] if base.unreadable else []),
         f"Before writing Creatio code, search with {call('search', '')} and read the full example with {call('get', '<id>')}.",
-        f"Read {call('style', '')} before writing or reviewing code. Use guide='csharp' for C# and guide='frontend' for client code.",
+        f"Read {call('style', '')} before writing or reviewing code. Use {csharp} for C# and {frontend} for client code.",
         f"For Clio, {clio_search} finds block skills and command references. "
         f"{clio_get} shows syntax, options and examples. {clio_block} shows workflows and verified traps.",
         "",

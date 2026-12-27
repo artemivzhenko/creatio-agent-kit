@@ -20,6 +20,7 @@
     "gates": []
   },
   "exceptions": [],
+  "outside": {"mcp": ["interfaces.mcp"]},
   "pure": {
     "layers": ["shared", "domain", "application", "interfaces.text"],
     "library": ["__future__", "abc", "base64", "binascii", "bisect", "collections", "contextlib", "copy", "csv", "dataclasses", "datetime", "decimal",

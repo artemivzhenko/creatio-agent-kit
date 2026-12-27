@@ -6,7 +6,7 @@ from crt_ep.interfaces.text import knowledge as text
 
 
 def call(action, args):
-    return action if args is None else f"{action}[{args}]"
+    return args if action is None else action if args is None else f"{action}[{args}]"
 
 
 def cut(action, text):
@@ -43,7 +43,8 @@ code: 1 lines - get['UsrOrder', part="code"]"""
 
 
 def test_overview():
-    lines = text.overview(Overview("dev", 3, {"Mobile": {"(root)": 1, "Data": 2}}), call).split("\n")
+    areas = {"Mobile": {"(root)": 1, "Data": 2}}
+    lines = text.overview(Overview("dev", 3, areas, []), call).split("\n")
     assert lines[:-1] == [
         "Creatio knowledge base at dev", "3 recipes.",
         "Before writing Creatio code, search with search[] and read the full example with get[<id>].",
@@ -52,6 +53,8 @@ def test_overview():
         "get['clio-sql-and-data'] shows workflows and verified traps.",
         "", "Mobile (3)", "     1  (root)", "     2  Data", ""]
     assert lines[-1].startswith("Areas: ClassicUI (Creatio 7.x pages")
+    unread = text.overview(Overview("dev", 3, areas, ["UsrOrder.sql: locked", "UsrLead.ts: not UTF-8"]), call).split("\n")
+    assert unread == [*lines[:2], "2 more could not be read:", "   UsrOrder.sql: locked", "   UsrLead.ts: not UTF-8", *lines[2:]]
 
 
 def test_a_whole_recipe_and_a_long_hit():

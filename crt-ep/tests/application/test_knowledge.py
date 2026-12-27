@@ -46,6 +46,7 @@ def test_recipes():
     assert kb.inventory()[0] is recipes
     assert skipped == ["code/ts/UsrShipment.ts: unreadable",
                        "code/ts/UsrLead.ts: no header block, title derived from filename"]
+    assert q.overview(kb).unreadable == ["code/ts/UsrShipment.ts: unreadable"]
     assert q.get(kb, "UsrLead").recipe.title == "Usr lead"
     assert q.get(kb, "UsrOrder").recipe is None and len(q.get(kb, "UsrOrder").twins) == 3
     js = q.get(kb, "js/UsrOrder").recipe

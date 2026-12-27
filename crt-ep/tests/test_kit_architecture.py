@@ -10,7 +10,7 @@ from pathlib import Path
 
 from crt_ep.gates import kit_architecture
 
-CONFIG = json.loads(kit_architecture.CONFIG.read_text(encoding="utf-8"))
+CONFIG = json.loads(kit_architecture.CONFIG.read_text(encoding="utf-8")) | {"outside": {}}  # the planted trees use no package from outside, and an unused entry is an error
 PORTS_SEE_USE_CASES = CONFIG["layers"] | {"application.ports": ["domain", "shared", "application.index", "application.queries"]}  # a looser table, so that a re-export has a way to take
 SKELETON = [path.relative_to(kit_architecture.PACKAGE).as_posix() for path in kit_architecture.PACKAGE.rglob("__init__.py")]
 
@@ -183,6 +183,27 @@ def test_an_import_function_is_called_with_a_literal_name_where_it_is_named():
 
 def test_a_package_outside_the_standard_library():
     only({"shared/f.py": "try:\n    from orjson import loads\nexcept ImportError:\n    from json import loads\n"}, "f.py:2", "orjson is not in the standard library")
+
+
+def test_a_package_from_outside_belongs_to_the_folders_the_table_names():
+    door = {"interfaces/mcp/server.py": "from mcp.types import Tool\n"}
+    outside = {"mcp": ["interfaces.mcp"]}
+    only(door, "server.py:1", "mcp is not in the standard library")
+    clean(door, outside=outside)
+    clean({"interfaces/mcp/tools/a.py": "def f():\n    import mcp.server\n"}, outside=outside)
+    for name in ("interfaces/cli/a.py", "interfaces/a.py", "interfaces/mcp_two/a.py", "infrastructure/site/a.py"):
+        only({**door, name: "import mcp\n"}, "a.py:1", "mcp is not in the standard library", outside=outside)
+    only({"interfaces/mcp/server.py": "import mcp\nimport mcp_types\n"}, "server.py:2", "mcp_types is not in the standard library", outside=outside)
+    only({}, "nothing in crt_ep.interfaces.mcp imports mcp any more", outside=outside)
+    only(door, "nothing in crt_ep.interfaces.cli imports mcp any more", outside={"mcp": ["interfaces.mcp", "interfaces.cli"]})
+    only({"interfaces/mcp/server.py": "import creatio_schemas\n"}, "may be imported only by crt_ep.infrastructure.legacy.kinds", outside={"creatio_schemas": ["interfaces.mcp"]})
+    files = {"mcp": ["infrastructure.files"]}  # a folder that others may import
+    given = {"infrastructure/files/a.py": "import mcp\nfrom mcp.types import Tool as T\ndef own(): return mcp\n"}
+    clean({**given, "infrastructure/files/b.py": "from .a import mcp\n", "interfaces/cli/a.py": "from ...infrastructure.files.a import own\n"}, outside=files)
+    for text in ("from ...infrastructure.files.a import mcp\n", "from ...infrastructure.files.a import T\n", "from ...infrastructure.files import a\nX = a.mcp\n"):
+        only({**given, "interfaces/cli/a.py": text}, "a.py:", "it may not leave infrastructure.files", outside=files)
+    only({"shared/a.py": "import mcp\n"}, "mcp is allowed in shared, and the layer shared is pure", outside={"mcp": ["shared"]})
+    only({"interfaces/text/a.py": "import mcp\n"}, "the layer interfaces.text is pure", outside={"mcp": ["interfaces"]})
 
 
 def test_an_edit_of_the_import_path():
@@ -453,6 +474,7 @@ def test_the_command_fails_on_an_error_and_passes_on_a_warning():
         for name in ["gates/import_graph.py", "gates/kit_architecture.py", "../kit-architecture.json"]:
             (Path(temp) / "crt_ep" / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(kit_architecture.PACKAGE / name, Path(temp) / "crt_ep" / name)
+        (Path(temp) / "crt_ep/interfaces/mcp/server.py").write_text("import mcp\n", encoding="utf-8")  # what the real table allows from outside
         for text, code, last in (("X = 1\ndef f(a, b, c, d, e, g, h, i, j): ...\n", 0, "0 errors, 1 warnings"), ("import sys\nsys.path.pop()\n", 1, "1 errors, 0 warnings")):
             (Path(temp) / "crt_ep" / "interfaces" / "planted.py").write_text(text, encoding="utf-8")
             done = subprocess.run([sys.executable, "-m", "crt_ep.gates.kit_architecture"], cwd=temp, env=dict(os.environ, PYTHONPATH=temp),

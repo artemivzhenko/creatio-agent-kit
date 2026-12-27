@@ -5,6 +5,9 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S76-T02 gives `crt-ep` its two doors to the recipes, the code style and the platform facts: `python -m crt_ep.interfaces.cli knowledge ...` and the server `python -m crt_ep.interfaces.mcp`
+  (optional dependency `mcp`), both built from one table. The server has the tools `recipe` and `code_style` of creatio-kb; a test runs it and shows that it loads, opens and starts nothing of the current tree.
+  It is not connected anywhere yet.
 - S76-T01 ports recipe search, guides and platform facts to crt-ep for both tool lists. Guide paths outside the knowledge folder are now refused.
 
 - Added shared graph operations and package dependency resolution by UId in `crt-ep` (S73-T01). Each cyclic component yields one closed path with the original dependency entries.

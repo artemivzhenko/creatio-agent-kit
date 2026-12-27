@@ -34,11 +34,12 @@ class Overview:
     place: str
     count: int
     areas: dict[str, dict[str, int]]
+    unreadable: list[str]
 
 
 def overview(kb: KnowledgeBase) -> Overview:
     base = kb._index()
-    return Overview(kb.source.place(), len(base.recipes), base.areas())
+    return Overview(kb.source.place(), len(base.recipes), base.areas(), base.unreadable)
 
 
 @dataclass(frozen=True)

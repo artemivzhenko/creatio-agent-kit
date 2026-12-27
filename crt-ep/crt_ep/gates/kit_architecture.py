@@ -3,10 +3,10 @@
     python -m crt_ep.gates.kit_architecture      exit 1 on any error; warnings are printed and counted
 
 Errors: a file Python cannot parse, or two files for one module; an import outside the layer table, of an unknown module, of anything that
-is neither the standard library nor this package, or of `*`; the current tree imported outside the bridge, or a name the bridge itself only
+is neither the standard library nor this package nor listed under `outside`, or of `*`; a package of `outside` taken through a folder that is not listed for it; the current tree imported outside the bridge, or a name the bridge itself only
 imported; an import cycle between modules or between folders; an edit of `sys.path`; a use of `sys.modules`, which hands out a module without an
 import; an import of a computed name, or an import function under another name, which no rule here can judge; a private name taken from
-another folder; mutable module state nobody owns; a pure layer that reaches the outside; an exception without a card or without a use.
+another folder; mutable module state nobody owns; a pure layer that reaches the outside; an exception without a card or without a use; an entry of `outside` without a use.
 Warnings: a function too long, with too many parameters or branches (`if`, conditional expression, loop, `except`, `case`).
 
 The layer of a module is that of its folder: the longest key of the table that fits. `domain.*` makes every folder in `domain` a layer of its
@@ -65,6 +65,8 @@ def check(folder: Path, config: dict) -> tuple[list[str], list[str]]:
 
     excepted = {(f"{root}.{entry['from']}", f"{root}.{entry['to']}") for entry in config["exceptions"]}
     used = set()
+    outside = {(package, f"{root}.{folder}") for package, folders in config["outside"].items() for folder in folders}
+    imported = set()
 
     errors += _outside_the_table(modules, config["layers"])
     for use in uses:
@@ -72,7 +74,10 @@ def check(folder: Path, config: dict) -> tuple[list[str], list[str]]:
         if graph.is_missing(use, modules, root):
             errors.append(f"{where}{use.target}: no such module in {root}")
             continue
-        problems = [_foreign(use, root, config["bridge"]), _past_the_imports(use), _star(use), _computed(use, modules, names), _out_of_the_bridge(use, modules, names, root, config["bridge"])]
+        allowed = {(package, folder) for package, folder in outside if use.target.split(".")[0] == package and _is_under(use.source, folder)}
+        imported |= allowed
+        problems = [_foreign(use, root, config["bridge"], bool(allowed)), _past_the_imports(use), _star(use), _computed(use, modules, names), _out_of_the_bridge(use, modules, names, root, config["bridge"]),
+                    _passed_on(use, graph.origins(use.target, modules, names), root, config["outside"])]
         targets = _targets(use, modules, names)
         for module, _ in targets:
             wrong = _wrong_layer(modules[use.source], modules[module], config["layers"])
@@ -88,6 +93,7 @@ def check(folder: Path, config: dict) -> tuple[list[str], list[str]]:
                if _is_pure(module.name, root, config["pure"]) for node in ast.walk(module.tree)
                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in OUTSIDE]
     errors += _config_errors(config, graph.packages_of(modules), root, excepted - used)
+    errors += [f"{CONFIG.name}: nothing in {folder} imports {package} any more" for package, folder in sorted(outside - imported)]
     errors += _cycles(modules, graph.edges_of(modules, uses))
     errors += _unowned_state(modules, names, root, config["state_owners"])
 
@@ -145,6 +151,8 @@ def _config_errors(config: dict, folders: list[str], root: str, unused: set[tupl
     where = f"{CONFIG.name}: "
     errors = [f"{where}the pure layer {name} does not exist" for name in config["pure"]["layers"] if f"{root}.{name}" not in folders]
     errors += [f"{where}the exception {entry['from']} -> {entry['to']} names no card that removes it" for entry in config["exceptions"] if not (entry.get("until") or "").strip()]
+    errors += [f"{where}{package} is allowed in {folder}, and the layer {layer} is pure" for package, folders in config["outside"].items() for folder in folders
+               for layer in config["pure"]["layers"] if _is_under(folder, layer) or _is_under(layer, folder)]
     return errors + [f"{where}no import needs the exception {source} -> {target} any more" for source, target in sorted(unused)]
 
 
@@ -162,12 +170,12 @@ def _impure(use: Use, origins: set[tuple[str, tuple[str, ...]]], pure: dict[str,
         if any(_is_under(origin, name) for name in pure["forbidden"])]
 
 
-def _foreign(use: Use, root: str, bridge: dict[str, str]) -> str | None:
+def _foreign(use: Use, root: str, bridge: dict[str, str], allowed: bool) -> str | None:
     top = use.target.split(".")[0]
     if use.how not in ("import", "from") or top in ("", root) or top in sys.stdlib_module_names:
         return None
     if top != bridge["package"]:
-        return f"{top} is not in the standard library"
+        return None if allowed else f"{top} is not in the standard library"
     if use.source == f"{root}.{bridge['module']}":
         return None
     return f"{top} may be imported only by {root}.{bridge['module']}"
@@ -181,6 +189,14 @@ def _out_of_the_bridge(use: Use, modules: dict[str, Module], names: dict[str, Na
     defined = graph.origins(use.target, modules, names)
     if named[0] == module and named not in defined or any(_is_under(origin, bridge["package"]) for origin, _ in defined):
         return f"{use.target} is only imported by {module}: it may not leave it"
+    return None
+
+
+def _passed_on(use: Use, origins: set[tuple[str, tuple[str, ...]]], root: str, outside: dict[str, list[str]]) -> str | None:
+    """A package from outside stays in its folders: taken through a module of ours it is still that package. A direct import is judged by `_foreign`."""
+    for package in sorted({origin.split(".")[0] for origin, _ in origins} & outside.keys() - {use.target.split(".")[0]}):
+        if not any(_is_under(use.source, f"{root}.{folder}") for folder in outside[package]):
+            return f"{use.target} is only imported from {package}: it may not leave {', '.join(outside[package])}"
     return None
 
 

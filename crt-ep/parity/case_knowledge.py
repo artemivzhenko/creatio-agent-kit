@@ -98,6 +98,8 @@ def new(mode):
     from crt_ep.interfaces.text import knowledge as text
 
     def call(action, args):
+        if action is None:
+            return args
         if args is None:
             return TOOLS[action]
         if mode == "flat":

@@ -8,5 +8,12 @@ version = "0.1.0"
 description = "The engineering platform for Creatio packages"
 requires-python = ">=3.12"
 
+[project.optional-dependencies]
+mcp = ["mcp>=2.0"]
+
+[project.scripts]
+crt-ep = "crt_ep.interfaces.cli.__main__:main"
+crt-ep-mcp = "crt_ep.interfaces.mcp.__main__:main"
+
 [tool.setuptools.packages.find]
 include = ["crt_ep", "crt_ep.*"]

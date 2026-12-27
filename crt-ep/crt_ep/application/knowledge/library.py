@@ -33,10 +33,12 @@ class Library:
         self._df: Counter = Counter()
         self._symbol_index: dict[str, dict[str, int]] = defaultdict(dict)
         self._avg_len = 1.0
-        self.skipped: list[str] = []
+        self.unreadable: list[str] = []
+        self.skipped: list[str] = []  # the unreadable ones, and those that have no header
         for file in source.files():
             if file.text is None:
-                self.skipped.append(f"{file.path}: {file.error}")
+                self.unreadable.append(f"{file.path}: {file.error}")
+                self.skipped.append(self.unreadable[-1])
                 continue
             recipe, missing = parse(file)
             if missing:
