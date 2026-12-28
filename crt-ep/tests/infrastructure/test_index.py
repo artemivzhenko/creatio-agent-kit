@@ -4,7 +4,6 @@ Most of these came from the describe tests of the current tree with the module; 
 
 import json
 import os
-import random
 import shutil
 import sqlite3
 import stat
@@ -164,40 +163,6 @@ def rebuilt(ws, name):
     shutil.copytree(ws, fresh, ignore=shutil.ignore_patterns(".creatio-index"))
     Indexed(fresh, kinds)
     return rows(fresh, *TABLES)
-
-
-def test_random_changes_end_like_a_rebuild():
-    chance, names = random.Random(64005), ["UsrOrder", "UsrOrderStatus", "UsrLater", "UsrLaterB"]
-    for sequence in range(4):
-        with workspace(UsrPkg=PAGES) as ws:
-            package, other = ws / "packages/UsrPkg", ws / "packages/UsrPkgB"
-            write(other / "descriptor.json", '{"Descriptor": {"UId": "5d2a1c3e-0000-4000-8000-000000000009", "Name": "UsrPkgB"}}')
-            Indexed(ws, kinds)
-            for step in range(4):
-                change, target = chance.choice(["code", "code", "object", "drop", "column"]), chance.choice([package, other])
-                if change == "code":  # it names an object, maybe one that is not there yet
-                    path = target / f"Files/cs/UsrCode{chance.randint(1, 3)}.cs"
-                    write(path, (path.read_text() if path.exists() else "") + f'var e{step} = new EntitySchemaQuery(m, "{chance.choice(names)}"); '
-                          f'e{step}.AddColumn("UsrNew"); var s{step} = "{chance.choice(names)}";\n')
-                elif change == "object":
-                    name = chance.choice(names[2:])
-                    if not any((folder / "Schemas" / name).exists() for folder in (package, other)):
-                        EntitySchema.create(target, name, name[3:]).save()
-                elif change == "drop":
-                    gone = [folder / "Schemas" / name for folder in (package, other) for name in names[2:] if (folder / "Schemas" / name).exists()]
-                    gone += sorted(target.glob("Files/cs/UsrCode*.cs"))
-                    if gone:
-                        victim = chance.choice(gone)
-                        shutil.rmtree(victim) if victim.is_dir() else victim.unlink()
-                        for folder in victim.parents[1].glob(f"Resources/{victim.name}.*"):
-                            shutil.rmtree(folder)
-                else:
-                    order = EntitySchema(package, "UsrOrder")
-                    if not any(column["A2"] == "UsrNew" for column in order.columns()):
-                        order.add_column("UsrNew", "ShortText")
-                        order.save()
-                Indexed(ws, kinds)
-                assert rows(ws, *TABLES) == rebuilt(ws, f"fresh{step}"), (sequence, step, change, target.name)
 
 
 def test_a_column_read_through_a_child_follows_its_base():

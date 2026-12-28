@@ -10,28 +10,59 @@ second process. Only `reach.py` imports the index; the list of known differences
 
 from __future__ import annotations
 
+import argparse
+import copy
 import json
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import generator as G  # noqa: E402
 import known as K  # noqa: E402
 import reach  # noqa: E402
 import workspace as W  # noqa: E402
 
-HEAD_IN_COLUMNS = frozenset({"uid", "version", "depends_on", "culture", "cultures"})
-ENTRY_IN_TABLES = frozenset({"kind", "uid", "caption", "summary", "parent", "files", "deps", "refs"})
 CAPTION_GROUPS = (("columns", "column"), ("elements", "element"), ("parameters", "parameter"), ("rules", "rule"))
 CAPTION_KINDS = frozenset({"object", "page", "process", "dcm", "user-task", "rules", "classic"})
+_MISSING = object()
+
+
+def _canon(value) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+def _strip_stamp_mtime(stamp):
+    """Replace only the `mtime` slot (index 1) of a file stamp list, keeping `size` and any 3rd+ elements."""
+    if isinstance(stamp, list) and len(stamp) >= 2:
+        return [stamp[0], "<mtime>", *stamp[2:]]
+    return stamp
+
+
+def _strip_files_mtimes(files):
+    if not isinstance(files, dict):
+        return files
+    return {rel: _strip_stamp_mtime(st) for rel, st in files.items()}
+
+
+def _strip_entry_mtimes(entry: dict) -> dict:
+    """Keep every field of `entry` (including file sizes and 3rd+ stamp elements) while stripping only `mtime`."""
+    if "files" not in entry or not isinstance(entry["files"], dict):
+        return entry
+    return {**entry, "files": _strip_files_mtimes(entry["files"])}
+
+
+def _fmt_val(value) -> str:
+    return "<missing>" if value is _MISSING else repr(value)
 
 
 def _expected_captions(pkg: str, name: str, kind: str, culture: str, entry: dict) -> list[tuple]:
@@ -51,33 +82,66 @@ def _expected_captions(pkg: str, name: str, kind: str, culture: str, entry: dict
     return out
 
 
+def _eq_strict(a, b) -> bool:
+    return type(a) is type(b) and a == b
+
+
 def check_store_consistency(snap: dict, side: str, *, packages: set[str] | None = None, step: str = "") -> list[tuple[str, str]]:
-    """Verify on one store that every table agrees with `packages.head` and `nodes.entry`."""
+    """Verify on one store that every table (every column, both file stamps, row multiplicity, foreign rows, and
+    head absent-vs-null projections) agrees exactly with `packages.head` and `nodes.entry`."""
     tag = f"{step}: " if step else ""
     issues: list[tuple[str, str]] = []
 
     def keep(pkg: str) -> bool:
         return packages is None or pkg in packages
 
+    pkg_counts: Counter[str] = Counter()
     pkg_culture: dict[str, str] = {}
     pkg_unreadable: dict[str, int] = {}
+    known_pkgs: set[str] = set()
     for name, uid, version, depends_on, culture, cultures, unreadable, raw_head in snap["packages"]:
         if not keep(name):
             continue
+        pkg_counts[name] += 1
+        if pkg_counts[name] > 1:
+            issues.append(("consistency", f"{tag}{side} packages duplicate row for {name}"))
+            continue
+        known_pkgs.add(name)
         pkg_culture[name] = culture or ""
         pkg_unreadable[name] = unreadable
         head = json.loads(raw_head)
-        checks = (
+        # Check scalar columns (value + exact type) and JSON columns (exact projected value + absent-vs-null type check).
+        for col, cval, hval in (
             ("uid", uid, head.get("uid")),
             ("version", version, head.get("version")),
-            ("depends_on", json.loads(depends_on), head.get("depends_on") or []),
             ("culture", culture, head.get("culture")),
-            ("cultures", json.loads(cultures), head.get("cultures") or {}),
-        )
-        for col, cval, hval in checks:
-            if cval != hval:
+        ):
+            if not _eq_strict(cval, hval):
                 issues.append(("consistency", f"{tag}{side} packages.{name}.{col} != head: col={cval!r} head={hval!r}"))
+        for col, raw_col, empty_val, expected_type in (
+            ("depends_on", depends_on, [], list),
+            ("cultures", cultures, {}, dict),
+        ):
+            try:
+                parsed_col = json.loads(raw_col) if isinstance(raw_col, str) else raw_col
+            except ValueError:
+                issues.append(("consistency", f"{tag}{side} packages.{name}.{col} invalid JSON: {raw_col!r}"))
+                continue
+            hraw = head.get(col, _MISSING)
+            if hraw is not _MISSING and hraw is not None and not isinstance(hraw, expected_type):
+                issues.append(("consistency", f"{tag}{side} packages.{name}.head.{col} bad type: {hraw!r}"))
+            hproj = empty_val if (hraw is _MISSING or hraw is None) else hraw
+            if not _eq_strict(parsed_col, hproj):
+                issues.append(("consistency", f"{tag}{side} packages.{name}.{col} != head: col={parsed_col!r} head={hproj!r}"))
+            elif hraw is None:
+                issues.append(("consistency", f"{tag}{side} packages.{name}.head.{col} is null while column holds {parsed_col!r}"))
 
+    for pkg in sorted(snap.get("touched", {})):
+        if keep(pkg) and pkg not in known_pkgs:
+            issues.append(("consistency", f"{tag}{side} touched references foreign package {pkg}"))
+
+    node_counts: Counter[tuple[str, str]] = Counter()
+    known_nodes: set[tuple[str, str]] = set()
     exp_files: Counter[tuple] = Counter()
     exp_edges: Counter[tuple] = Counter()
     exp_refs: Counter[tuple] = Counter()
@@ -87,6 +151,13 @@ def check_store_consistency(snap: dict, side: str, *, packages: set[str] | None 
     for pkg, kind, name, uid, caption, summary, parent, raw_entry in snap["nodes"]:
         if not keep(pkg):
             continue
+        if pkg not in known_pkgs:
+            issues.append(("consistency", f"{tag}{side} nodes foreign package {pkg}/{name}"))
+        node_counts[(pkg, name)] += 1
+        if node_counts[(pkg, name)] > 1:
+            issues.append(("consistency", f"{tag}{side} nodes duplicate row for {pkg}/{name}"))
+            continue
+        known_nodes.add((pkg, name))
         entry = json.loads(raw_entry)
         is_data = name.startswith("Data/")
         exp_kind = "data" if is_data else entry.get("kind", "?")
@@ -100,10 +171,18 @@ def check_store_consistency(snap: dict, side: str, *, packages: set[str] | None 
             ("summary", summary, entry.get("summary")),
             ("parent", parent, exp_parent),
         ):
-            if cval != eval_:
+            if not _eq_strict(cval, eval_):
                 issues.append(("consistency", f"{tag}{side} nodes.{pkg}/{name}.{col} != entry: col={cval!r} entry={eval_!r}"))
-        for rel, st in (entry.get("files") or {}).items():
-            exp_files[(pkg, name, rel, st[0], st[1])] += 1
+        files_map = entry.get("files")
+        if files_map is not None:
+            if not isinstance(files_map, dict):
+                issues.append(("consistency", f"{tag}{side} nodes.{pkg}/{name}.files is not a dict"))
+            else:
+                for rel, st in files_map.items():
+                    if not isinstance(st, list) or len(st) < 2:
+                        issues.append(("consistency", f"{tag}{side} nodes.{pkg}/{name}.files.{rel} malformed stamp"))
+                    else:
+                        exp_files[(pkg, name, rel, st[0], st[1])] += 1
         for dep in entry.get("deps") or []:
             exp_edges[(
                 pkg, name, dep.get("kind"), dep.get("name"), dep.get("uid"),
@@ -117,37 +196,126 @@ def check_store_consistency(snap: dict, side: str, *, packages: set[str] | None 
             exp_caps[cap_row] += 1
 
     for pkg, stored_n in sorted(pkg_unreadable.items()):
-        if stored_n != counted_unreadable[pkg]:
+        if not _eq_strict(stored_n, counted_unreadable[pkg]):
             issues.append(("consistency", f"{tag}{side} packages.{pkg}.unreadable={stored_n} != nodes={counted_unreadable[pkg]}"))
 
     for tname, expected in (("files", exp_files), ("edges", exp_edges), ("refs", exp_refs), ("captions", exp_caps)):
         actual = Counter(tuple(r) for r in snap[tname] if keep(r[0]))
-        for row in sorted((actual - expected).elements(), key=str):
-            desc = (row[0], row[1], row[2]) if tname == "files" else row
-            issues.append(("consistency", f"{tag}{side} {tname} extra vs entry: {desc}"))
-        for row in sorted((expected - actual).elements(), key=str):
-            desc = (row[0], row[1], row[2]) if tname == "files" else row
-            issues.append(("consistency", f"{tag}{side} {tname} missing vs entry: {desc}"))
+        extra = actual - expected
+        missing = expected - actual
+        if tname == "files":
+            # Detect pure-mtime mismatches without printing raw timestamps.
+            extra_no_mt = Counter((r[0], r[1], r[2], r[3]) for r in extra.elements())
+            miss_no_mt = Counter((r[0], r[1], r[2], r[3]) for r in missing.elements())
+            mtime_only = extra_no_mt & miss_no_mt
+            for key in sorted(mtime_only.elements()):
+                issues.append(("consistency", f"{tag}{side} files mtime differs vs entry: {key}"))
+            for key in sorted((extra_no_mt - mtime_only).elements()):
+                foreign = " (foreign)" if (key[0], key[1]) not in known_nodes else ""
+                issues.append(("consistency", f"{tag}{side} files extra vs entry{foreign}: {key}"))
+            for key in sorted((miss_no_mt - mtime_only).elements()):
+                issues.append(("consistency", f"{tag}{side} files missing vs entry: {key}"))
+        else:
+            for row in sorted(extra.elements(), key=str):
+                foreign = " (foreign)" if (row[0], row[1]) not in known_nodes else ""
+                issues.append(("consistency", f"{tag}{side} {tname} extra vs entry{foreign}: {row}"))
+            for row in sorted(missing.elements(), key=str):
+                issues.append(("consistency", f"{tag}{side} {tname} missing vs entry: {row}"))
 
     return issues
 
 
-def _entry_extra_diffs(tag: str, prefix: str, key: str, iv, rv) -> list[tuple[str, str]]:
-    """Compare one non-table entry key, emitting one fact per differing element for lists."""
-    if isinstance(iv, list) and isinstance(rv, list):
-        ic = Counter(json.dumps(x, sort_keys=True, ensure_ascii=False) for x in iv)
-        rc = Counter(json.dumps(x, sort_keys=True, ensure_ascii=False) for x in rv)
-        if ic == rc:
-            return [("nodes", f"{tag}~ {prefix}.entry.{key}: order differs inc={iv!r} ref={rv!r}")]
-        out = [("nodes", f"{tag}+ {prefix}.entry.{key}: {item}") for item in sorted((ic - rc).elements())]
-        out += [("nodes", f"{tag}- {prefix}.entry.{key}: {item}") for item in sorted((rc - ic).elements())]
+def _diff_file_stamp(tag: str, table: str, path: str, iv, rv) -> list[tuple[str, str]]:
+    """Compare one file stamp `[size, mtime, *rest]`, comparing every element while never emitting a raw timestamp."""
+    if isinstance(iv, list) and isinstance(rv, list) and len(iv) >= 2 and len(rv) >= 2:
+        out: list[tuple[str, str]] = []
+        out.extend(_diff_values(tag, table, f"{path}[0]", iv[0], rv[0]))
+        if not _eq_strict(iv[1], rv[1]):
+            out.append((table, f"{tag}~ {path}[1]: mtime differs"))
+        if iv[2:] or rv[2:]:
+            out.extend(_diff_values(tag, table, f"{path}[2:]", iv[2:], rv[2:]))
         return out
-    return [("nodes", f"{tag}~ {prefix}.entry.{key}: inc={iv!r} ref={rv!r}")]
+    sv_i = _MISSING if iv is _MISSING else _strip_stamp_mtime(iv)
+    sv_r = _MISSING if rv is _MISSING else _strip_stamp_mtime(rv)
+    return [(table, f"{tag}~ {path}: inc={_fmt_val(sv_i)} ref={_fmt_val(sv_r)}")]
+
+
+def _expected_list_order(ic: Counter[str], rv_canon: list[str]) -> list[str]:
+    """Deterministic canonical order for multiset `ic` relative to `rv_canon` (independent of `iv`'s order).
+    At most one permutation of `ic` matches this order; every other permutation triggers an `order differs` fact,
+    making list comparison mathematically injective (lossless) for fixed `rv`."""
+    if rv_canon == sorted(rv_canon):
+        return sorted(ic.elements())
+    rc = Counter(rv_canon)
+    rem_common = ic & rc
+    added = sorted((ic - rc).elements())
+    add_i = 0
+    out: list[str] = []
+    for item in rv_canon:
+        if rem_common[item] > 0:
+            rem_common[item] -= 1
+            out.append(item)
+        elif add_i < len(added):
+            out.append(added[add_i])
+            add_i += 1
+    out.extend(added[add_i:])
+    return out
+
+
+def _diff_values(tag: str, table: str, path: str, iv, rv, *, is_files_map: bool = False) -> list[tuple[str, str]]:
+    """General recursive JSON comparison: preserves absent-vs-null, exact type, list order (including mixed
+    content+order changes), multiplicity, and every element of file stamps without ever emitting raw timestamps."""
+    if iv is _MISSING and rv is _MISSING:
+        return []
+    if is_files_map:
+        if isinstance(iv, dict) and isinstance(rv, dict):
+            out: list[tuple[str, str]] = []
+            for rel in sorted(set(iv) | set(rv)):
+                out.extend(_diff_file_stamp(tag, table, f"{path}.{rel}", iv.get(rel, _MISSING), rv.get(rel, _MISSING)))
+            return out
+        sv_i = _MISSING if iv is _MISSING else _strip_files_mtimes(iv)
+        sv_r = _MISSING if rv is _MISSING else _strip_files_mtimes(rv)
+        return [(table, f"{tag}~ {path}: inc={_fmt_val(sv_i)} ref={_fmt_val(sv_r)}")]
+    if iv is _MISSING or rv is _MISSING or type(iv) is not type(rv):
+        return [(table, f"{tag}~ {path}: inc={_fmt_val(iv)} ref={_fmt_val(rv)}")]
+    if isinstance(iv, dict):
+        out = []
+        for k in sorted(set(iv) | set(rv)):
+            child_files = (table == "nodes" and k == "files" and "." not in path)
+            out.extend(_diff_values(tag, table, f"{path}.{k}", iv.get(k, _MISSING), rv.get(k, _MISSING), is_files_map=child_files))
+        return out
+    if isinstance(iv, list):
+        iv_canon = [_canon(x) for x in iv]
+        rv_canon = [_canon(x) for x in rv]
+        if iv_canon == rv_canon:
+            return []
+        ic = Counter(iv_canon)
+        rc = Counter(rv_canon)
+        out = [(table, f"{tag}+ {path}: {item}") for item in sorted((ic - rc).elements())]
+        out += [(table, f"{tag}- {path}: {item}") for item in sorted((rc - ic).elements())]
+        if ic == rc or iv_canon != _expected_list_order(ic, rv_canon):
+            out.append((table, f"{tag}~ {path}: order differs inc={_canon(iv)} ref={_canon(rv)}"))
+        return out
+    if iv != rv:
+        return [(table, f"{tag}~ {path}: inc={iv!r} ref={rv!r}")]
+    return []
+
+
+def _number_occurrences(diffs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Preserve within-step multiplicity by tagging repeated identical facts with `[#2]`, `[#3]`, ..."""
+    seen: Counter[tuple[str, str]] = Counter()
+    out: list[tuple[str, str]] = []
+    for table, fact in diffs:
+        seen[(table, fact)] += 1
+        occ = seen[(table, fact)]
+        out.append((table, fact if occ == 1 else f"{fact} [#{occ}]"))
+    return out
 
 
 def compare_snapshots(inc: dict, ref: dict, *, packages: set[str] | None = None,
                       check_touched: bool = True, step: str = "") -> list[tuple[str, str]]:
-    """Return atomic `(table, fact)` differences between incremental and rebuilt stores, without table/entry twins."""
+    """Compare two stores by proving each side's tables consistent with its heads/entries and comparing ONLY
+    heads and entries whole via `_diff_values` (plus pending `touched` work when checked)."""
     tag = f"{step}: " if step else ""
     diffs: list[tuple[str, str]] = []
     diffs.extend(check_store_consistency(inc, "inc", packages=packages, step=step))
@@ -156,98 +324,31 @@ def compare_snapshots(inc: dict, ref: dict, *, packages: set[str] | None = None,
     def keep(pkg: str) -> bool:
         return packages is None or pkg in packages
 
-    # 1. packages (columns + non-column head keys; touched checked separately)
-    inc_pkgs = {r[0]: r for r in inc["packages"] if keep(r[0])}
-    ref_pkgs = {r[0]: r for r in ref["packages"] if keep(r[0])}
+    # 1. packages heads (whole JSON after volatile fields and workspace path)
+    inc_pkgs = {r[0]: json.loads(r[7]) for r in inc["packages"] if keep(r[0])}
+    ref_pkgs = {r[0]: json.loads(r[7]) for r in ref["packages"] if keep(r[0])}
     for pkg in sorted(set(inc_pkgs) - set(ref_pkgs)):
-        diffs.append(("packages", f"{tag}+ {pkg}"))
+        diffs.append(("packages", f"{tag}+ {pkg} {_canon(inc_pkgs[pkg])}"))
     for pkg in sorted(set(ref_pkgs) - set(inc_pkgs)):
-        diffs.append(("packages", f"{tag}- {pkg}"))
-    pkg_cols = ("uid", "version", "depends_on", "culture", "cultures", "unreadable")
+        diffs.append(("packages", f"{tag}- {pkg} {_canon(ref_pkgs[pkg])}"))
     for pkg in sorted(set(inc_pkgs) & set(ref_pkgs)):
-        ir, rr = inc_pkgs[pkg], ref_pkgs[pkg]
-        for idx, col in enumerate(pkg_cols, start=1):
-            if ir[idx] != rr[idx]:
-                diffs.append(("packages", f"{tag}~ {pkg}.{col}: inc={ir[idx]!r} ref={rr[idx]!r}"))
-        ih, rh = json.loads(ir[7]), json.loads(rr[7])
-        for key in sorted((set(ih) | set(rh)) - HEAD_IN_COLUMNS):
-            if ih.get(key) != rh.get(key):
-                diffs.append(("packages", f"{tag}~ {pkg}.head.{key}: inc={ih.get(key)!r} ref={rh.get(key)!r}"))
+        diffs.extend(_diff_values(tag, "packages", pkg, inc_pkgs[pkg], ref_pkgs[pkg]))
     if check_touched:
         for pkg, pending in sorted(inc.get("touched", {}).items()):
             if keep(pkg) and pending:
                 diffs.append(("packages", f"{tag}+ {pkg}.touched={pending!r}"))
 
-    # 2. nodes (columns + non-table entry fields such as error, resources, rows)
-    inc_nodes = {(r[0], r[2]): r for r in inc["nodes"] if keep(r[0])}
-    ref_nodes = {(r[0], r[2]): r for r in ref["nodes"] if keep(r[0])}
+    # 2. nodes entries (whole JSON after workspace path; mtime never printed)
+    inc_nodes = {(r[0], r[2]): json.loads(r[7]) for r in inc["nodes"] if keep(r[0])}
+    ref_nodes = {(r[0], r[2]): json.loads(r[7]) for r in ref["nodes"] if keep(r[0])}
     for key in sorted(set(inc_nodes) - set(ref_nodes)):
-        diffs.append(("nodes", f"{tag}+ {key[0]}/{key[1]} ({inc_nodes[key][1]})"))
+        diffs.append(("nodes", f"{tag}+ {key[0]}/{key[1]} {_canon(_strip_entry_mtimes(inc_nodes[key]))}"))
     for key in sorted(set(ref_nodes) - set(inc_nodes)):
-        diffs.append(("nodes", f"{tag}- {key[0]}/{key[1]} ({ref_nodes[key][1]})"))
-    node_cols = ("kind", "uid", "caption", "summary", "parent")
-    col_indices = (1, 3, 4, 5, 6)
+        diffs.append(("nodes", f"{tag}- {key[0]}/{key[1]} {_canon(_strip_entry_mtimes(ref_nodes[key]))}"))
     for key in sorted(set(inc_nodes) & set(ref_nodes)):
-        ir, rr = inc_nodes[key], ref_nodes[key]
-        prefix = f"{key[0]}/{key[1]}"
-        for col, ci in zip(node_cols, col_indices):
-            if ir[ci] != rr[ci]:
-                diffs.append(("nodes", f"{tag}~ {prefix}.{col}: inc={ir[ci]!r} ref={rr[ci]!r}"))
-        ie, re_ = json.loads(ir[7]), json.loads(rr[7])
-        skip_keys = ENTRY_IN_TABLES | ({"schema"} if ir[1] == "data" and rr[1] == "data" else set())
-        if "error" not in ie and "error" not in re_:
-            skip_keys |= {g for g, _ in CAPTION_GROUPS if isinstance(ie.get(g), dict) and isinstance(re_.get(g), dict)}
-        for ek in sorted((set(ie) | set(re_)) - skip_keys):
-            if ie.get(ek) != re_.get(ek):
-                diffs.extend(_entry_extra_diffs(tag, prefix, ek, ie.get(ek), re_.get(ek)))
+        diffs.extend(_diff_values(tag, "nodes", f"{key[0]}/{key[1]}", inc_nodes[key], ref_nodes[key]))
 
-    # 3. files (exact size + mtime comparison; fact names path and kind of mismatch without raw timestamps)
-    inc_files = Counter((r[0], r[1], r[2]) for r in inc["files"] if keep(r[0]))
-    ref_files = Counter((r[0], r[1], r[2]) for r in ref["files"] if keep(r[0]))
-    for pkg, node, path in sorted((inc_files - ref_files).elements()):
-        diffs.append(("files", f"{tag}+ {pkg}/{node}: {path}"))
-    for pkg, node, path in sorted((ref_files - inc_files).elements()):
-        diffs.append(("files", f"{tag}- {pkg}/{node}: {path}"))
-    inc_fstat: dict[tuple, list[tuple[int, int]]] = {}
-    ref_fstat: dict[tuple, list[tuple[int, int]]] = {}
-    for r in inc["files"]:
-        if keep(r[0]):
-            inc_fstat.setdefault((r[0], r[1], r[2]), []).append((r[3], r[4]))
-    for r in ref["files"]:
-        if keep(r[0]):
-            ref_fstat.setdefault((r[0], r[1], r[2]), []).append((r[3], r[4]))
-    for key in sorted(set(inc_fstat) & set(ref_fstat)):
-        if sorted(inc_fstat[key]) != sorted(ref_fstat[key]):
-            inc_sizes = sorted(s for s, _ in inc_fstat[key])
-            ref_sizes = sorted(s for s, _ in ref_fstat[key])
-            why = "size" if inc_sizes != ref_sizes else "mtime"
-            diffs.append(("files", f"{tag}~ {key[0]}/{key[1]}: {key[2]} ({why} differs)"))
-
-    # 4. edges (multiset)
-    inc_edges = Counter(tuple(r) for r in inc["edges"] if keep(r[0]))
-    ref_edges = Counter(tuple(r) for r in ref["edges"] if keep(r[0]))
-    for pkg, node, tk, tn, tu, via, ref_kind, detail in sorted((inc_edges - ref_edges).elements(), key=str):
-        diffs.append(("edges", f"{tag}+ {pkg}/{node} -> {tk} {tn} uid={tu} via={via} ref={ref_kind} detail={detail}"))
-    for pkg, node, tk, tn, tu, via, ref_kind, detail in sorted((ref_edges - inc_edges).elements(), key=str):
-        diffs.append(("edges", f"{tag}- {pkg}/{node} -> {tk} {tn} uid={tu} via={via} ref={ref_kind} detail={detail}"))
-
-    # 5. refs (multiset)
-    inc_refs = Counter(tuple(r) for r in inc["refs"] if keep(r[0]))
-    ref_refs = Counter(tuple(r) for r in ref["refs"] if keep(r[0]))
-    for pkg, node, to_name in sorted((inc_refs - ref_refs).elements()):
-        diffs.append(("refs", f"{tag}+ {pkg}/{node} -> {to_name}"))
-    for pkg, node, to_name in sorted((ref_refs - inc_refs).elements()):
-        diffs.append(("refs", f"{tag}- {pkg}/{node} -> {to_name}"))
-
-    # 6. captions (multiset)
-    inc_caps = Counter(tuple(r) for r in inc["captions"] if keep(r[0]))
-    ref_caps = Counter(tuple(r) for r in ref["captions"] if keep(r[0]))
-    for pkg, node, kind, key, culture, text in sorted((inc_caps - ref_caps).elements(), key=str):
-        diffs.append(("captions", f"{tag}+ {pkg}/{node} [{kind} {key} {culture}] = {text!r}"))
-    for pkg, node, kind, key, culture, text in sorted((ref_caps - inc_caps).elements(), key=str):
-        diffs.append(("captions", f"{tag}- {pkg}/{node} [{kind} {key} {culture}] = {text!r}"))
-
-    return diffs
+    return _number_occurrences(diffs)
 
 
 class OracleContext:
@@ -970,30 +1071,472 @@ SCENARIOS = [
     s35_first_of_two_edges_rewritten_dependents_order,
 ]
 ISOLATED = {s17_two_page_scripts_both_listing_orders}
+DEFAULT_SEEDS = tuple(range(20))
+DEFAULT_STEPS = 12
+EXPECTED_PLANS_DIGEST = "626e05ccc180ef00ffb3b827812df7578c1cdfea5efd79270657978bf894f3a9"
+VALID_PROCS = frozenset({"server", "cli", "both"})
+
+
+def _has_platform_setting(ws: Path) -> bool:
+    pjson = ws / "project.json"
+    if not pjson.is_file():
+        return False
+    try:
+        return bool((json.loads(W.read_text_raw(pjson)).get("environment") or {}).get("platformVersion"))
+    except ValueError:
+        return False
+
+
+def _play_sequence(
+    seq: tuple[tuple[str, tuple], ...],
+    mode: str,
+    label: str,
+    template: Path,
+    template_indexed: Path,
+    worker: reach.RefWorker,
+    root: Path,
+) -> tuple[list[tuple[tuple[tuple[str, tuple], ...], str, str]], set[tuple[str, str]]]:
+    """Play `seq` step by step, returning newly-appearing `(prefix, table, fact)` events and the final step's facts."""
+    ctx = OracleContext(mode, label, template, template_indexed, worker, root)
+    ws = ctx.clone_indexed("seq")
+    prev: set[tuple[str, str]] = set()
+    events: list[tuple[tuple[tuple[str, tuple], ...], str, str]] = []
+    cur: set[tuple[str, str]] = set()
+    for idx, step in enumerate(seq):
+        G.apply_step(ws, step, template)
+        before_len = len(ctx.findings)
+        ctx.step_workspace(ws, step="", project=_has_platform_setting(ws))
+        cur = set(ctx.findings[before_len:])
+        prefix = seq[:idx + 1]
+        for tbl, fact in sorted(cur - prev):
+            events.append((prefix, tbl, fact))
+        prev = cur
+    return events, cur
+
+
+def _replay_final_only(
+    seq: tuple[tuple[str, tuple], ...],
+    mode: str,
+    label: str,
+    template: Path,
+    template_indexed: Path,
+    worker: reach.RefWorker,
+    root: Path,
+) -> set[tuple[str, str]]:
+    """Play `seq` refreshing incrementally on every step, comparing against rebuild on the final step only (used during shrinking)."""
+    ctx = OracleContext(mode, label, template, template_indexed, worker, root)
+    ws = ctx.clone_indexed("seq")
+    for idx, step in enumerate(seq):
+        G.apply_step(ws, step, template)
+        use_project = _has_platform_setting(ws)
+        if idx + 1 < len(seq):
+            ctx.init_ws(ws, project=use_project)
+        else:
+            ctx.step_workspace(ws, step="", project=use_project)
+    return set(ctx.findings)
+
+
+def record_seed_events(
+    seen: dict[tuple[str, str, str], list[tuple]],
+    mode: str,
+    events: list[tuple[tuple, str, str]],
+) -> None:
+    """Keep the first prefix from each seed where `(mode, table, fact)` appeared so shrinking sees every incomparable prefix."""
+    first_in_seed: dict[tuple[str, str, str], tuple] = {}
+    for prefix, tbl, fact in events:
+        key = (mode, tbl, fact)
+        if key not in first_in_seed:
+            first_in_seed[key] = prefix
+    for key, prefix in first_in_seed.items():
+        bucket = seen.setdefault(key, [])
+        if prefix not in bucket:
+            bucket.append(prefix)
+
+
+def shrink_prefixes(
+    prefixes: list[tuple],
+    is_valid,
+    reproduces,
+) -> tuple:
+    """Shrink every recorded prefix for one fact and return the shortest witness (stable tie break)."""
+    best: tuple | None = None
+    for prefix in sorted(prefixes, key=lambda p: (len(p), p)):
+        cand = G.shrink(prefix, is_valid, reproduces)
+        if best is None or (len(cand), cand) < (len(best), best):
+            best = cand
+    assert best is not None
+    return best
+
+
+def _shrink_findings(
+    targets: dict[tuple[str, str, str], list[tuple]],
+    template: Path,
+    template_indexed: Path,
+    worker: reach.RefWorker,
+    root: Path,
+) -> dict[tuple[str, str, str], tuple[tuple[str, tuple], ...]]:
+    """Shrink every kept prefix of each `(mode, table, fact)` and pick the shortest valid witness."""
+    lock = threading.Lock()
+    replay_cache: dict[tuple[str, tuple], Future] = {}
+    valid_cache: dict[tuple, bool] = {}
+    counter = 0
+
+    def next_id() -> int:
+        nonlocal counter
+        with lock:
+            counter += 1
+            return counter
+
+    def is_valid(sub: tuple) -> bool:
+        with lock:
+            if sub in valid_cache:
+                return valid_cache[sub]
+        if len(sub) > 1 and not is_valid(sub[:-1]):
+            with lock:
+                valid_cache[sub] = False
+            return False
+        ok = G.is_sequence_valid(sub, template, root / f"valid_{next_id()}")
+        with lock:
+            valid_cache[sub] = ok
+        return ok
+
+    def replay(mode: str, sub: tuple) -> set[tuple[str, str]]:
+        ckey = (mode, sub)
+        with lock:
+            fut = replay_cache.get(ckey)
+            if fut is None:
+                fut = Future()
+                replay_cache[ckey] = fut
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            return fut.result()
+        try:
+            res = _replay_final_only(sub, mode, f"shrink_{next_id()}", template, template_indexed, worker, root)
+        except Exception as exc:
+            fut.set_exception(exc)
+            raise
+        fut.set_result(res)
+        return res
+
+    def shrink_one(mode: str, tbl: str, fact: str, prefixes: list[tuple]) -> tuple[tuple[str, str, str], tuple]:
+        def reproduces(sub: tuple) -> bool:
+            return (tbl, fact) in replay(mode, sub)
+
+        return (mode, tbl, fact), shrink_prefixes(prefixes, is_valid, reproduces)
+
+    server_items = [(m, t, f, ps) for (m, t, f), ps in sorted(targets.items()) if m == "server"]
+    cli_items = [(m, t, f, ps) for (m, t, f), ps in sorted(targets.items()) if m == "cli"]
+    shrunk: dict[tuple[str, str, str], tuple[tuple[str, tuple], ...]] = {}
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        cli_futs = [pool.submit(shrink_one, m, t, f, ps) for m, t, f, ps in cli_items]
+        for m, t, f, ps in server_items:
+            key, seq = shrink_one(m, t, f, ps)
+            shrunk[key] = seq
+        for fut in cli_futs:
+            key, seq = fut.result()
+            shrunk[key] = seq
+    return shrunk
+
+
+def _validate_proc(proc: str, where: str) -> tuple[str, ...]:
+    assert proc in VALID_PROCS, f"invalid process mode {proc!r} in {where} (expected one of {sorted(VALID_PROCS)})"
+    return ("server", "cli") if proc == "both" else (proc,)
 
 
 def _expand_known() -> tuple[Counter[tuple[str, str, str, str]], Counter[str]]:
     expected: Counter[tuple[str, str, str, str]] = Counter()
     by_cause: Counter[str] = Counter()
     for scenario, proc, table, fact, card, cause in K.KNOWN:
+        procs = _validate_proc(proc, "KNOWN")
         if cause != "?":
             assert cause in K.CAUSES, f"unknown cause {cause!r} in known.py"
             assert card == K.CAUSES[cause][0], f"card mismatch for {cause!r}: {card!r} != {K.CAUSES[cause][0]!r}"
-        procs = ("server", "cli") if proc == "both" else (proc,)
         for p in procs:
-            expected[(scenario, p, table, fact)] += 1
+            key = (scenario, p, table, fact)
+            assert key not in expected, f"duplicate declaration in KNOWN: {key!r}"
+            expected[key] += 1
             by_cause[cause] += 1
     return expected, by_cause
 
 
+def record_path_events(
+    seen: dict[tuple[str, str, str], list[tuple]],
+    mode: str,
+    events: list[tuple[tuple, str, str]],
+) -> None:
+    """Keep every per-path first prefix `(prefix, table, fact)` without discarding sibling branches."""
+    for prefix, tbl, fact in events:
+        bucket = seen.setdefault((mode, tbl, fact), [])
+        if prefix not in bucket:
+            bucket.append(prefix)
+
+
+def _expand_generated_known() -> tuple[set[tuple[str, str, str]], Counter[str], dict[str, dict[tuple, list[tuple[str, str]]]]]:
+    """Validate `GENERATED_KNOWN` (non-empty sequences, valid modes, causes, no duplicates) and return expected keys,
+    cause counts, and replay groups per mode."""
+    expected: set[tuple[str, str, str]] = set()
+    by_cause: Counter[str] = Counter()
+    replays: dict[str, dict[tuple, list[tuple[str, str]]]] = {"server": {}, "cli": {}}
+    for seq, proc, table, fact, card, cause in K.GENERATED_KNOWN:
+        assert isinstance(seq, tuple) and len(seq) > 0, f"empty sequence in GENERATED_KNOWN for {(proc, table, fact)!r}"
+        modes = _validate_proc(proc, "GENERATED_KNOWN")
+        if cause != "?":
+            assert cause in K.CAUSES, f"unknown cause {cause!r} in GENERATED_KNOWN"
+            assert card == K.CAUSES[cause][0], f"card mismatch for {cause!r}: {card!r} != {K.CAUSES[cause][0]!r}"
+        for mode in modes:
+            key = (mode, table, fact)
+            assert key not in expected, f"duplicate declaration in GENERATED_KNOWN: {key!r}"
+            expected.add(key)
+            by_cause[cause] += 1
+            replays[mode].setdefault(seq, []).append((table, fact))
+    return expected, by_cause, replays
+
+
+def _maximal_sequences(by_seq: dict[tuple, list[tuple[str, str]]]) -> list[tuple]:
+    """Return sequences not a strict prefix of another sequence in `by_seq` (for uninterrupted single-path server replay)."""
+    seqs = sorted(by_seq)
+    out: list[tuple] = []
+    for s in seqs:
+        if not any(len(other) > len(s) and other[:len(s)] == s for other in seqs):
+            out.append(s)
+    return out
+
+
+def _play_server_replay(
+    seq: tuple,
+    by_seq: dict[tuple, list[tuple[str, str]]],
+    allowed_facts: set[tuple[str, str]],
+    template: Path,
+    template_indexed: Path,
+    worker: reach.RefWorker,
+    root: Path,
+    replay_id: int,
+) -> tuple[list[tuple[tuple, str, str, str]], list[tuple[tuple, str, str]], set[tuple[tuple, str, str, str]]]:
+    """Play one server sequence from the indexed template on ONE path from start to end (no mid-sequence store copy)."""
+    missing: list[tuple[tuple, str, str, str]] = []
+    unlisted: list[tuple[tuple, str, str]] = []
+    visited: set[tuple[tuple, str, str, str]] = set()
+    seen_on_path: set[tuple[str, str]] = set()
+    ctx = OracleContext("server", f"srv_replay_{replay_id}", template, template_indexed, worker, root)
+    ws = ctx.clone_indexed("path")
+    for idx, step in enumerate(seq):
+        prefix = seq[:idx + 1]
+        if not G.step_possible(ws, step):
+            for s, facts in by_seq.items():
+                if len(s) >= len(prefix) and s[:len(prefix)] == prefix:
+                    for tbl, fact in facts:
+                        visited.add((s, "server", tbl, fact))
+                        missing.append((s, "server", tbl, f"invalid sequence: {fact}"))
+            break
+        G.apply_step(ws, step, template)
+        before_len = len(ctx.findings)
+        ctx.step_workspace(ws, step="", project=_has_platform_setting(ws))
+        cur = set(ctx.findings[before_len:])
+        for tbl, fact in sorted(cur):
+            if (tbl, fact) not in allowed_facts and (tbl, fact) not in seen_on_path:
+                unlisted.append((prefix, tbl, fact))
+                seen_on_path.add((tbl, fact))
+        if prefix in by_seq:
+            for tbl, fact in by_seq[prefix]:
+                visited.add((prefix, "server", tbl, fact))
+                if (tbl, fact) not in cur:
+                    missing.append((prefix, "server", tbl, fact))
+    return missing, unlisted, visited
+
+
+def _build_replay_trie(by_seq: dict[tuple, list[tuple[str, str]]]) -> dict:
+    """Group CLI sequences by equal beginnings so shared prefixes are replayed once (each CLI step is a fresh process)."""
+    trie: dict = {}
+    for seq in sorted(by_seq):
+        node = trie
+        for step in seq:
+            node = node.setdefault(step, {})
+    return trie
+
+
+def _walk_cli_replay_branch(
+    first_step: tuple,
+    subtree: dict,
+    by_seq: dict[tuple, list[tuple[str, str]]],
+    allowed_facts: set[tuple[str, str]],
+    template: Path,
+    template_indexed: Path,
+    worker: reach.RefWorker,
+    root: Path,
+    branch_id: int,
+) -> tuple[list[tuple[tuple, str, str, str]], list[tuple[tuple, str, str]], set[tuple[tuple, str, str, str]]]:
+    """Replay one top-level branch of the CLI shared-prefix trie, keeping the first occurrence on EACH root-to-leaf path."""
+    missing: list[tuple[tuple, str, str, str]] = []
+    unlisted: list[tuple[tuple, str, str]] = []
+    visited: set[tuple[tuple, str, str, str]] = set()
+    ctx = OracleContext("cli", f"cli_replay_{branch_id}", template, template_indexed, worker, root)
+    slot = 0
+
+    def dfs(ws: Path, prefix: tuple, step: tuple, children: dict, seen_on_path: frozenset[tuple[str, str]]) -> None:
+        nonlocal slot
+        if not G.step_possible(ws, step):
+            for seq, facts in by_seq.items():
+                if len(seq) >= len(prefix) and seq[:len(prefix)] == prefix:
+                    for tbl, fact in facts:
+                        visited.add((seq, "cli", tbl, fact))
+                        missing.append((seq, "cli", tbl, f"invalid sequence: {fact}"))
+            return
+        G.apply_step(ws, step, template)
+        before_len = len(ctx.findings)
+        ctx.step_workspace(ws, step="", project=_has_platform_setting(ws))
+        cur = set(ctx.findings[before_len:])
+        newly_unlisted: list[tuple[str, str]] = []
+        for tbl, fact in sorted(cur):
+            if (tbl, fact) not in allowed_facts and (tbl, fact) not in seen_on_path:
+                unlisted.append((prefix, tbl, fact))
+                newly_unlisted.append((tbl, fact))
+        next_seen = seen_on_path | frozenset(newly_unlisted)
+        if prefix in by_seq:
+            for tbl, fact in by_seq[prefix]:
+                visited.add((prefix, "cli", tbl, fact))
+                if (tbl, fact) not in cur:
+                    missing.append((prefix, "cli", tbl, fact))
+        child_items = sorted(children.items())
+        if len(child_items) == 1:
+            next_step, next_sub = child_items[0]
+            dfs(ws, prefix + (next_step,), next_step, next_sub, next_seen)
+        elif len(child_items) > 1:
+            reach.checkpoint(reach.store_path(ws))
+            for next_step, next_sub in child_items:
+                slot += 1
+                branch_ws = ctx.temp_root / f"branch_{slot}"
+                shutil.copytree(ws, branch_ws)
+                dfs(branch_ws, prefix + (next_step,), next_step, next_sub, next_seen)
+
+    ws0 = ctx.clone_indexed("root")
+    dfs(ws0, (first_step,), first_step, subtree, frozenset())
+    return missing, unlisted, visited
+
+
+def _start_cli_replays(pool: ThreadPoolExecutor, replays: dict, allowed: set[tuple[str, str, str]], template: Path,
+                       template_indexed: Path, worker: reach.RefWorker, root: Path) -> list[Future]:
+    """Start the command-line replays: one task per first step of the shared-prefix trie."""
+    cli_allowed = {(t, f) for m, t, f in allowed if m == "cli"}
+    return [
+        pool.submit(_walk_cli_replay_branch, step, sub, replays["cli"], cli_allowed, template, template_indexed, worker, root, i)
+        for i, (step, sub) in enumerate(sorted(_build_replay_trie(replays["cli"]).items()))
+    ]
+
+
+def _finish_replays(
+    cli_futs: list[Future], replays: dict, allowed: set[tuple[str, str, str]], template: Path,
+    template_indexed: Path, worker: reach.RefWorker, root: Path,
+) -> tuple[list[tuple[tuple, str, str, str]], dict[tuple[str, str, str], list[tuple]], set[tuple[tuple, str, str, str]]]:
+    """Play the server replays in this thread (each on one path), then collect the command-line ones."""
+    missing: list[tuple[tuple, str, str, str]] = []
+    unlisted_seen: dict[tuple[str, str, str], list[tuple]] = {}
+    visited: set[tuple[tuple, str, str, str]] = set()
+    server_allowed = {(t, f) for m, t, f in allowed if m == "server"}
+    results = [
+        ("server", _play_server_replay(seq, replays["server"], server_allowed, template, template_indexed, worker, root, i))
+        for i, seq in enumerate(_maximal_sequences(replays["server"]))
+    ]
+    results += [("cli", fut.result()) for fut in cli_futs]
+    for mode, (m_err, u_err, vis) in results:
+        missing.extend(m_err)
+        visited.update(vis)
+        record_path_events(unlisted_seen, mode, u_err)
+    return missing, unlisted_seen, visited
+
+
+def _run_suite(
+    seeds: tuple[int, ...],
+    steps: int,
+    template: Path,
+    template_indexed: Path,
+    worker: reach.RefWorker,
+    root: Path,
+    *,
+    run_named: bool,
+    replays: dict[str, dict[tuple, list[tuple[str, str]]]] | None = None,
+    allowed_generated: set[tuple[str, str, str]] | None = None,
+) -> tuple[
+    Counter[tuple[str, str, str, str]],
+    dict[tuple[str, str, str], list[tuple]],
+    dict[int, tuple[tuple[str, tuple], ...]],
+    list[tuple[tuple, str, str, str]],
+    dict[tuple[str, str, str], list[tuple]],
+    set[tuple[tuple, str, str, str]],
+]:
+    """Single shared runner for both the ordinary judge and `--dump`: runs named scenarios, generated seeds, and
+    (when provided) full-step replay verification (server on one path, cli via shared-prefix trie)."""
+    actual: Counter[tuple[str, str, str, str]] = Counter()
+    seen: dict[tuple[str, str, str], list[tuple]] = {}
+    plans: dict[int, tuple[tuple[str, tuple], ...]] = {}
+    replay_missing: list[tuple[tuple, str, str, str]] = []
+    replay_unlisted: dict[tuple[str, str, str], list[tuple]] = {}
+    replay_visited: set[tuple[tuple, str, str, str]] = set()
+
+    parallel_scenarios = [fn for fn in SCENARIOS if fn not in ISOLATED] if run_named else []
+    isolated_scenarios = [fn for fn in SCENARIOS if fn in ISOLATED] if run_named else []
+    even_seeds = [s for s in seeds if s % 2 == 0]
+    odd_seeds = [s for s in seeds if s % 2 == 1]
+
+    def run_cli_named(fn):
+        ctx = OracleContext("cli", fn.__name__, template, template_indexed, worker, root)
+        fn(ctx)
+        return fn.__name__, ctx.findings
+
+    def run_odd_seed(seed: int):
+        seq = G.generate_sequence(seed, steps, template, root / f"gen_plan_{seed}")
+        events, _ = _play_sequence(seq, "cli", f"seed_{seed}", template, template_indexed, worker, root)
+        return seed, seq, events
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        named_cli_futs = [pool.submit(run_cli_named, fn) for fn in parallel_scenarios]
+        odd_futs = [pool.submit(run_odd_seed, seed) for seed in odd_seeds]
+        even_plan_futs = {
+            seed: pool.submit(G.generate_sequence, seed, steps, template, root / f"gen_plan_{seed}")
+            for seed in even_seeds
+        }
+        replay_args = (replays, allowed_generated, template, template_indexed, worker, root)
+        replay_cli_futs = _start_cli_replays(pool, *replay_args) if replays is not None else []
+
+        # Main thread runs all server-mode work sequentially (never concurrently in one process).
+        for fn in parallel_scenarios:
+            ctx = OracleContext("server", fn.__name__, template, template_indexed, worker, root)
+            fn(ctx)
+            for table, fact in ctx.findings:
+                actual[(fn.__name__, "server", table, fact)] += 1
+        for seed in even_seeds:
+            seq = even_plan_futs[seed].result()
+            plans[seed] = seq
+            events, _ = _play_sequence(seq, "server", f"seed_{seed}", template, template_indexed, worker, root)
+            record_seed_events(seen, "server", events)
+        if replays is not None:
+            replay_missing, replay_unlisted, replay_visited = _finish_replays(replay_cli_futs, *replay_args)
+
+        for fut in named_cli_futs:
+            sc_name, findings = fut.result()
+            for table, fact in findings:
+                actual[(sc_name, "cli", table, fact)] += 1
+        for fut in odd_futs:
+            seed, seq, events = fut.result()
+            plans[seed] = seq
+            record_seed_events(seen, "cli", events)
+
+    for fn in isolated_scenarios:
+        for mode in ("server", "cli"):
+            ctx = OracleContext(mode, fn.__name__, template, template_indexed, worker, root)
+            fn(ctx)
+            for table, fact in ctx.findings:
+                actual[(fn.__name__, mode, table, fact)] += 1
+
+    return actual, seen, plans, replay_missing, replay_unlisted, replay_visited
+
+
 def _merge_actual(actual: Counter[tuple[str, str, str, str]]) -> list[tuple[str, str, str, str, str, str]]:
     old_meta: dict[tuple[str, str, str, str], tuple[str, str]] = {}
-    old_fallback: dict[tuple[str, str, str, str], tuple[str, str]] = {}
     for sc, proc, tbl, fact, card, cause in K.KNOWN:
         old_meta[(sc, proc, tbl, fact)] = (card, cause)
-        if proc == "both":
-            old_fallback[(sc, "server", tbl, fact)] = (card, cause)
-            old_fallback[(sc, "cli", tbl, fact)] = (card, cause)
 
     by_fact: dict[tuple[str, str, str], Counter[str]] = {}
     for (sc, proc, tbl, fact), count in actual.items():
@@ -1007,19 +1550,54 @@ def _merge_actual(actual: Counter[tuple[str, str, str, str]]) -> list[tuple[str,
             rows.append((sc, "both", tbl, fact, card, cause))
         for proc in ("server", "cli"):
             for _ in range(procs[proc] - both_n):
-                card, cause = old_meta.get((sc, proc, tbl, fact)) or old_fallback.get((sc, proc, tbl, fact)) or ("?", "?")
+                card, cause = old_meta.get((sc, proc, tbl, fact), ("?", "?"))
                 rows.append((sc, proc, tbl, fact, card, cause))
     return rows
 
 
-def render_known_py(actual: Counter[tuple[str, str, str, str]]) -> str:
-    """Render the exact content of `known.py` from observed findings, keeping header/CAUSES and matching card+cause."""
+def _merge_generated(shrunk: dict[tuple[str, str, str], tuple]) -> list[tuple[tuple, str, str, str, str, str]]:
+    """Merge shrunk generated findings; preserve `(card, cause)` ONLY on an exact `(seq, proc, tbl, fact)` match."""
+    old_exact: dict[tuple[tuple, str, str, str], tuple[str, str]] = {}
+    for seq, proc, tbl, fact, card, cause in K.GENERATED_KNOWN:
+        old_exact[(seq, proc, tbl, fact)] = (card, cause)
+
+    grouped: dict[tuple[tuple, str, str], set[str]] = {}
+    for (mode, tbl, fact), seq in shrunk.items():
+        grouped.setdefault((seq, tbl, fact), set()).add(mode)
+
+    rows: list[tuple[tuple, str, str, str, str, str]] = []
+    for (seq, tbl, fact), modes in sorted(grouped.items()):
+        proc = "both" if modes == {"server", "cli"} else next(iter(modes))
+        card, cause = old_exact.get((seq, proc, tbl, fact), ("?", "?"))
+        rows.append((seq, proc, tbl, fact, card, cause))
+    return rows
+
+
+def render_known_py(
+    actual: Counter[tuple[str, str, str, str]] | None,
+    gen_shrunk: dict[tuple[str, str, str], tuple],
+) -> str:
+    """Render the exact content of `known.py`, keeping header/CAUSES and `STOP_KNOWN` intact."""
     src = (HERE / "known.py").read_text(encoding="utf-8")
-    marker = "\nKNOWN: list[tuple[str, str, str, str, str, str]] = ["
-    head = src.split(marker, 1)[0]
-    rows = _merge_actual(actual)
-    body = [marker.lstrip("\n")] + [f"    {row!r}," for row in rows] + ["]"]
-    return head + "\n" + "\n".join(body) + "\n"
+    marker_known = "\nKNOWN: list[tuple[str, str, str, str, str, str]] = ["
+    marker_stop = "\n# Stop and concurrency findings:"
+    head = src.split(marker_known, 1)[0]
+    tail = marker_stop + src.split(marker_stop, 1)[1] if marker_stop in src else "\n"
+
+    known_rows = list(K.KNOWN) if actual is None else _merge_actual(actual)
+    gen_rows = _merge_generated(gen_shrunk)
+
+    lines = [
+        marker_known.lstrip("\n"),
+        *[f"    {row!r}," for row in known_rows],
+        "]",
+        "",
+        "# Generated sequence findings: (shortest_sequence, process, table, fact, card, cause)",
+        "GENERATED_KNOWN: list[tuple[tuple[tuple[str, tuple], ...], str, str, str, str, str]] = [",
+        *[f"    {row!r}," for row in gen_rows],
+        "]",
+    ]
+    return head + "\n" + "\n".join(lines) + "\n" + tail
 
 
 def _prepare_templates(root: Path) -> tuple[Path, Path]:
@@ -1031,45 +1609,131 @@ def _prepare_templates(root: Path) -> tuple[Path, Path]:
     return template, template_indexed
 
 
-def run_oracle() -> tuple[Counter[tuple[str, str, str, str]], float]:
-    """Run all 35 scenarios in both processes against one persistent reference worker."""
-    started = time.perf_counter()
-    actual: Counter[tuple[str, str, str, str]] = Counter()
-    parallel_scenarios = [fn for fn in SCENARIOS if fn not in ISOLATED]
-    isolated_scenarios = [fn for fn in SCENARIOS if fn in ISOLATED]
-    with tempfile.TemporaryDirectory(prefix="crt-ep-oracle-") as td:
-        root = Path(td)
-        template, template_indexed = _prepare_templates(root)
-        with reach.RefWorker() as worker:
-            def run_cli(fn):
-                ctx = OracleContext("cli", fn.__name__, template, template_indexed, worker, root)
-                fn(ctx)
-                return fn.__name__, ctx.findings
+def test_shrinker_without_index() -> None:
+    """Point 3, Review #4, #10, #12: shrinker, multi-prefix recorder, edit_text precondition, and seed deduplication."""
+    assert G.shrink((1, 2, 3), lambda sub: True, lambda sub: 1 in sub and 3 in sub) == (1, 3)
+    assert G.shrink((1, 2, 3), lambda sub: not (3 in sub and 2 not in sub), lambda sub: 1 in sub and 3 in sub) == (1, 2, 3)
+    assert G.shrink((1, 2, 3, 4), lambda sub: True, lambda sub: 2 in sub and 4 in sub) == (2, 4)
 
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                cli_futures = [pool.submit(run_cli, fn) for fn in parallel_scenarios]
-                for fn in parallel_scenarios:
-                    ctx = OracleContext("server", fn.__name__, template, template_indexed, worker, root)
-                    fn(ctx)
-                    for table, fact in ctx.findings:
-                        actual[(fn.__name__, "server", table, fact)] += 1
-                for fut in cli_futures:
-                    sc_name, findings = fut.result()
-                    for table, fact in findings:
-                        actual[(sc_name, "cli", table, fact)] += 1
+    # Review #4 counterexample: prefixes (1, 2) and (3, 4, 5) where fact X holds for (1, 2) or any sub containing 5 -> (5,).
+    recorded: dict[tuple[str, str, str], list[tuple]] = {}
+    record_seed_events(recorded, "server", [((1, 2), "nodes", "X")])
+    record_seed_events(recorded, "server", [((3, 4, 5), "nodes", "X")])
+    best = shrink_prefixes(recorded[("server", "nodes", "X")], lambda sub: True, lambda sub: sub == (1, 2) or 5 in sub)
+    assert best == (5,), f"expected (5,), got {best}"
 
-            # Process-global patches (s17) run alone, never beside other scenarios or threads.
-            for fn in isolated_scenarios:
-                for mode in ("server", "cli"):
-                    ctx = OracleContext(mode, fn.__name__, template, template_indexed, worker, root)
-                    fn(ctx)
-                    for table, fact in ctx.findings:
-                        actual[(fn.__name__, mode, table, fact)] += 1
-    return actual, time.perf_counter() - started
+    # Review 2 #8 counterexample: sibling replay branches ABC and AD both produce X -> keep both, shrink returns AD.
+    branch_rec: dict[tuple[str, str, str], list[tuple]] = {}
+    record_path_events(branch_rec, "cli", [(("A", "B", "C"), "nodes", "X"), (("A", "D"), "nodes", "X")])
+    best_b = shrink_prefixes(
+        branch_rec[("cli", "nodes", "X")],
+        lambda sub: True,
+        lambda sub: sub in (("A", "B", "C"), ("A", "D")),
+    )
+    assert best_b == ("A", "D"), f"expected ('A', 'D'), got {best_b}"
+
+    # Review 2 #7: bounded closure helper stops on non-reproducing witness or non-shrinking round.
+    try:
+        _close_shrunk(
+            {("server", "nodes", "F"): (("op", ()),)},
+            replay_fn=lambda replays, allowed, rnd: ([((("op", ()),), "server", "nodes", "F")], {}, set()),
+            shrink_fn=lambda targets, rnd: {},
+        )
+        raise AssertionError("closure accepted non-reproducing witness")
+    except RuntimeError as exc:
+        assert "failed to reproduce" in str(exc)
+
+    try:
+        _close_shrunk(
+            {("server", "nodes", "F"): (("op", ()),)},
+            replay_fn=lambda replays, allowed, rnd: ([], {("server", "nodes", "F"): [(("op", ()),)]}, set()),
+            shrink_fn=lambda targets, rnd: {("server", "nodes", "F"): (("op", ()),)},
+        )
+        raise AssertionError("closure did not stop on non-progress round")
+    except RuntimeError as exc:
+        assert "did not converge" in str(exc)
+
+    # Review #12: duplicate seeds deduplicated in input order.
+    assert _parse_seeds("1,1,2,1") == (1, 2)
+    print("ok test_shrinker_without_index")
+
+
+def _assert_consistency_catches_all_tables(clean_snap: dict) -> None:
+    """Item 1: prove for every table that changed, missing, doubled, and foreign rows are caught."""
+    assert not check_store_consistency(clean_snap, "inc"), "clean store reported inconsistency"
+
+    # 1. packages: changed column, doubled row, missing row (makes nodes foreign), null-vs-absent head list
+    s = copy.deepcopy(clean_snap)
+    s["packages"][0][2] = "9.9.9"
+    assert check_store_consistency(s, "inc"), "packages changed column missed"
+
+    s = copy.deepcopy(clean_snap)
+    s["packages"].append(list(s["packages"][0]))
+    assert check_store_consistency(s, "inc"), "packages doubled row missed"
+
+    s = copy.deepcopy(clean_snap)
+    s["packages"].pop(0)
+    assert check_store_consistency(s, "inc"), "packages missing row missed"
+
+    s = copy.deepcopy(clean_snap)
+    h = json.loads(s["packages"][0][7])
+    h["depends_on"] = None
+    s["packages"][0][7] = json.dumps(h)
+    assert check_store_consistency(s, "inc"), "packages head null vs [] missed"
+
+    # 2. nodes: changed column, missing row, doubled row, foreign package row
+    s = copy.deepcopy(clean_snap)
+    s["nodes"][0][5] = "CHANGED"
+    assert check_store_consistency(s, "inc"), "nodes changed column missed"
+
+    s = copy.deepcopy(clean_snap)
+    s["nodes"].pop(0)
+    assert check_store_consistency(s, "inc"), "nodes missing row missed"
+
+    s = copy.deepcopy(clean_snap)
+    s["nodes"].append(list(s["nodes"][0]))
+    assert check_store_consistency(s, "inc"), "nodes doubled row missed"
+
+    s = copy.deepcopy(clean_snap)
+    foreign_node = list(s["nodes"][0])
+    foreign_node[0] = "UsrForeignPkg"
+    s["nodes"].append(foreign_node)
+    assert check_store_consistency(s, "inc"), "nodes foreign package row missed"
+
+    # 3-6. files (both size and mtime!), edges, refs, captions: changed, missing, doubled, foreign
+    for tname, col_idx, bad_val in (
+        ("files", 3, 999999),
+        ("files", 4, 1),  # mtime stamp
+        ("edges", 5, "mutated_via"),
+        ("refs", 2, "UsrMutatedRef"),
+        ("captions", 5, "MUTATED_CAPTION"),
+    ):
+        s = copy.deepcopy(clean_snap)
+        s[tname][0][col_idx] = bad_val
+        issues = check_store_consistency(s, "inc")
+        assert issues, f"{tname} changed col {col_idx} missed"
+        if tname == "files" and col_idx == 4:
+            assert "mtime differs" in issues[0][1] and "1)" not in issues[0][1], issues
+
+    for tname in ("files", "edges", "refs", "captions"):
+        s = copy.deepcopy(clean_snap)
+        s[tname].pop(0)
+        assert check_store_consistency(s, "inc"), f"{tname} missing row missed"
+
+        s = copy.deepcopy(clean_snap)
+        s[tname].append(list(s[tname][0]))
+        assert check_store_consistency(s, "inc"), f"{tname} doubled row missed"
+
+        s = copy.deepcopy(clean_snap)
+        frow = list(s[tname][0])
+        frow[1] = "UsrForeignNode"
+        s[tname].append(frow)
+        assert any("foreign" in msg for _, msg in check_store_consistency(s, "inc")), f"{tname} foreign row missed"
 
 
 def test_judge_can_fail_and_copy_keeps_times() -> None:
-    """Permanent self-check: a skipped refresh fails the judge, consistency catches table/entry drift, and copying keeps mtimes."""
+    """Permanent self-check: skipped refresh fails, consistency catches all 4 mutations per table, copy keeps mtimes,
+    mixed list diff/order and 3rd stamp element caught, edit_text non-repeatable."""
     class SkipRefreshContext(OracleContext):
         def call(self, req: dict) -> dict:
             if req["op"] == "refresh_workspace":
@@ -1087,13 +1751,58 @@ def test_judge_can_fail_and_copy_keeps_times() -> None:
             ch = reach.refresh_package(copied / "packages" / pkg_name)["changes"]
             assert ch == {"added": [], "changed": [], "removed": []}, f"copy lost timestamps in {pkg_name}: {ch}"
 
-        # 2. Entry-vs-table consistency check catches deliberate drift.
+        # 2. Complete entry/head-vs-table consistency check on all 6 tables.
         snap = reach.read_store(reach.store_path(copied), copied)
-        assert not check_store_consistency(snap, "inc"), "clean store reported inconsistency"
-        drifted = {**snap, "edges": snap["edges"][1:]}
-        assert check_store_consistency(drifted, "inc"), "consistency check missed dropped edge row"
+        _assert_consistency_catches_all_tables(snap)
 
-        # 3. Running a scenario through a door that skips refresh produces at least one finding.
+        # 3. Review 2 #2 & #3: mixed list order+content diff, 3rd file-stamp element, absent-vs-null head uid.
+        s_mix = copy.deepcopy(snap)
+        for r in s_mix["nodes"]:
+            if r[0] == "UsrBase" and r[2] == "UsrOrder_BasePageBusinessRule":
+                e = json.loads(r[7])
+                e["deps"] = list(reversed(e["deps"]))
+                e["deps"][0]["detail"] = ["UsrNote"]
+                r[7] = json.dumps(e, sort_keys=True)
+        # Compare entries directly via _diff_values (bypassing consistency which would also flag edges):
+        inc_e = next(json.loads(r[7]) for r in s_mix["nodes"] if r[0] == "UsrBase" and r[2] == "UsrOrder_BasePageBusinessRule")
+        ref_e = next(json.loads(r[7]) for r in snap["nodes"] if r[0] == "UsrBase" and r[2] == "UsrOrder_BasePageBusinessRule")
+        mix_diffs = _diff_values("", "nodes", "UsrBase/UsrOrder_BasePageBusinessRule", inc_e, ref_e)
+        assert any("order differs" in f for _, f in mix_diffs), f"mixed content+order diff missed order: {mix_diffs}"
+
+        s_st0, s_st1 = copy.deepcopy(snap), copy.deepcopy(snap)
+        for s_st, extra_val in ((s_st0, 0), (s_st1, 1)):
+            for r in s_st["nodes"]:
+                if r[0] == "UsrBase" and r[2] == "UsrOrder":
+                    e = json.loads(r[7])
+                    first_k = sorted(e["files"])[0]
+                    e["files"][first_k].append(extra_val)
+                    r[7] = json.dumps(e, sort_keys=True)
+        d_st0 = compare_snapshots(s_st0, snap)
+        d_st1 = compare_snapshots(s_st1, snap)
+        assert d_st0 and d_st1 and d_st0 != d_st1, f"3rd file stamp element missed: {d_st0} vs {d_st1}"
+        # All 6 mixed deps combinations (2 orders x {absent, null, []} detail with changed column dep) must be distinct.
+        rule_row = next(r for r in snap["nodes"] if r[2] == "UsrOrder_BasePageBusinessRule")
+        ref_rule = json.loads(rule_row[-1])
+        t_dep = next(d for d in ref_rule["deps"] if d.get("via") == "target")
+        c_dep = next(d for d in ref_rule["deps"] if d.get("via") != "target")
+        c_note = {**c_dep, "detail": ["UsrNote"]}
+        t_abs = {k: v for k, v in t_dep.items() if k != "detail"}
+        mixed_sets = {
+            frozenset(_diff_values("", "nodes", "UsrBase/UsrOrder_BasePageBusinessRule", {**ref_rule, "deps": ordered}, ref_rule))
+            for t_rep in (t_abs, {**t_abs, "detail": None}, {**t_abs, "detail": []})
+            for ordered in ([t_rep, c_note], [c_note, t_rep])
+        }
+        assert len(mixed_sets) == 6, f"expected 6 distinct fact sets for mixed deps, got {len(mixed_sets)}"
+
+        # 4. Review #10: edit_text same operands cease to be possible after application.
+        edit_ws = root / "edit_once"
+        shutil.copytree(template, edit_ws)
+        first_edit = ("edit_text", G.OP_BY_NAME["edit_text"].choices(edit_ws)[0])
+        assert G.step_possible(edit_ws, first_edit)
+        G.apply_step(edit_ws, first_edit, template)
+        assert not G.step_possible(edit_ws, first_edit), "edit_text remained possible with identical operands"
+
+        # 5. Running a scenario through a door that skips refresh produces at least one finding.
         with reach.RefWorker() as worker:
             ctx = SkipRefreshContext("server", "canary", template, template_indexed, worker, root)
             s01_add_object_named_by_csharp(ctx)
@@ -1101,36 +1810,180 @@ def test_judge_can_fail_and_copy_keeps_times() -> None:
     print("ok test_judge_can_fail_and_copy_keeps_times")
 
 
-def test_index_oracle() -> None:
-    actual, elapsed = run_oracle()
-    expected, by_cause = _expand_known()
-    unexpected = actual - expected
-    resolved = expected - actual
-    lines = []
-    if unexpected:
-        lines.append(f"unexpected differences ({sum(unexpected.values())}):")
-        for (sc, proc, table, fact), count in sorted(unexpected.items()):
-            suffix = f" (x{count})" if count > 1 else ""
-            lines.append(f"  + {sc} [{proc}] {table}: {fact}{suffix}")
-    if resolved:
-        lines.append(f"known entries that no longer appear ({sum(resolved.values())}):")
-        for (sc, proc, table, fact), count in sorted(resolved.items()):
-            suffix = f" (x{count})" if count > 1 else ""
-            lines.append(f"  - {sc} [{proc}] {table}: {fact}{suffix}")
+def test_index_oracle(seeds: tuple[int, ...] = DEFAULT_SEEDS, steps: int = DEFAULT_STEPS, *, generated_only: bool = False) -> None:
+    started = time.perf_counter()
+    lines: list[str] = []
+    gen_expected, gen_causes, replays = _expand_generated_known()
+    declared_targets = {
+        (seq, mode, tbl, fact)
+        for mode, by_seq in replays.items()
+        for seq, facts in by_seq.items()
+        for tbl, fact in facts
+    }
+    named_causes: Counter[str] = Counter()
+    named_expected: Counter[tuple[str, str, str, str]] = Counter()
+    if not generated_only:
+        named_expected, named_causes = _expand_known()
+
+    with tempfile.TemporaryDirectory(prefix="crt-ep-oracle-") as td:
+        root = Path(td)
+        template, template_indexed = _prepare_templates(root)
+        with reach.RefWorker() as worker:
+            actual, seen, plans, replay_missing, replay_unlisted, replay_visited = _run_suite(
+                seeds, steps, template, template_indexed, worker, root,
+                run_named=not generated_only,
+                replays=replays,
+                allowed_generated=gen_expected,
+            )
+
+            if seeds == DEFAULT_SEEDS and steps == DEFAULT_STEPS:
+                got_digest = G.plans_digest(plans)
+                if got_digest != EXPECTED_PLANS_DIGEST:
+                    lines.append(f"generated plans digest changed: got={got_digest} expected={EXPECTED_PLANS_DIGEST}")
+
+            if replay_visited != declared_targets:
+                unvisited = sorted(declared_targets - replay_visited)
+                extra_vis = sorted(replay_visited - declared_targets)
+                lines.append(f"replay visit coverage mismatch: unvisited={len(unvisited)} extra={len(extra_vis)}")
+                for seq, proc, tbl, fact in unvisited[:10]:
+                    lines.append(f"  ! unvisited [{proc}] seq={seq!r} {tbl}: {fact}")
+
+            named_count = sum(actual.values())
+            if not generated_only:
+                unexpected = actual - named_expected
+                resolved = named_expected - actual
+                if unexpected:
+                    lines.append(f"unexpected named differences ({sum(unexpected.values())}):")
+                    for (sc, proc, table, fact), count in sorted(unexpected.items()):
+                        lines.append(f"  + {sc} [{proc}] {table}: {fact}" + (f" (x{count})" if count > 1 else ""))
+                if resolved:
+                    lines.append(f"known named entries that no longer appear ({sum(resolved.values())}):")
+                    for (sc, proc, table, fact), count in sorted(resolved.items()):
+                        lines.append(f"  - {sc} [{proc}] {table}: {fact}" + (f" (x{count})" if count > 1 else ""))
+
+            gen_unexpected = {k: ps for k, ps in seen.items() if k not in gen_expected}
+            if gen_unexpected:
+                ordered = sorted(
+                    gen_unexpected.items(),
+                    key=lambda kv: (min(len(p) for p in kv[1]), kv[0][0] != "server", kv[0]),
+                )
+                to_shrink = dict(ordered[:20])
+                shrunk = _shrink_findings(to_shrink, template, template_indexed, worker, root)
+                lines.append(f"unexpected generated differences ({len(gen_unexpected)}):")
+                for (proc, tbl, fact), seq in sorted(shrunk.items(), key=lambda kv: (len(kv[1]), kv[0])):
+                    lines.append(f"  + [{proc}] len={len(seq)} seq={seq!r} {tbl}: {fact}")
+                if len(gen_unexpected) > len(to_shrink):
+                    lines.append(f"  ... and {len(gen_unexpected) - len(to_shrink)} more unexpected facts (run --dump to shrink all)")
+
+            if replay_missing:
+                lines.append(f"stored generated entries that no longer reproduce ({len(replay_missing)}):")
+                for seq, proc, tbl, fact in sorted(replay_missing):
+                    lines.append(f"  - [{proc}] seq={seq!r} {tbl}: {fact}")
+
+            if replay_unlisted:
+                lines.append(f"unlisted differences during stored replays ({len(replay_unlisted)}):")
+                for (proc, tbl, fact), prefixes in sorted(replay_unlisted.items()):
+                    lines.append(f"  + [{proc}] seq={prefixes[0]!r} {tbl}: {fact}")
+
+    elapsed = time.perf_counter() - started
     assert not lines, "\n".join(lines)
-    summary = ", ".join(f"{cause}={n}" for cause, n in sorted(by_cause.items()))
-    print(f"ok test_index_oracle ({len(SCENARIOS)} scenarios x 2 processes, {sum(actual.values())} known facts, {elapsed:.1f}s)")
+    all_causes = named_causes + gen_causes
+    summary = ", ".join(f"{cause}={n}" for cause, n in sorted(all_causes.items()))
+    if generated_only:
+        print(f"ok test_index_oracle_generated ({len(seeds)} seeds x {steps} steps, {len(gen_expected)} known generated facts, {elapsed:.1f}s)")
+    else:
+        print(f"ok test_index_oracle ({len(SCENARIOS)} scenarios x 2 + {len(seeds)} seeds x {steps} steps, {named_count} named + {len(gen_expected)} generated facts, {elapsed:.1f}s)")
     print(f"  causes: {summary}")
 
 
-if __name__ == "__main__":
-    if "--dump" in sys.argv:
-        observed, _ = run_oracle()
-        rendered = render_known_py(observed)
-        if "--write" in sys.argv:
+def _parse_seeds(raw: str) -> tuple[int, ...]:
+    if "," in raw:
+        return tuple(dict.fromkeys(int(part.strip()) for part in raw.split(",") if part.strip()))
+    return tuple(range(int(raw)))
+
+
+def _close_shrunk(
+    shrunk: dict[tuple[str, str, str], tuple],
+    *,
+    replay_fn,
+    shrink_fn,
+) -> dict[tuple[str, str, str], tuple]:
+    """Fixed-point replay closure with strict failure on non-reproducing witnesses and strict termination guard."""
+    out = dict(shrunk)
+    closure_round = 0
+    while True:
+        closure_round += 1
+        replays: dict[str, dict[tuple, list[tuple[str, str]]]] = {"server": {}, "cli": {}}
+        for (mode, tbl, fact), seq in out.items():
+            replays[mode].setdefault(seq, []).append((tbl, fact))
+        missing, unlisted, _visited = replay_fn(replays, set(out.keys()), closure_round)
+        if missing:
+            sample = "\n".join(f"  - [{p}] seq={s!r} {t}: {f}" for s, p, t, f in sorted(missing)[:10])
+            raise RuntimeError(f"dump closure round {closure_round}: {len(missing)} witness(es) failed to reproduce:\n{sample}")
+        if not unlisted:
+            return out
+        extra_shrunk = shrink_fn(unlisted, closure_round)
+        progressed = False
+        for key, cand_seq in extra_shrunk.items():
+            prev_seq = out.get(key)
+            if prev_seq is None or (len(cand_seq), cand_seq) < (len(prev_seq), prev_seq):
+                out[key] = cand_seq
+                progressed = True
+        if not progressed:
+            sample = "\n".join(f"  + [{p}] {t}: {f}" for p, t, f in sorted(unlisted)[:10])
+            raise RuntimeError(f"dump closure round {closure_round} did not converge (no new or shorter witness):\n{sample}")
+
+
+def _dump_known(seeds: tuple[int, ...], steps: int, *, generated_only: bool) -> str:
+    with tempfile.TemporaryDirectory(prefix="crt-ep-dump-") as td:
+        root = Path(td)
+        template, template_indexed = _prepare_templates(root)
+        with reach.RefWorker() as worker:
+            actual, seen, _plans, _rm, _ru, _rv = _run_suite(
+                seeds, steps, template, template_indexed, worker, root,
+                run_named=not generated_only,
+            )
+            shrunk = _shrink_findings(seen, template, template_indexed, worker, root)
+
+            def replay_all(replays: dict, allowed: set[tuple[str, str, str]], rnd: int):
+                args = (replays, allowed, template, template_indexed, worker, root / f"close_{rnd}")
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    return _finish_replays(_start_cli_replays(pool, *args), *args)
+
+            shrunk = _close_shrunk(
+                shrunk,
+                replay_fn=replay_all,
+                shrink_fn=lambda targets, rnd: _shrink_findings(
+                    targets, template, template_indexed, worker, root / f"close_sh_{rnd}",
+                ),
+            )
+    return render_known_py(None if generated_only else actual, shrunk)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Index incremental-vs-rebuild oracle.")
+    parser.add_argument("--seeds", default=str(len(DEFAULT_SEEDS)), help="number of seeds (0..N-1) or comma-separated seed list")
+    parser.add_argument("--steps", type=int, default=DEFAULT_STEPS, help="steps per generated seed")
+    parser.add_argument("--dump", action="store_true", help="print known.py with all findings shrunk and merged")
+    parser.add_argument("--write", action="store_true", help="with --dump, overwrite known.py")
+    parser.add_argument("--generated-only", action="store_true", help="skip Run 1 named scenarios")
+    args = parser.parse_args(argv)
+    seeds = _parse_seeds(args.seeds)
+
+    if args.dump:
+        rendered = _dump_known(seeds, args.steps, generated_only=args.generated_only)
+        if args.write:
             (HERE / "known.py").write_bytes(rendered.encode("utf-8"))
         else:
             sys.stdout.buffer.write(rendered.encode("utf-8"))
-    else:
+        return 0
+
+    test_shrinker_without_index()
+    if not args.generated_only:
         test_judge_can_fail_and_copy_keeps_times()
-        test_index_oracle()
+    test_index_oracle(seeds, args.steps, generated_only=args.generated_only)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
