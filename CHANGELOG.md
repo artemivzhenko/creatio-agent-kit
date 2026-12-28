@@ -5,6 +5,7 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S72-T03 (run 1) gives the index of `crt-ep` a judge: 35 named changes, each tried in one process and in a new one for every step, and after every step the refreshed store is compared with one built from nothing. What differs today stands with its cause and the card that repairs it in `crt-ep/tests/index/known.py`; a new difference fails, and so does one that is gone.
 - Checkpoint B of `crt-ep`: an item is no longer called complete when the scan of the workspace stopped or a look-up went to another workspace; the architecture check refuses an owner of state that does not exist; parity compares the answers of the index after every change.
 - S73-T07 makes SQL script lookup return all logical UIds in `crt-ep`, refuses saves and previews after an interrupted write, and skips server checks without MCP 2.0 or newer.
 - S72-T04 copies the workspace index into `crt-ep` (run 1): the store, the scan, the site and installation passes and the answers of `find_schema`, `find_text`, `lookups` and `index_workspace`, equal to the

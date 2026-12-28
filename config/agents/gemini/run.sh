@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run one card with the Antigravity CLI (agy.exe, the Gemini subscription's CLI since 2026-06) headless: ./run.sh <card> [model]. The log lands in dev/agents/gemini/workspace/<card>.log.
+# Run one card with the Antigravity CLI (agy.exe, the Gemini subscription's CLI since 2026-06) headless: ./run.sh <card> [model] [conversation id]. The log lands in dev/agents/gemini/workspace/<card>.log.
 # The classic Gemini CLI refuses the individual subscription login; agy signs in with the Google account of the subscription.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -15,6 +15,7 @@ prompt="Read $(cygpath -w "$kit/config/agents/EXECUTOR.md") and $(cygpath -w "$h
 # executor is confined by its brief (its own site only, no git writes) rather than by the CLI's prompts.
 args=(-p "$prompt" --add-dir "$kit_win" --dangerously-skip-permissions)
 [ -n "$model" ] && args+=(--model "$model")
+[ -n "${3:-}" ] && args+=(--conversation "$3")  # the author corrects a card in the conversation it was written in: `agy conversations list`
 echo "agy ${args[*]:1} -> $log"
 (cd "$kit" && "$agy" "${args[@]}" < /dev/null 2>&1) | tee "$log" | tail -20
 echo "exit ${PIPESTATUS[0]}"
