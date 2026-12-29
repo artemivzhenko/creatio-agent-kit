@@ -19,25 +19,46 @@ def code(package, name):
 
 
 class Files:
-    """`disk`: {package: {item: text}}; the size of a text is its version."""
+    """`disk`: {package: {item: text, a `Text`, or an error to raise}}; the size of a value is its version."""
 
-    def __init__(self, disk, packages=None):
+    def __init__(self, disk, packages=None, *, on_text=None, on_code=None, cultures=None, refuse_snapshot=()):
         self.disk, self.packages, self.forgotten = disk, tuple(packages or disk), 0
+        self.read, self.snapped, self.code_scans = [], [], 0
+        self.on_text, self.on_code, self._cultures, self._refuse_snapshot = on_text, on_code, cultures or {}, set(refuse_snapshot)
 
     def all_packages(self):
         return set(self.disk)
 
     def snapshot(self, package):
-        return {node: {node.name if node.collection == "Files" else f"{node.collection}/{node.name}/x.js": [len(text), 1]} for node, text in self.disk[package].items()}
+        if package in self._refuse_snapshot:
+            raise PermissionError(f"{package} snapshot refused")
+        self.snapped.append(package)
+
+        def size(value):
+            return len(value.text if isinstance(value, Text) else str(value)) + (isinstance(value, (Text, Exception)) * 1000)
+
+        def path(node):
+            if node.collection == "Files":
+                return node.name
+            ext = "sql" if node.collection == "SqlScripts" else "js"
+            return f"{node.collection}/{node.name}/x.{ext}"
+
+        return {node: {path(node): [size(value), 1]} for node, value in self.disk[package].items()}
 
     def text(self, package, path):
-        return Text(next(text for node, text in self.disk[package].items() if node.name in path.split("/") or node.name == path))
+        if self.on_text:
+            self.on_text(package, path)
+        self.read.append((package, path))
+        value = next(value for node, value in self.disk[package].items() if node.name in path.split("/") or node.name == path)
+        if isinstance(value, Exception):
+            raise value
+        return value if isinstance(value, Text) else Text(value)
 
     def package(self, package):
         return Package({"Name": package.upper(), "PackageVersion": "1.0", "DependsOn": [{"Name": "CrtBase"}]})
 
     def cultures(self, package):
-        return {"uk-UA": 1, "en-US": 1}
+        return self._cultures.get(package, {"uk-UA": 1, "en-US": 1})
 
     def resources(self, node):
         return None
@@ -46,9 +67,12 @@ class Files:
         return [Identity(f"u-{node.name}", node.name, "EntitySchemaManager") for items in self.disk.values() for node in items if node.collection == "Schemas"]
 
     def scripts(self):
-        return []
+        return [node.name for items in self.disk.values() for node in items if node.collection == "SqlScripts"]
 
     def code(self):
+        self.code_scans += 1
+        if self.on_code:
+            self.on_code()
         return [(package, node.name) for package, items in self.disk.items() for node in items if node.collection == "Files"]
 
     def forget(self):
@@ -64,7 +88,8 @@ class Kinds:
 
     def build_item(self, node, files, culture, platform):
         self.built.append((node.package, node.name))
-        return Item("object" if node.collection == "Schemas" else "csharp", summary=f"{culture} {platform}", manager="m"), None
+        kind = "sql" if node.collection == "SqlScripts" else "object" if node.collection == "Schemas" else "csharp"
+        return Item(kind, summary=f"{culture} {platform}", manager="m"), None
 
     def forget(self):
         self.forgotten += 1
@@ -237,7 +262,7 @@ def test_a_store_that_refuses_with_a_spare_one():
     world.store.refuses, spare = ("B",), Memory()
     done = world.refresh(spare=lambda: spare)
     assert done.stale == "B is closed" and done.store is spare and list(spare.rows) == ["A", "B", "C"]
-    assert done.first[1].changes == Changes(added=(code("B", "UsrNew"),)) and done.first[1].touched == {"files/usrnew.cs"}
+    assert done.first[1].changes == Changes(added=(code("B", "UsrNew"),)) and done.first[1].touched == {"files/usrnew.cs", "usrnew"}
     assert code("B", "UsrNew") in spare.rows["B"][1] and code("B", "UsrNew") not in world.store.rows["B"][1]
     assert spare.rows["C"][1][code("C", "UsrOther")]["refs"] == ["Files/UsrNew.cs"] == world.store.rows["C"][1][code("C", "UsrOther")]["refs"]
     assert world.store.rows["A"][0]["touched"] == ["usrorder"] and not any(line[0] == "told" for line in world.store.log)  # still owed: B has to hear it again
@@ -246,17 +271,236 @@ def test_a_store_that_refuses_with_a_spare_one():
     assert code("B", "UsrNew") in world.store.rows["B"][1] and not any("touched" in head for head, _ in world.store.rows.values())
 
 
-def test_the_fallback_loads_an_unchanged_package_from_a_closed_store():
-    """A known defect that this run keeps (M13, S72-T05): the reader is closed before the packages nobody loaded are taken over."""
+def test_the_fallback_copies_unchanged_packages_before_closing_the_store():
+    """Repairs M13: unchanged packages are loaded from the main store into the spare store before the main reader is closed."""
     world = World()
     world.refresh()
     world.disk["B"][NodeId("B", "Data", "UsrRows")] = "x"
     world.store.refuses = ("B",)
+    done = world.refresh(spare=Memory)
+    assert done.stale == "B is closed" and list(done.store.rows) == ["A", "B", "C"]
+    assert schema("A", "UsrOrder") in done.store.rows["A"][1] and code("C", "UsrOther") in done.store.rows["C"][1]
+    assert NodeId("B", "Data", "UsrRows") in done.store.rows["B"][1] and world.store.log[-1] == ("close",)
+
+
+def test_a_csharp_type_arrival_updates_same_and_other_package():
+    """Arrival in an existing file updates both the same package and another (also folded spelling), with one snapshot per package and one name scan."""
+    world = World()
+    helper, script, reader = code("A", "UsrHelper"), NodeId("A", "SqlScripts", "UsrView"), code("B", "UsrReader")
+    world.disk = {"A": {helper: "class UsrHelper {}", script: "select UsrLateType;"}, "B": {reader: "class UsrReader { USRLATETYPE x; }"}}
+    world.refresh()
+    assert world.store.rows["A"][1][script]["refs"] == [] == world.store.rows["B"][1][reader]["refs"]
+
+    world.disk["A"][helper] = "class UsrHelper {} class UsrLateType {}"
+    files = Files(world.disk)
+    refresh(Parts(files, world.kinds, world.store, world.now))
+    assert world.store.rows["A"][1][script]["refs"] == ["Files/UsrHelper.cs"] == world.store.rows["B"][1][reader]["refs"]
+    assert files.snapped == ["A", "B"] and files.code_scans == 1  # Pass 2 scans neither disk nor symbols again
+
+
+def test_a_csharp_edit_keeping_its_types_does_no_extra_work():
+    """Text changes without changing declared types: no kept item is matched again and no other package is touched."""
+    world = World()
+    helper, script, reader = code("A", "UsrHelper"), NodeId("A", "SqlScripts", "UsrView"), code("B", "UsrReader")
+    world.disk = {"A": {helper: "class UsrHelper {}", script: "select UsrHelper;"}, "B": {reader: "class UsrReader { UsrHelper h; }"}}
+    world.refresh()
+
+    world.disk["A"][helper] = "class UsrHelper { /* body edit */ }"
+    files = Files(world.disk)
+    world.store.log.clear()
+    world.kinds.built.clear()
+    refresh(Parts(files, world.kinds, world.store, world.now))
+    assert world.store.log == [("load", "A"), ("save", "A")] and world.kinds.built == [("A", "Files/UsrHelper.cs")]
+    assert not any(path == "SqlScripts/UsrView/x.sql" for _, path in files.read) and files.code_scans == 1
+
+
+def test_an_unreadable_csharp_file_loses_its_types_and_refresh_continues():
+    """Both OSError and a refused encoding clear `types` and drop references without stopping the refresh."""
+    for unreadable in (PermissionError("closed"), Text(refused="UTF-16; the platform reads UTF-8", where="Files/UsrHelper.cs")):
+        world = World()
+        helper, reader = code("A", "UsrHelper"), code("B", "UsrReader")
+        world.disk = {"A": {helper: "class UsrHelper {}"}, "B": {reader: "class UsrReader { UsrHelper h; }"}}
+        world.refresh()
+        assert world.store.rows["B"][1][reader]["refs"] == ["Files/UsrHelper.cs"]
+        world.disk["A"][helper] = unreadable
+        world.refresh()
+        assert world.store.rows["A"][1][helper]["types"] == [] and world.store.rows["B"][1][reader]["refs"] == []
+
+
+def test_a_csharp_type_move_reaches_other_packages_after_single_refresh_or_rebuild():
+    """A single-package refresh (incremental or forced rebuild) and a culture-triggered rebuild all carry moved types through `touched`."""
+    for mode in ("alone", "rebuild_alone", "culture"):
+        world = World()
+        helper, reader = code("A", "UsrHelper"), code("B", "UsrReader")
+        world.disk = {"A": {helper: "class UsrOld {}"}, "B": {reader: "class UsrReader { UsrNewType n; }"}}
+        world.refresh()
+        assert world.store.rows["B"][1][reader]["refs"] == []
+
+        world.disk["A"][helper] = "class UsrNewType {}"
+        if mode == "culture":
+            files = Files(world.disk, cultures={"A": {"uk-UA": 5, "en-US": 1}})
+            refresh(Parts(files, world.kinds, world.store, world.now))
+            assert world.store.rows["B"][1][reader]["refs"] == ["Files/UsrHelper.cs"] and "touched" not in world.store.rows["A"][0]
+        else:
+            world.refresh("A", rebuild=(mode == "rebuild_alone"))
+            assert {"usrold", "usrnewtype"} <= set(world.store.rows["A"][0]["touched"]) and world.store.rows["B"][1][reader]["refs"] == []
+            world.refresh()
+            assert world.store.rows["B"][1][reader]["refs"] == ["Files/UsrHelper.cs"] and "touched" not in world.store.rows["A"][0]
+
+
+def test_a_csharp_file_saved_at_any_moment_during_refresh_converges():
+    """Saving a provider with a new type between snapshots and `symbols`, or before any reading of it, always converges after one more refresh."""
+    provider, other_item = code("A", "UsrProvider"), schema("A", "UsrOther")
+    new_source = "class UsrNew { public int x; }"
+
+    for layout in ("one_package", "two_packages"):
+        reader = code("A", "UsrReader") if layout == "one_package" else code("B", "UsrReader")
+
+        def setup(with_other=False):
+            world = World()
+            world.disk = {"A": {provider: "class UsrOld {}"}}
+            if with_other:
+                world.disk["A"][other_item] = "x"
+            if layout == "one_package":
+                world.disk["A"][reader] = "class UsrReader { UsrNew n; }"
+            else:
+                world.disk["B"] = {reader: "class UsrReader { UsrNew n; }"}
+            world.refresh()
+            assert world.store.rows[reader.package][1][reader]["refs"] == []
+            return world
+
+        # Count how many times `provider` is read during a whitespace-only refresh, and assert all snapshots precede `symbols`.
+        probe_world = setup()
+        probe_world.disk["A"][provider] = "class UsrOld { }"
+        order = []
+        probe_files = Files(probe_world.disk, on_code=lambda: order.append(("code", list(probe_files.snapped))))
+        refresh(Parts(probe_files, probe_world.kinds, probe_world.store, probe_world.now))
+        assert order == [("code", list(probe_world.disk))]
+        reads_of_provider = sum(1 for _, path in probe_files.read if path == provider.name)
+        assert reads_of_provider >= 2
+
+        # 1. Saved between snapshots and `symbols` (both with a whitespace edit on provider and with provider untouched while another item changed).
+        for untouched in (False, True):
+            world = setup(with_other=untouched)
+            if untouched:
+                world.disk["A"][other_item] = "xy"
+            else:
+                world.disk["A"][provider] = "class UsrOld { }"
+            saved = []
+
+            def save_before_symbols():
+                if not saved:
+                    assert files.snapped == list(world.disk)  # all snapshots already taken
+                    world.disk["A"][provider] = new_source
+                    saved.append(True)
+
+            files = Files(world.disk, on_code=save_before_symbols)
+            refresh(Parts(files, world.kinds, world.store, world.now))
+            assert saved == [True]
+            world.refresh()
+            assert world.store.rows[reader.package][1][reader]["refs"] == [provider.name], (layout, untouched)
+            assert world.store.rows["A"][1][provider]["types"] == ["usrnew"]
+
+        # 2. Saved before each reading 1..N of `provider`, and after the last reading.
+        for target_read in range(1, reads_of_provider + 1):
+            world = setup()
+            world.disk["A"][provider] = "class UsrOld { }"
+            seen = [0]
+
+            def save_before_read(package, path):
+                if path == provider.name:
+                    seen[0] += 1
+                    if seen[0] == target_read:
+                        world.disk["A"][provider] = new_source
+
+            files = Files(world.disk, on_text=save_before_read)
+            refresh(Parts(files, world.kinds, world.store, world.now))
+            assert seen[0] >= target_read
+            world.refresh()
+            assert world.store.rows[reader.package][1][reader]["refs"] == [provider.name], (layout, target_read)
+            assert world.store.rows["A"][1][provider]["types"] == ["usrnew"]
+
+
+def test_indirect_read_again_keeps_old_types_until_provider_is_seen_changed():
+    """Mathematician 1 (round 2): a C# file rebuilt only via `read_again` keeps its previous `types` so the next refresh sees its new stamp and propagates the move."""
+    for layout in ("two_packages", "one_package"):
+        world = World()
+        order, reader = schema("A", "UsrOrder"), code("A", "UsrReader")
+        provider = code("B", "UsrProvider") if layout == "two_packages" else code("A", "UsrProvider")
+        world.disk = {"A": {order: "x", reader: "class UsrReader { UsrNew n; }"}}
+        if layout == "two_packages":
+            world.disk["B"] = {provider: "class UsrOld { UsrOrder o; }"}
+        else:
+            world.disk["A"][provider] = "class UsrOld { UsrOrder o; }"
+        world.refresh()
+        assert world.store.rows["A"][1][reader]["refs"] == []
+
+        world.disk["A"][order] = "xy"  # triggers read_again on provider (which mentions UsrOrder)
+        saved = []
+
+        def save_provider_before_symbols():
+            if not saved:
+                world.disk[provider.package][provider] = "class UsrNew { UsrOrder o; int v; }"
+                saved.append(True)
+
+        files = Files(world.disk, on_code=save_provider_before_symbols)
+        refresh(Parts(files, world.kinds, world.store, world.now))
+        assert saved == [True] and world.store.rows[provider.package][1][provider]["types"] == ["usrold"]
+        world.refresh()
+        assert world.store.rows["A"][1][reader]["refs"] == [provider.name], layout
+        assert world.store.rows[provider.package][1][provider]["types"] == ["usrnew"]
+
+
+def test_a_temporary_csharp_file_after_snapshot_is_ignored_for_that_refresh():
+    """Mathematician 2 (round 2): a C# file created in a called package after snapshots does not enter `symbols` for that call, while packages outside the call are read."""
+    world = World()
+    reader, late = code("A", "UsrReader"), code("B", "UsrProvider")
+    world.disk = {"A": {reader: "class UsrReader { UsrNew n; }"}, "B": {}}
+    world.refresh()
+    assert world.store.rows["A"][1][reader]["refs"] == []
+
+    world.disk["A"][reader] = "class UsrReader { UsrNew n;  }"
+    added = []
+
+    def add_before_symbols():
+        if not added:
+            world.disk["B"][late] = "class UsrNew {}"
+            added.append(True)
+
+    files = Files(world.disk, on_code=add_before_symbols)
+    refresh(Parts(files, world.kinds, world.store, world.now))
+    del world.disk["B"][late]
+    assert added == [True] and world.store.rows["A"][1][reader]["refs"] == []
+
+    # Outside the call: refreshing only A still sees a C# file in B.
+    world.disk["B"][late] = "class UsrNew {}"
+    world.disk["A"][reader] = "class UsrReader { UsrNew n;   }"
+    world.refresh("A")
+    assert world.store.rows["A"][1][reader]["refs"] == [late.name]
+
+
+def test_a_refused_snapshot_uses_the_spare_store_and_recovers():
+    """Mathematician 5 (round 2): a refused snapshot propagates without `spare`, and with `spare` marks `stale`, keeps the package as stored, and lets other packages proceed."""
+    world = World()
+    provider, reader = code("A", "UsrProvider"), code("B", "UsrReader")
+    world.disk = {"A": {provider: "class UsrOld {}"}, "B": {reader: "class UsrReader { UsrNewType n; }"}}
+    world.refresh()
+
+    world.disk["A"][provider] = "class UsrNewType {}"
     try:
-        world.refresh(spare=Memory)
-        raise AssertionError("repaired? then M13 leaves the list")
-    except AssertionError as error:
-        assert str(error) == "a closed store answered"
+        refresh(Parts(Files(world.disk, refuse_snapshot=("B",)), world.kinds, world.store, world.now))
+        raise AssertionError("without spare, refused snapshot must raise")
+    except PermissionError as error:
+        assert str(error) == "B snapshot refused"
+
+    spare = Memory()
+    done = refresh(Parts(Files(world.disk, refuse_snapshot=("B",)), world.kinds, world.store, world.now), spare=lambda: spare)
+    assert done.stale == "B snapshot refused" and done.store is spare
+    assert spare.rows["A"][1][provider]["types"] == ["usrnewtype"] and spare.rows["B"][1][reader]["refs"] == []
+    assert {"usrold", "usrnewtype"} <= set(world.store.rows["A"][0]["touched"])  # not acknowledged while stale
+
+    world.refresh()
+    assert world.store.rows["B"][1][reader]["refs"] == [provider.name] and "touched" not in world.store.rows["A"][0]
 
 
 if __name__ == "__main__":

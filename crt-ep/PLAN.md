@@ -239,7 +239,7 @@ In this order:
    | semantic equality | the facts a given consumer reads |
 
    One place, not one comparison. Case is one rule inside resolution and search, not an identity.
-2. The symbol table comes from the store and has a fingerprint, so a new type inside an existing file is seen.
+2. The entry of a C# file says which types it declares, so a type that arrives in an existing file or moves to another one is seen. The table of names is still read from the disk: it takes milliseconds.
 3. Each entry records what it was computed from: files, look-ups with their results **and their misses**, a fetched parent present or
    absent, the culture. It is computed again when any of these changed. The record is saved even when the result stayed equal.
 4. An answer that skipped something unreadable says so. This one is also fixed in the current tree. An answer built from other answers inherits

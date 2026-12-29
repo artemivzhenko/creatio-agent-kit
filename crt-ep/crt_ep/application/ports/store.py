@@ -26,6 +26,7 @@ class Entry(TypedDict, total=False):
     parent: str | None
     files: Stats
     refs: list[str]
+    types: list[str]  # the C# types a plain file declares, folded
     deps: list[dict]
     deps_error: str
     columns: dict[str, str | None] | list[str]  # the captions of an object; the names of a binding

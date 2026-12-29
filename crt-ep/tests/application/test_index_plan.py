@@ -17,10 +17,10 @@ def entry(kind="object", *refs):
 ENTRIES = {ORDER: entry(), STATUS: entry(), SCRIPT: entry("sql", "UsrOrder"), CODE: entry("csharp", "UsrChild"), BINDING: {"refs": []}}
 
 
-def planned(changes, told=frozenset(), rebuild=False, head=HEAD, culture="en-US", disk=DISK, entries=ENTRIES):
+def planned(changes, told=frozenset(), rebuild=False, head=HEAD, culture="en-US", disk=DISK, entries=ENTRIES, types=()):
     look = FirstLook(changes, told, rebuild, has_new_format=False)
     assert not look.is_empty
-    return complete(look, disk, entries, head, culture, SCHEMAS)
+    return complete(look, disk, entries, head, culture, SCHEMAS, dict(types))
 
 
 # ---------- why everything is read again ----------
@@ -99,6 +99,32 @@ def test_an_item_that_stops_or_starts_to_name_it_is_read_again():
 def test_what_another_package_told():
     todo = planned(Changes(), told=frozenset({"usrorder"}), head=HEAD | {"touched": ["usrold"]})
     assert todo.match == tuple(ENTRIES) and todo.names == {"usrorder", "usrchild"} and todo.touched == {"usrold"}  # it is not passed on; what is owed stays owed
+
+
+def test_a_csharp_type_that_moved_matches_again_and_tells_others():
+    entries = ENTRIES | {CODE: entry("csharp", "UsrChild") | {"types": ["usrold", "usrkept"]}}
+    same = planned(Changes(changed=(CODE,)), entries=entries, types={CODE: ["usrkept", "usrold"]})
+    assert same.match == () and same.names == same.touched == frozenset()  # text changed, types did not
+    arrived = planned(Changes(changed=(CODE,)), entries=entries, types={CODE: ["usrkept", "usrnew", "usrold"]})
+    assert arrived.match == (ORDER, STATUS, SCRIPT, BINDING) and arrived.names == frozenset() and arrived.touched == {"usrnew"}
+    left = planned(Changes(changed=(CODE,)), entries=entries, types={CODE: ["usrkept"]})
+    assert left.match == (ORDER, STATUS, SCRIPT, BINDING) and left.names == frozenset() and left.touched == {"usrold"}
+    swapped = planned(Changes(changed=(CODE,)), entries=entries, types={CODE: ["usrkept", "usrnew"]})
+    assert swapped.match == (ORDER, STATUS, SCRIPT, BINDING) and swapped.names == frozenset() and swapped.touched == {"usrold", "usrnew"}
+    collides = planned(Changes(changed=(CODE,)), entries=entries, types={CODE: ["usrkept", "usrold", "usrorder"]})
+    assert collides.match == (ORDER, STATUS, SCRIPT, BINDING) and collides.names == frozenset() and collides.touched == {"usrorder"}  # moved types do not enter `names` or descendants
+    removed = planned(Changes(removed=(CODE,)), entries=entries, disk={node: stats for node, stats in DISK.items() if node != CODE})
+    assert removed.names == {"files/cs/usrcode.cs"} and removed.touched == {"files/cs/usrcode.cs", "usrkept", "usrold"}
+    added = planned(Changes(added=(CODE,)), entries={node: value for node, value in ENTRIES.items() if node != CODE}, types={CODE: ["usrfresh"]})
+    assert added.names == {"files/cs/usrcode.cs"} and added.touched == {"files/cs/usrcode.cs", "usrfresh"}
+    rebuilt = planned(Changes(changed=(CODE,)), entries=entries, rebuild=True, types={CODE: ["usrkept", "usrnew"]})
+    assert rebuilt.match == () and rebuilt.names == frozenset() and rebuilt.touched == {"usrold", "usrnew"}
+    other_culture = planned(Changes(changed=(CODE,)), entries=entries, culture="uk-UA", types={CODE: ["usrkept", "usrnew"]})
+    assert other_culture.match == () and other_culture.touched == {"usrold", "usrnew"}
+    rebuilt_same = planned(Changes(changed=(CODE,)), entries=entries, rebuild=True, types={CODE: ["usrkept", "usrold"]})
+    assert rebuilt_same.touched == frozenset()
+    cold = planned(Changes(added=tuple(DISK)), entries={}, head={}, rebuild=True, types={CODE: ["usrfresh"]})
+    assert cold.match == () and cold.touched == frozenset()  # a package without old entries tells nothing
 
 
 if __name__ == "__main__":

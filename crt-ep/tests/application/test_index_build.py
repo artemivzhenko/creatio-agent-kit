@@ -4,7 +4,7 @@ import json
 import re
 
 from crt_ep.application.index.build import MOST_KEYS, build, matched_again
-from crt_ep.application.index.symbols import mentioned, symbols
+from crt_ep.application.index.symbols import declared_types, mentioned, symbols
 from crt_ep.application.ports.files import Text
 from crt_ep.application.ports.kinds import Item
 from crt_ep.domain.schema.identity import Identity, NodeId, Reference
@@ -56,22 +56,48 @@ class Kinds:
         return (name.title(), "u9"), None
 
 
-def built(node, files, kinds=None, names=(), culture="en-US"):
-    return build(files, kinds or Kinds(), node, {path: [1, 1] for path in files.texts}, dict(names), culture, "8.3.2")
+def built(node, files, kinds=None, names=(), culture="en-US", declared=None):
+    return build(files, kinds or Kinds(), node, {path: [1, 1] for path in files.texts}, dict(names), culture, "8.3.2", declared)
 
 
 # ---------- the names ----------
 
 def test_which_name_means_which_item():
     layer = Identity(OWN, "UsrOrder", "EntitySchemaManager", Reference(BASE.upper(), "UsrOrder"), replacing=True)
-    files = Files({"Files/a.cs": "class UsrView { } interface IUsrOne { }", "Files/b.cs": "enum IUsrOne { } record UsrOrder", "Files/gone.cs": PermissionError("closed")}, schemas=[layer], scripts=["UsrView", "UsrScript"])
-    assert symbols(files) == {"usrorder": "UsrOrder", OWN.lower(): "UsrOrder", BASE: "UsrOrder",  # a lookup points at the UId of the base
-                              "usrview": "UsrView", "usrscript": "UsrScript", "iusrone": "Files/a.cs"}  # a type takes no name that is there
+    files = Files({"Files/a.cs": "class UsrView { } interface IUsrOne { } struct UsrB { } record UsrA { } class USRB { }",
+                   "Files/b.cs": "enum IUsrOne { } record UsrOrder", "Files/gone.cs": PermissionError("closed"),
+                   "Files/wide.cs": Text("class UsrRefused { }", refused=WIDE, where="Files/wide.cs")}, schemas=[layer], scripts=["UsrView", "UsrScript"])
+    assert declared_types("class UsrB {} interface IUsrA {} struct UsrB {}") == ["iusra", "usrb"]
+    names, types = symbols(files)
+    assert names == {"usrorder": "UsrOrder", OWN.lower(): "UsrOrder", BASE: "UsrOrder",  # a lookup points at the UId of the base
+                     "usrview": "UsrView", "usrscript": "UsrScript", "iusrone": "Files/a.cs", "usra": "Files/a.cs", "usrb": "Files/a.cs"}  # a type takes no name that is there
+    assert types == {NodeId("UsrPkg", "Files", "Files/a.cs"): ["iusrone", "usra", "usrb", "usrview"],
+                     NodeId("UsrPkg", "Files", "Files/b.cs"): ["iusrone", "usrorder"],
+                     NodeId("UsrPkg", "Files", "Files/gone.cs"): [],
+                     NodeId("UsrPkg", "Files", "Files/wide.cs"): []}
+    files.texts["Files/a.cs"] = "class UsrView { }"  # first file loses duplicate type -> second wins
+    assert symbols(files)[0]["iusrone"] == "Files/b.cs"
+    files.texts["Files/b.cs"] = "record UsrOrder"  # last file loses it -> gone; object keeps its name
+    after_names, _ = symbols(files)
+    assert "iusrone" not in after_names and after_names["usrorder"] == "UsrOrder"
+    # For packages in `disks`, only files present in their snapshots exist; packages outside `disks` are read as they are.
+    scoped_files = Files({"Files/a.cs": "class UsrInSnap {}", "Files/late.cs": "class UsrAfterSnap {}"})
+    scoped_names, scoped_types = symbols(scoped_files, {"UsrPkg": {NodeId("UsrPkg", "Files", "Files/a.cs"): {"Files/a.cs": [1, 1]}}})
+    assert "usrinsnap" in scoped_names and "usraftersnap" not in scoped_names and NodeId("UsrPkg", "Files", "Files/late.cs") not in scoped_types
+    outside_names, _ = symbols(scoped_files, {"UsrOther": {}})
+    assert "usrinsnap" in outside_names and "usraftersnap" in outside_names
+
+
+def test_the_entry_of_a_plain_csharp_file_lists_its_types():
+    files = Files({"Files/x.cs": "public class UsrZ {} internal interface IUsrA {}"})
+    assert built(CODE, files, Kinds(Item("csharp")), declared=["iusra", "usrz"])["types"] == ["iusra", "usrz"]
+    assert built(CODE, files, Kinds(Item("csharp")))["types"] == []  # stores the handed-in types, not a fresh reading of the text
+    assert "types" not in built(ORDER, Files({"Schemas/UsrOrder/x.cs": "public class UsrOrder {}"}), declared=["usrorder"])
 
 
 def test_what_a_text_mentions():
     names = {"usrorder": "UsrOrder", "usrstatus": "UsrStatus", OWN.lower(): "UsrFar"}
-    assert mentioned([f"x = USRORDER.UsrStatus; '{OWN}'", "UsrOrder UsrOrders"], names, "UsrStatus") == ["UsrFar", "UsrOrder"] and mentioned([], names, "") == []
+    assert mentioned([f"x = USRORDER.UsrStatus; '{OWN}' UsrOrder UsrOrder", "UsrOrder UsrOrders"], names, "UsrStatus") == ["UsrFar", "UsrOrder"] and mentioned([], names, "") == []
     assert mentioned(["UsrOrder"], {"usrorder": "usrorder"}, "UsrOrder") == []  # a script spells the name of the object otherwise: still its own
 
 

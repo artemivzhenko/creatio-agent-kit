@@ -68,6 +68,11 @@ def rows_of(db: Path) -> dict[str, Counter]:
             row = dict(zip(columns, values))
             row.pop("refreshed_at", None)
             row.pop("collection", None), row.pop("to_key", None)  # only the new store has them; the parity cases hold them against the files and the name
+            if "entry" in row:
+                entry = json.loads(row["entry"])
+                if "types" in entry:
+                    entry.pop("types")
+                    row["entry"] = json.dumps(entry, ensure_ascii=False)
             if "head" in row:  # a culture without a key counts as none: the current tree reads a UTF-16 file as an empty one, the copy does not read it
                 head = {key: value for key, value in json.loads(row["head"]).items() if key not in ("built", "seconds", "store")}
                 head["cultures"], cultures = ({culture: keys for culture, keys in counts.items() if keys} for counts in (head["cultures"], json.loads(row["cultures"])))

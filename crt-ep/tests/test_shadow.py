@@ -98,6 +98,21 @@ def test_the_cultures_of_a_package_are_read_from_both_places():
     assert one == packages({"en-US": 2}, {"en-US": 2}) and one != packages({"en-US": 3}, {"en-US": 2}) and one != packages({"en-US": 2}, {"en-US": 3})
 
 
+def test_types_on_a_csharp_entry_is_stripped_in_rows_of():
+    with tempfile.TemporaryDirectory() as temp:
+        def nodes(entry):
+            path = Path(temp) / f"{len(entry)}.sqlite"
+            connection = sqlite3.connect(path)
+            for table in TABLES:
+                connection.execute(f"create table {table} (name, entry)" if table == "nodes" else f"create table {table} (name)")
+            connection.execute("insert into nodes values ('Files/cs/UsrA.cs', ?)", (json.dumps(entry),))
+            connection.commit()
+            connection.close()
+            return shadow.rows_of(path)["nodes"]
+
+        assert nodes({"kind": "csharp", "refs": [], "types": ["usra"]}) == nodes({"kind": "csharp", "refs": []})
+
+
 def test_a_failure_names_no_path():
     with tempfile.TemporaryDirectory() as temp:
         code, out = run(Path(temp) / "UsrSecret")

@@ -73,9 +73,10 @@ def first_look(disk: Snapshot, stored: dict[NodeId, Stats], head: Head, told: fr
     return FirstLook(detect(disk, stored, rebuild), told, rebuild, has_new_format=head.get("format") != INDEX_FORMAT)
 
 
-def complete(look: FirstLook, disk: Snapshot, entries: dict[NodeId, Entry], head: Head, culture: str, schemas: list[Identity]) -> Plan:
+def complete(look: FirstLook, disk: Snapshot, entries: dict[NodeId, Entry], head: Head, culture: str, schemas: list[Identity], types: dict[NodeId, list[str]]) -> Plan:
     """For a look that is not empty: only then the entries are loaded, `entries` as they were, and the culture is known. A changed object stands for its
-    descendants too: a query that names only a child reads the columns of the base."""
+    descendants too: a query that names only a child reads the columns of the base. A C# type that arrived in or left a file joins `touched` and triggers
+    `match`; a reference holds a path, never a type, so moved types do not join `names`."""
     changes, own = look.changes, frozenset()
     if look.rebuild or culture != head.get("culture"):  # every caption was read in another culture
         known = {*changes.added, *changes.changed}
@@ -83,10 +84,12 @@ def complete(look: FirstLook, disk: Snapshot, entries: dict[NodeId, Entry], head
     else:
         own = frozenset(folded(node.name) for node in changes.added + changes.removed if node.collection != "Data") | frozenset(
             folded(node.name) for node in changes.changed if entries.get(node, {}).get("kind") == "object")
+    moved = frozenset().union(*(set(entries.get(node, {}).get("types", ())) ^ set(types.get(node, ()))
+                                for node in changes.added + changes.changed + changes.removed if node.collection == "Files")) if entries else frozenset()
     # The set of names changed: every item may now refer to a new name, or to one that is gone.
     read = {*changes.added, *changes.changed}
-    match = tuple(node for node in entries if node in disk and node not in read) if changes.added or changes.removed or look.told else ()
-    return Plan(changes, match, with_descendants(own | look.told, schemas), frozenset(head.get("touched", ())) | own)
+    match = tuple(node for node in entries if node in disk and node not in read) if changes.added or changes.removed or moved or look.told else ()
+    return Plan(changes, match, with_descendants(own | look.told, schemas), frozenset(head.get("touched", ())) | own | moved)
 
 
 def read_again(todo: Plan, before: dict[NodeId, Entry], after: dict[NodeId, Entry]) -> set[NodeId]:

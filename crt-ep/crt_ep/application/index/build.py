@@ -25,9 +25,11 @@ def matched_again(files: WorkspaceFiles, node: NodeId, entry: Entry, names: dict
     return {**entry, "refs": mentioned((text.text for text in texts.values()), names, node.name)}
 
 
-def build(files: WorkspaceFiles, kinds: Kinds, node: NodeId, stats: Stats, names: dict[str, str], culture: str, platform: str) -> Entry:
+def build(files: WorkspaceFiles, kinds: Kinds, node: NodeId, stats: Stats, names: dict[str, str], culture: str, platform: str, declared: list[str] | None = None) -> Entry:
     """An item that cannot be read is an entry with its error; it never stops the build."""
-    return (_binding if node.collection == "Data" else _schema)(files, kinds, node, stats, names, culture, platform)
+    if node.collection == "Data":
+        return _binding(files, kinds, node, stats, names, culture, platform)
+    return _schema(files, kinds, node, stats, names, culture, platform, declared)
 
 
 def _texts(files: WorkspaceFiles, node: NodeId, paths: Iterable[str]) -> dict[str, Text]:
@@ -40,9 +42,11 @@ def _texts(files: WorkspaceFiles, node: NodeId, paths: Iterable[str]) -> dict[st
     return found
 
 
-def _schema(files: WorkspaceFiles, kinds: Kinds, node: NodeId, stats: Stats, names: dict[str, str], culture: str, platform: str) -> Entry:
+def _schema(files: WorkspaceFiles, kinds: Kinds, node: NodeId, stats: Stats, names: dict[str, str], culture: str, platform: str, declared: list[str] | None = None) -> Entry:
     texts = _texts(files, node, filter(_SEARCHED.fullmatch, stats))
     entry: Entry = {"kind": "?", "caption": "", "summary": "", "parent": None, "files": stats, "refs": mentioned((text.text for text in texts.values()), names, node.name)}
+    if node.collection == "Files":
+        entry["types"] = list(declared or ())
     strings = files.resources(node)
     texts |= _texts(files, node, (path for _, path in strings or ()))
     item, _ = kinds.build_item(node, stats, culture, platform)

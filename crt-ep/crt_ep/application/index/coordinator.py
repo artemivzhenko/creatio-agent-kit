@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
-from crt_ep.application.ports.files import WorkspaceFiles
+from crt_ep.application.ports.files import Snapshot, WorkspaceFiles
 from crt_ep.application.ports.kinds import Kinds
 from crt_ep.application.ports.store import Entry, Head, Store, WholeStore
 from crt_ep.domain.schema.identity import NodeId
@@ -58,11 +58,28 @@ def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None,
     parts.files.forget()  # an edit inside a descriptor moves no folder time, so neither scan would see it; once a call, not once a package
     parts.kinds.forget()
     states, stale = [State(package, parts.store.head(package)) for package in parts.files.packages], ""
+    disks: dict[str, Snapshot] = {}  # all snapshots before any name read: a later edit is always a change next time
+    for package in parts.files.packages:
+        try:
+            disks[package] = parts.files.snapshot(package)
+        except parts.store.refusals as error:
+            if spare is None:
+                raise
+            stale = str(error)
+    table: tuple[dict[str, str], dict[NodeId, list[str]]] | None = None
+
+    def names_and_types() -> tuple[dict[str, str], dict[NodeId, list[str]]]:
+        nonlocal table
+        if table is None:
+            table = symbols(parts.files, disks)
+        return table
 
     def step(at: int, told: frozenset[str] = frozenset(), rebuild: bool = False) -> None:
         nonlocal stale
+        if states[at].package not in disks:
+            return
         try:
-            after = _update(parts, states[at], rebuild, platform, told)
+            after = _update(parts, states[at], disks[states[at].package], names_and_types, rebuild, platform, told)
             if after:
                 states[at] = after
                 parts.store.save(after.package, after.head, after.entries)
@@ -86,10 +103,12 @@ def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None,
             parts.store.acknowledge(state.package, state.touched)
     if not stale:
         return Refreshed(first, states, parts.store)
-    parts.store.close()
     store = spare()
-    for state in states:
-        store.save(state.package, state.head, _entries(parts.store, state))
+    try:
+        for state in states:
+            store.save(state.package, state.head, _entries(parts.store, state))
+    finally:
+        parts.store.close()
     return Refreshed(first, states, store, stale)
 
 
@@ -97,11 +116,11 @@ def _entries(store: Store, state: State) -> dict[NodeId, Entry]:
     return state.entries if state.entries is not None else store.entries(state.package) if state.head else {}
 
 
-def _update(parts: Parts, was: State, rebuild: bool, platform: str | None, told: frozenset[str]) -> State | None:
+def _update(parts: Parts, was: State, disk: Snapshot, names_and_types: Callable[[], tuple[dict[str, str], dict[NodeId, list[str]]]],
+            rebuild: bool, platform: str | None, told: frozenset[str]) -> State | None:
     """The package as it is now, not saved; None when nothing has to be done."""
     began, files, head = parts.now(), parts.files, was.head
     registry = "|".join(parts.kinds.names())
-    disk = files.snapshot(was.package)
     stored = {node: entry["files"] for node, entry in was.entries.items()} if was.entries is not None else parts.store.files(was.package) if head else {}
     look = first_look(disk, stored, head, told, registry, platform, rebuild)
     if look.is_empty:
@@ -109,14 +128,17 @@ def _update(parts: Parts, was: State, rebuild: bool, platform: str | None, told:
     entries = _entries(parts.store, was)
     counts = files.cultures(was.package)
     culture = primary_culture(counts, parts.culture)
-    names = symbols(files)
-    todo = complete(look, disk, entries, head, culture, files.identities())
+    names, types = names_and_types()
+    todo = complete(look, disk, entries, head, culture, files.identities(), types)
 
     platform = head.get("platform", "") if platform is None else platform
     kept = {node: entry for node, entry in entries.items() if node in disk}
     after = kept | {node: matched_again(files, node, kept[node], names) for node in todo.match}
-    read = {*todo.changes.added, *todo.changes.changed, *read_again(todo, kept, after)}
-    after |= {node: build(files, parts.kinds, node, stats, names, culture, platform) for node, stats in disk.items() if node in read}
+    changed = {*todo.changes.added, *todo.changes.changed}
+    read = changed | read_again(todo, kept, after)
+    after |= {node: build(files, parts.kinds, node, stats, names, culture, platform,
+                          types.get(node) if node in changed else kept[node].get("types"))
+              for node, stats in disk.items() if node in read}
 
     package, now = files.package(was.package), parts.now()
     head = {"format": INDEX_FORMAT, "registry": registry, "package": package.name, "version": package.version, "platform": platform,

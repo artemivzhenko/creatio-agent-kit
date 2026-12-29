@@ -113,7 +113,7 @@ class Current:
 class New:
     """`crt_ep`, with the current tree behind the bridge."""
 
-    STORE, FORMAT = "crt-ep.sqlite", "6"
+    STORE, FORMAT = "crt-ep.sqlite", "7"
 
     def __init__(self):
         sys.modules["orjson"] = None
@@ -209,6 +209,7 @@ class Changes:
     def a_type_renamed(self):
         files = [*sorted(self.packages.glob("*/Files/**/*.cs")), *sorted(self.packages.glob("*/Schemas/*/*.cs"))]
         path = next(path for path in files if TYPE.search(path.read_text(encoding="utf-8-sig")))
+        self.plain_csharp = "Files" in path.relative_to(self.packages).parts
         text = path.read_bytes().decode()
         self.write(path, re.sub(rf"\b{TYPE.search(text)[1]}\b", "UsrRenamedType", text).encode())
 
@@ -248,9 +249,22 @@ def uid(name: str) -> str:
 
 # ---------- what is compared ----------
 
+def types_of(path: Path) -> list[str]:
+    """The types a C# file on disk declares, by a rule of its own; empty when the platform refuses the file."""
+    raw = path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return []
+    for encoding in ("utf-8-sig", "cp1251"):
+        try:
+            return sorted({name.lower() for name in TYPE.findall(raw.decode(encoding))})
+        except UnicodeDecodeError:
+            continue
+    return []
+
+
 def tables(tree, names=TABLES) -> list[dict]:
     """Every row in the order it was written, with all its columns but the time of the refresh, the format of the store, and what only the new side has:
-    the collection and the compared form of a name. The first is held against the files of the item here, the second against the name."""
+    the collection, the compared form of a name, and the declared types of a C# file. Each is held against the files or the name here."""
     connection = sqlite3.connect(WS / ".creatio-index" / tree.STORE)
     rows = []
     for table in names:
@@ -269,7 +283,13 @@ def tables(tree, names=TABLES) -> list[dict]:
         items = {(row["package"], row["name"], row["collection"]) for row in rows if row["table"] == "nodes"}
         for row in rows:
             if row["table"] == "nodes":
-                assert {path.split("/")[0] for path in json.loads(row["entry"])["files"]} - {"Resources"} == {row["collection"]}, row
+                entry = json.loads(row["entry"])
+                assert {path.split("/")[0] for path in entry["files"]} - {"Resources"} == {row["collection"]}, row
+                if row["collection"] == "Files":
+                    assert entry.pop("types") == types_of(WS / "packages" / row["package"] / row["name"]), row
+                    row["entry"] = json.dumps(entry, ensure_ascii=False)
+                else:
+                    assert "types" not in entry, row
             if row["table"] != "packages":
                 assert (row["package"], row.get("node", row.get("name")), row.pop("collection")) in items, row
             if row["table"] in ("edges", "refs"):
@@ -333,6 +353,11 @@ def after_each_change(make, tree) -> dict:
         getattr(changes, step)()
         tree.index.index_workspace(WS)
         rows = tree.expected(tables(tree), changes.legacy.relative_to(changes.package).as_posix() if step == STEPS[-1] else "", {})
+        if step == "a_type_renamed" and changes.plain_csharp:
+            ordered = sorted(rows, key=lambda row: (TABLES.index(row["table"]), row.get("package", row.get("name"))))
+            if isinstance(tree, Current):
+                tree.named["a renamed C# type told to the other packages"] += ordered != rows
+            rows = ordered
         assert rows != before, f"{step} changed nothing"
         states[step], before = rows, rows
         said = answers(tree)
@@ -509,7 +534,7 @@ def two_passes(tree) -> dict:
 
 MENDED = {"the label of a mended file": 1, "the label of a mended file, in an answer": 3}
 CASES = [
-    index_case("index of the fixtures, twelve changes", partial(after_each_change, partial(fixture_workspace, WS)), {**MENDED, CASE: 11}),
+    index_case("index of the fixtures, twelve changes", partial(after_each_change, partial(fixture_workspace, WS)), {**MENDED, CASE: 11, "a renamed C# type told to the other packages": 1}),
     index_case("index of broken files", broken, {}),
     index_case("index of files in UTF-16", utf_16, {"UTF-16 is not cp1251": 2, "UTF-16 is an error": 2}),
     index_case("index with a project", with_a_project, {}),
