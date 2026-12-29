@@ -123,7 +123,7 @@ class Facts(Protocol):
     copy of a schema has the same dependents."""
 
     def named(self, name: str) -> list[tuple[NodeId, Entry]]:
-        """The items of this name in any case, and every C# file, because it answers to more than its path: who asks chooses."""
+        """The items of this name, as names are compared, and every C# file, because it answers to more than its path: who asks chooses."""
         ...
 
     def objects(self) -> list[ObjectFact]: ...
@@ -137,7 +137,7 @@ class Facts(Protocol):
     def referrers(self, of: NodeId) -> list[Referrer]: ...
 
     def referrer_counts(self) -> dict[str, int]:
-        """By the name they use."""
+        """By the name they use, as names are compared. An item that spells one in two ways counts once."""
         ...
 
     def unreadable(self) -> dict[NodeId, str]:

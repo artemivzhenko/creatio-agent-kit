@@ -5,6 +5,9 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S72-T02 (step 2): the index of `crt-ep` compares names by one rule, `folded` in `domain/schema/names.py`: two names are one when their lower case is, in any script, also in SQL. A binding, a child or a script that spells an object
+  otherwise is now one of its users, a name in Cyrillic can be asked for in any case, an item that spells one name in two ways counts once, and a schema of a site is not "only there" because of its spelling. `find_schema` says so when an
+  object and a script are one name in two spellings. The store has format 6: every package is built once more, what the passes brought stays. Restart a server that ran before the update.
 - S72-T02 (step 1): an object and an SQL script of one name are two items of the index of `crt-ep`, each with its own files, facts and edges, and `find_schema` answers with both; before, one item had the facts of the object and the files of
   the script. Who uses the name is found by name and shown for both, and the answer says so. A folder of resources has one owner, so a script `UsrOrder.Entity` beside an object `UsrOrder` no longer ends the refresh.
   The store has format 5: an older one gets its new tables at the next refresh, in one transaction, and keeps what the passes over a site and an installation brought. Restart a server that ran before the update.

@@ -1,8 +1,8 @@
 """The store of the index: one SQLite file for a workspace, `application/ports/store.py` made real. Every SQL text over it is here.
 
 It is a cache of the files: delete it and the next call makes it again. WAL and a 5 s busy timeout let two sessions share a workspace: a second
-writer waits, a reader sees the last committed package. Every connection has `fold(text)` (Python's casefold): a search matches inside words and in
-any script, which neither MATCH nor LIKE does.
+writer waits, a reader sees the last committed package. Every connection has the function `folded`, the rule names are compared by: that of SQLite knows
+ASCII only. `tables.py` says where it is asked and where its result is stored.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from crt_ep.application.ports.files import Stats
 from crt_ep.application.ports.site import SiteColumn, SiteSchema
 from crt_ep.application.ports.store import Binding, Dependent, Entry, Head, ItemFiles, ObjectFact, Referrer, SiteHit, Statistics
 from crt_ep.domain.schema.identity import NodeId, key_of
+from crt_ep.domain.schema.names import folded
 from crt_ep.domain.schema.references import SchemaEdge
 
 from .tables import CAPTIONS_FTS, CAPTIONS_PLAIN, DDL, OF_PACKAGES, OF_PASSES, STORE_FORMAT, columns_of, kind_of, node_of, rows_of
@@ -56,7 +57,7 @@ def connect(path: Path, write: bool = True) -> sqlite3.Connection:
     except sqlite3.OperationalError as e:
         raise OSError(f"{path}: the index store cannot be opened ({e})") from None
     con.execute("pragma busy_timeout = 5000")
-    con.create_function("fold", 1, lambda s: s.casefold() if isinstance(s, str) else s, deterministic=True)  # LIKE folds ASCII only
+    con.create_function("folded", 1, lambda name: name and folded(name), deterministic=True)  # a binding can name no object
     if not write:
         return con
     con.execute("pragma journal_mode = wal")
@@ -167,9 +168,9 @@ class SqliteStore:
                              json.dumps({**head, "store": STORE_FORMAT}, ensure_ascii=False)))
                 con.executemany("insert into nodes values (?, ?, ?, ?, ?, ?, ?, ?, ?)", nodes)
                 con.executemany("insert into files values (?, ?, ?, ?, ?, ?)", files)
-                con.executemany("insert into edges values (?, ?, ?, ?, ?, ?, ?, ?, ?)", edges)
+                con.executemany("insert into edges values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", edges)
                 con.executemany("insert into captions values (?, ?, ?, ?, ?, ?, ?)", captions)
-                con.executemany("insert into refs values (?, ?, ?, ?)", refs)
+                con.executemany("insert into refs values (?, ?, ?, ?, ?)", refs)
         finally:
             con.close()
         self._write_down(package, head, entries)
@@ -209,8 +210,8 @@ class SqliteStore:
     # ---------- the questions ----------
 
     def named(self, name: str) -> list[tuple[NodeId, Entry]]:
-        found = self._ranked(f"select {NODE}, n.entry from nodes n where n.{{pkgs}} and n.kind != 'data' and (n.name = :n collate nocase or n.kind = 'csharp') "
-                             "order by n.name, n.collection", n=name)
+        found = self._ranked(f"select {NODE}, n.entry from nodes n where n.{{pkgs}} and n.kind != 'data' and (folded(n.name) = :n or n.kind = 'csharp') "
+                             "order by n.name, n.collection", n=folded(name))
         return [(node_of(*node), json.loads(entry)) for *node, entry in found]
 
     def objects(self) -> list[ObjectFact]:
@@ -219,22 +220,22 @@ class SqliteStore:
 
     def bindings(self, of: NodeId | None = None) -> list[Binding]:
         found = self._ranked(f"select {NODE}, n.parent, json_extract(n.entry, '$.rows') from nodes n where n.{{pkgs}} and n.kind = 'data' "
-                             "and (:s is null or n.parent = :s) and json_extract(n.entry, '$.error') is null order by n.name", s=of and key_of(of))
+                             "and (:s is null or folded(n.parent) = :s) and json_extract(n.entry, '$.error') is null order by n.name", s=of and folded(key_of(of)))
         return [Binding(node_of(*node), schema, rows) for *node, schema, rows in found]
 
     def dependents(self, of: NodeId) -> list[Dependent]:
         found = self._ranked(f"select {NODE}, n.kind, e.to_kind, e.to_name, e.to_uid, e.via, e.ref, e.detail from edges e "
-                             f"join nodes n on {ITEM.format('e')} where e.{{pkgs}} and e.to_name = :n collate nocase", n=key_of(of))
+                             f"join nodes n on {ITEM.format('e')} where e.{{pkgs}} and e.to_key = :n", n=folded(key_of(of)))
         return [Dependent(node_of(*node), kind, SchemaEdge(to_kind, name, uid, via, ref or "uid", tuple(json.loads(detail)) if detail else ()))
                 for *node, kind, to_kind, name, uid, via, ref, detail in found]
 
     def referrers(self, of: NodeId) -> list[Referrer]:
-        found = self._ranked(f"select {NODE}, n.kind from refs r join nodes n on {ITEM.format('r')} "
-                             "where r.{pkgs} and r.to_name = :n order by n.kind = 'data', n.name, n.collection", n=key_of(of))
+        found = self._ranked(f"select distinct {NODE}, n.kind from refs r join nodes n on {ITEM.format('r')} "
+                             "where r.{pkgs} and r.to_key = :n order by n.kind = 'data', n.name, n.collection", n=folded(key_of(of)))
         return [Referrer(node_of(*node), kind) for *node, kind in found]
 
     def referrer_counts(self) -> dict[str, int]:
-        return dict(self._ask("select to_name, count(*) from refs where {pkgs} group by to_name"))
+        return dict(self._ask("select to_key, count(*) from (select distinct package, collection, node, to_key from refs where {pkgs}) group by to_key"))
 
     def unreadable(self) -> dict[NodeId, str]:
         found = self._ranked(f"select {NODE}, n.kind from nodes n where n.{{pkgs}} and json_extract(n.entry, '$.error') is not null order by n.name")
@@ -245,7 +246,7 @@ class SqliteStore:
         return [ItemFiles(node_of(*node), item_kind, list(json.loads(files))) for *node, item_kind, files in found]
 
     def on_sites(self, name: str) -> list[SiteHit]:
-        found = self._ask("select env, at, name, uid, kind, package, caption from site_schemas where name = :n collate nocase order by env", n=name)
+        found = self._ask("select env, at, name, uid, kind, package, caption from site_schemas where folded(name) = :n order by env", n=folded(name))
         return [SiteHit(environment, at, SiteSchema(*schema)) for environment, at, *schema in found]
 
     # ---------- the command `index` ----------
@@ -272,8 +273,8 @@ class SqliteStore:
     def platform_caption(self, schema: str, key: str, culture: str) -> str | None:
         """In `culture`, else en-US."""
         try:
-            found = self._ask("select text from platform_captions where schema = :s collate nocase and key = :k and culture in (:c, 'en-US') "
-                              "and text != '' order by culture = :c desc, package limit 1", s=schema, k=key, c=culture)
+            found = self._ask("select text from platform_captions where folded(schema) = :s and key = :k and culture in (:c, 'en-US') "
+                              "and text != '' order by culture = :c desc, package limit 1", s=folded(schema), k=key, c=culture)
         except sqlite3.OperationalError:  # a store of an older format: no table yet
             return None
         return found[0][0] if found else None

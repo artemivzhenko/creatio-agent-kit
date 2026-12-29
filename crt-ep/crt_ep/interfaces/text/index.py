@@ -82,7 +82,10 @@ def _skipped_line(skipped: dict[NodeId, str], unreadable: dict[NodeId, str], pla
 def whereabouts(name: str, said: Whereabouts, places: Places, limit: int, offset: int) -> list[str]:
     out = [f"skipped {folder}: no descriptor.json" for folder in said.without_descriptor]
     schemas, scripts = ({found.node.name for found in said.found if found.node.collection == collection and "error" not in found.entry} for collection in ("Schemas", "SqlScripts"))
-    out += [f"{both} is both a schema and an SQL script. Bindings, dependents and users are found by name, so both show the same ones." for both in sorted(schemas & scripts)]
+    if schemas and scripts:  # all found by one name, whatever their spelling
+        both = sorted(schemas | scripts)
+        out.append((f"{both[0]} is both a schema and an SQL script." if len(both) == 1 else f"{' and '.join(both)} are one name, of a schema and an SQL script.")
+                   + " Bindings, dependents and users are found by name, so both show the same ones.")
     for found in said.found:
         out += _found(found, places, bool(said.skipped), limit, offset)
     out += [f"{hit.schema.name}  {hit.schema.kind}" + (f" {hit.schema.caption!r}" if hit.schema.caption else "")

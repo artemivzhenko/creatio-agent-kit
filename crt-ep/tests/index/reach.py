@@ -316,6 +316,7 @@ def versioned_sources() -> dict[str, dict[str, str]]:
             ep / "domain" / "package" / "model.py",
             ep / "domain" / "schema" / "identity.py",
             ep / "domain" / "schema" / "model.py",
+            ep / "domain" / "schema" / "names.py",  # the rule names are compared by
             ep / "infrastructure" / "files" / "formats.py",
             ep / "infrastructure" / "files" / "project.py",
             ep / "infrastructure" / "files" / "scan.py",

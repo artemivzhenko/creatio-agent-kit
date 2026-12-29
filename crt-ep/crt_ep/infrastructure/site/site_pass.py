@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from crt_ep.application.ports.site import Beyond, SiteColumn, SiteSchema
+from crt_ep.domain.schema.names import folded
 
 MANAGER_KINDS = {"EntitySchemaManager": "object", "ClientUnitSchemaManager": "client", "ProcessSchemaManager": "process",
                  "SourceCodeSchemaManager": "source", "ProcessUserTaskSchemaManager": "user-task", "DcmSchemaManager": "dcm",
@@ -34,23 +35,26 @@ class SiteBeyond:
             tables.setdefault(row["object"], []).append(row)
         owners = _owners(sql(owners_sql(objects)) if objects else [])
         columns = [column for name, (package, known) in sorted(objects.items()) for column in _columns(package, name, known, tables.get(name), owners, caption)]
+        here: dict[str, set[str]] = {}  # two schemas can differ by the case of the name alone; "" says no UId
+        for name, uid in schemas.items():
+            here.setdefault(folded(name), set()).add(uid)
         only_there, clashes = [], []
         for row in sql(schemas_sql(prefixes)) if prefixes else []:
             uid, name = str(row["uid"]).lower(), row["name"]
-            if name not in schemas:
+            if folded(name) not in here:
                 only_there.append(SiteSchema(name, uid, MANAGER_KINDS.get(row["manager"], row["manager"]), row["package"], row["caption"] or None))
-            elif schemas[name] and schemas[name] != uid:
-                clashes.append((name, uid, schemas[name]))
+            elif (known := here[folded(name)] - {""}) and uid not in known:
+                clashes.append((name, uid, ", ".join(sorted(known))))
         return Beyond(columns, only_there, clashes)
 
 
 def _owners(rows: list[dict]) -> dict[tuple[str, str], tuple[str, str | None]]:
-    """{(object in lower case, column): (the package that defines it, its caption)}. The definer is an own schema before a replacing copy, the deepest one
+    """{(object as names are compared, column): (the package that defines it, its caption)}. The definer is an own schema before a replacing copy, the deepest one
     first (the parent that adds it); the caption is that of the shallowest one (the layer the user sees last)."""
     owners: dict[tuple[str, str], tuple[str, str | None]] = {}
 
     def key(row: dict) -> tuple[str, str]:
-        return row["object"].lower(), row["key"][len("Columns."):-len(".Caption")]
+        return folded(row["object"]), row["key"][len("Columns."):-len(".Caption")]
 
     for row in sorted(rows, key=lambda r: (str(r["replacing"]).lower() == "true", -int(r["depth"] or 0), r["package"])):
         owners.setdefault(key(row), (row["package"], None))
@@ -70,7 +74,7 @@ def _columns(package: str, name: str, known: frozenset[str], table: list[dict] |
         said = column[:-2] if lookup else column
         if said in known or column in known:
             continue
-        owner, text = owners.get((name.lower(), said), (None, None))
+        owner, text = owners.get((folded(name), said), (None, None))
         found.append(SiteColumn(package, name, said, _type(row, lookup), owner, caption(name, f"Columns.{said}.Caption") if text is None else text))
     return found
 

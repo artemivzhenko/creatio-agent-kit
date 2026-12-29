@@ -72,6 +72,7 @@ def test_which_name_means_which_item():
 def test_what_a_text_mentions():
     names = {"usrorder": "UsrOrder", "usrstatus": "UsrStatus", OWN.lower(): "UsrFar"}
     assert mentioned([f"x = USRORDER.UsrStatus; '{OWN}'", "UsrOrder UsrOrders"], names, "UsrStatus") == ["UsrFar", "UsrOrder"] and mentioned([], names, "") == []
+    assert mentioned(["UsrOrder"], {"usrorder": "usrorder"}, "UsrOrder") == []  # a script spells the name of the object otherwise: still its own
 
 
 # ---------- a schema ----------

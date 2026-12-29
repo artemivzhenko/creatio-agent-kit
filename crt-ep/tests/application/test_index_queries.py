@@ -45,12 +45,25 @@ def test_lookups_by_the_chain_of_their_parents():
     facts = [fact("UsrStatus", "BaseLookup", "3 columns (2 own), parent BaseLookup"), fact("UsrChild", "UsrStatus"), fact("UsrOfStock", "AccountType"), fact("UsrOrder", "BaseEntity"),
              fact("UsrFar", "UsrNobody"), fact("UsrBare", None), fact("UsrRing", "UsrRing2"), fact("UsrRing2", "UsrRing"), fact("UsrStatus", "UsrStatus", "replacing UsrStatus", "UsrNext")]
     row = Binding(NodeId("UsrPkg", "Data", "UsrRows"), "UsrChild", 2)
-    said = lookups(Facts(objects=facts, bindings=[row], referrer_counts={"UsrChild": 4}, unreadable={schema("UsrX"): "?"}), Kinds(), [])
+    said = lookups(Facts(objects=facts, bindings=[row], referrer_counts={"usrchild": 4}, unreadable={schema("UsrX"): "?"}), Kinds(), [])
     # a layer names itself as its parent, and the last layer decides: its chain is a ring, as before
     assert [found.fact.node.name for found in said.found] == ["UsrOfStock"] and [(fact.node.name, parent) for fact, parent in said.undecided] == [("UsrFar", "UsrNobody"), ("UsrBare", None)]
-    said = lookups(Facts(objects=facts[:-1], bindings=[row], referrer_counts={"UsrChild": 4}, unreadable={schema("UsrX"): "?"}), Kinds(), [])
+    said = lookups(Facts(objects=facts[:-1], bindings=[row], referrer_counts={"usrchild": 4}, unreadable={schema("UsrX"): "?"}), Kinds(), [])
     assert [(found.fact.node.name, found.replacing, found.chain, found.own_columns, found.bindings, found.users) for found in said.found] == [
         ("UsrStatus", False, [], "2", [], 0), ("UsrChild", False, ["UsrStatus"], "", [row], 4), ("UsrOfStock", False, ["AccountType"], "", [], 0)] and said.skipped == {schema("UsrX"): "?"}
+
+
+def test_lookups_whatever_the_spelling():
+    """A parent, a stock object, a layer and a binding name the same object in any case, Latin or Cyrillic."""
+    kind, upper, lower = "\u0423\u0441\u0440\u0412\u0438\u0434", "\u0423\u0421\u0420\u0412\u0418\u0414", "\u0443\u0441\u0440\u0432\u0438\u0434"
+    objects = [ObjectFact(schema(name), parent, "", "") for name, parent in (
+        ("UsrStatus", "BASELOOKUP"), ("UsrChild", "usrstatus"), (kind, "UsrChild"), ("UsrOfKind", upper), ("UsrOfStock", "accountTYPE"), ("ACCOUNTTYPE", "AccountType"), ("UsrOrder", "baseentity"),
+        ("UsrRing", "USRRING2"), ("UsrRing2", "usrring"))]
+    of_kind, of_nobody = Binding(NodeId("UsrPkg", "Data", "UsrRows"), lower, 2), Binding(NodeId("UsrPkg", "Data", "UsrBare"), None, 0)
+    said = lookups(Facts(objects=objects, bindings=[of_kind, of_nobody], referrer_counts={lower: 3}, unreadable={}), Kinds(), [])
+    assert [(found.fact.node.name, found.chain, found.bindings, found.users) for found in said.found] == [
+        ("UsrStatus", [], [], 0), ("UsrChild", ["usrstatus"], [], 0), (kind, ["UsrChild", "usrstatus"], [of_kind], 3), ("UsrOfKind", [upper, "UsrChild", "usrstatus"], [], 0),
+        ("UsrOfStock", ["accountTYPE"], [], 0), ("ACCOUNTTYPE", ["AccountType"], [], 0)] and said.undecided == []
 
 
 def test_the_first_version_that_is_named_rules():

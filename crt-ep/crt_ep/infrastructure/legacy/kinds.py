@@ -30,6 +30,7 @@ from creatio_schemas.workspace import Workspace
 
 from crt_ep.application.ports.kinds import Hit, Inputs, Item
 from crt_ep.domain.schema.identity import NodeId
+from crt_ep.domain.schema.names import folded
 from crt_ep.domain.schema.references import SchemaEdge
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(old_files.__file__)))
@@ -311,7 +312,7 @@ def _finding(real: Callable) -> Callable:
         if Path(os.path.abspath(workspace.root)) != recorder.packages and os.path.realpath(workspace.root) != os.path.realpath(recorder.packages):
             recorder.complete = False  # a look-up does not name its workspace, and this is another one
         hits = recorder.quietly(real, workspace, key, manager)
-        recorder.lookups[key.lower(), manager] = tuple(
+        recorder.lookups[folded(key), manager] = tuple(
             Hit(f"{hit['dir'].parents[1].name}/Schemas/{hit['dir'].name}", hit["name"], hit["uid"], hit["base"], hit["manager"]) for hit in hits)
         return hits
     return found

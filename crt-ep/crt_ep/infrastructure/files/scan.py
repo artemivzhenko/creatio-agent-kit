@@ -95,7 +95,7 @@ def _files(folder: str, rel: str) -> Stats:
 
 def _norm(name: str) -> str:
     """A file name as this system compares it (Windows: case-insensitive, as a glob does). The owner of a resource folder is found by it, not by the rule
-    of names: a system that tells `UsrOrder` from `usrorder` has a folder for each."""
+    of names (`folded`): a system that tells `UsrOrder` from `usrorder` has a folder for each."""
     return os.path.normcase(name) if os.name == "nt" else name
 
 

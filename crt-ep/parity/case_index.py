@@ -26,6 +26,7 @@ PASSES = ("site_columns", "site_schemas", "platform_captions")
 TYPE = re.compile(r"\b(?:class|interface|struct|enum|record)\s+(\w+)")
 TEXT_COLUMN = "8b3f29bb-ea14-4ce5-a5c5-293a929b6ba2"
 CP1251 = " (cp1251)"
+CASE = "a name in another case"  # `crt_ep` compares names by one rule; the current tree does it in some places, and in SQL for Latin letters only
 BOTH = "{} is both a schema and an SQL script. Bindings, dependents and users are found by name, so both show the same ones."
 CHANGING = {  # what differs without a meaning -> what stands there on both sides; each is counted, and the counts are compared as well
     "store": (re.compile(r"\b(?:index|crt-ep)\.sqlite\b"), "<store>"), "log": (re.compile(r"\b(?:crt-ep-)?errors\.log\b(?!:)"), "<log>"),
@@ -65,10 +66,13 @@ class Current:
     def facts(self, names: list[str]) -> list[str]:
         """The lines of every package, and who uses each of the names."""
         read = self.index.Indexed(WS)
-        said = [repr([one.lines(), one.lines("error"), one.lines("object")]) for one in read.indexes] + [repr(sorted(read.referrer_counts().items()))]
+        said = [repr([one.lines(), one.lines("error"), one.lines("object")]) for one in read.indexes] + [repr(sorted((name.lower(), count) for name, count in read.referrer_counts().items()))]
+        spelled = {name.lower(): name for name in reversed(names)}
         for name in names:
-            edges = [(package, kind, node, edge.line()) for package, kind, node, edge in read.dependents(name)]
-            said.append(repr([read.referrers(name), read.bindings(name), edges]))
+            edges, meant = [(package, kind, node, edge.line()) for package, kind, node, edge in read.dependents(name)], spelled[name.lower()]
+            users = [read.referrers(meant), read.bindings(meant)]
+            self.named.update([CASE] if [read.referrers(name), read.bindings(name)] != users else [])
+            said.append(repr([*users, edges]))
         return said
 
     def with_a_script(self, alone: dict, script: dict, package: str, name: str) -> dict:
@@ -109,7 +113,7 @@ class Current:
 class New:
     """`crt_ep`, with the current tree behind the bridge."""
 
-    STORE, FORMAT = "crt-ep.sqlite", "5"
+    STORE, FORMAT = "crt-ep.sqlite", "6"
 
     def __init__(self):
         sys.modules["orjson"] = None
@@ -246,7 +250,7 @@ def uid(name: str) -> str:
 
 def tables(tree, names=TABLES) -> list[dict]:
     """Every row in the order it was written, with all its columns but the time of the refresh, the format of the store, and what only the new side has:
-    the collection. That is held against the files of the item here."""
+    the collection and the compared form of a name. The first is held against the files of the item here, the second against the name."""
     connection = sqlite3.connect(WS / ".creatio-index" / tree.STORE)
     rows = []
     for table in names:
@@ -268,6 +272,8 @@ def tables(tree, names=TABLES) -> list[dict]:
                 assert {path.split("/")[0] for path in json.loads(row["entry"])["files"]} - {"Resources"} == {row["collection"]}, row
             if row["table"] != "packages":
                 assert (row["package"], row.get("node", row.get("name")), row.pop("collection")) in items, row
+            if row["table"] in ("edges", "refs"):
+                assert row.pop("to_key") == row["to_name"].lower(), row
     return rows
 
 
@@ -429,6 +435,46 @@ def with_one_name(tree) -> dict:
     return {f"{state}, {what}": lines for state, found in states.items() for what, lines in found.items()}
 
 
+def with_other_spellings(tree) -> dict:
+    """An object, and a child, a binding and a script that spell its name otherwise, in Latin and in Cyrillic letters; then it is asked for in that spelling. The current
+    tree is right when all spell it alike, so what is expected is what it says then, with the spelling of the child put back."""
+    kinds, package = ("UsrKind", "\u0423\u0441\u0440\u0412\u0438\u0434"), WS / "packages/UsrPkg"
+
+    def make(spelled):
+        files = {"descriptor.json": {"Descriptor": {"UId": uid("package"), "Name": "UsrPkg"}}}
+        for number, kind in enumerate(kinds):
+            named = spelled(kind)
+            for name, parent in ((kind, {"UId": "11ab4bcb-9b23-4b6d-9c86-520fae925d75", "Name": "BaseLookup"}), (f"{kind}2", {"UId": uid(kind), "Name": named})):
+                files[f"Schemas/{name}/descriptor.json"] = {"Descriptor": {"UId": uid(name), "Name": name, "ManagerName": "EntitySchemaManager", "Parent": parent}}
+                files[f"Schemas/{name}/metadata.json"] = {"MetaData": {"Schema": {}}}
+            files[f"Data/UsrRows{number}/descriptor.json"] = {"Descriptor": {"UId": uid(f"rows {number}"), "Name": f"UsrRows{number}", "Schema": {"UId": uid(kind), "Name": named}, "Columns": []}}
+            files[f"Data/UsrRows{number}/data.json"] = {"PackageData": []}
+            files[f"SqlScripts/UsrView{number}/descriptor.json"] = {"SqlScript": {"UId": uid(f"view {number}"), "Name": f"UsrView{number}", "DBEngineType": 2, "InstallType": 1}}
+            files[f"SqlScripts/UsrView{number}/UsrView{number}.sql"] = f"select 1 from {named};"
+        for path, content in files.items():
+            (package / path).parent.mkdir(parents=True, exist_ok=True)
+            (package / path).write_text(content if isinstance(content, str) else json.dumps(content, ensure_ascii=False), encoding="utf-8")
+            os.utime(package / path, (BROKEN_AT, BROKEN_AT))
+        tree.index.index_workspace(WS)
+
+    def answers_about(names):
+        return [tree.index.find_schema(WS, name, 0) for name in names] + [tree.index.lookups(WS, limit=0)]
+
+    expected = None
+    if isinstance(tree, Current):
+        make(str)
+        expected = answers_about([*kinds, *kinds, *(f"{kind}2" for kind in kinds)])
+        for kind in kinds:
+            expected = [text.replace(f"parent {kind}", f"parent {kind.swapcase()}") for text in expected]
+        shutil.rmtree(WS)
+    make(str.swapcase)
+    rows, said = tables(tree), answers_about([*kinds, *(kind.swapcase() for kind in kinds), *(f"{kind}2" for kind in kinds)])
+    if expected:
+        tree.named[CASE] += sum(old != new for old, new in zip(said, expected, strict=True))
+        said = expected
+    return {"tables": rows, "answers": said}
+
+
 class MadeUpSite:
     """The same rows for the same statement."""
 
@@ -463,14 +509,15 @@ def two_passes(tree) -> dict:
 
 MENDED = {"the label of a mended file": 1, "the label of a mended file, in an answer": 3}
 CASES = [
-    index_case("index of the fixtures, twelve changes", partial(after_each_change, partial(fixture_workspace, WS)), MENDED),
+    index_case("index of the fixtures, twelve changes", partial(after_each_change, partial(fixture_workspace, WS)), {**MENDED, CASE: 11}),
     index_case("index of broken files", broken, {}),
     index_case("index of files in UTF-16", utf_16, {"UTF-16 is not cp1251": 2, "UTF-16 is an error": 2}),
     index_case("index with a project", with_a_project, {}),
     index_case("index of an object and a script of one name", with_one_name, {"a row of a script beside the object of its name": 10, "an answer about both": 3, "a lookup the script uses as well": 2}),
+    index_case("index of a name in other spellings", with_other_spellings, {CASE: 5}),
     index_case("site and installation of the index", two_passes, {}),
 ]
 if TRAINING.is_dir():
-    CASES.append(index_case("index of the training ground, twelve changes", partial(after_each_change, training), MENDED))
+    CASES.append(index_case("index of the training ground, twelve changes", partial(after_each_change, training), {**MENDED, CASE: 2}))
 else:
     print("skipped the index of the training ground: needs the training ground")

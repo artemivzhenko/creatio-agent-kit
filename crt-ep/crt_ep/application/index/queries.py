@@ -10,6 +10,7 @@ from crt_ep.application.ports.files import WorkspaceFiles
 from crt_ep.application.ports.kinds import Kinds
 from crt_ep.application.ports.store import Binding, Dependent, Entry, Facts, Head, ObjectFact, Referrer, SiteHit
 from crt_ep.domain.schema.identity import NodeId
+from crt_ep.domain.schema.names import folded
 
 
 class QueryError(ValueError):
@@ -37,10 +38,10 @@ class Whereabouts:
 
 def find_schema(facts: Facts, files: WorkspaceFiles, name: str) -> Whereabouts:
     """Where a schema lives and what touches it. A plain C# file answers to its path, its file name or its stem."""
-    key, found = name.lower(), []
+    key, found = folded(name), []
     for node, entry in facts.named(name):
-        file = node.name.lower().rpartition("/")[2]
-        if key not in (node.name.lower(), file, file.rpartition(".")[0]):
+        file = folded(node.name).rpartition("/")[2]
+        if key not in (folded(node.name), file, file.rpartition(".")[0]):
             continue
         broken = "error" in entry
         found.append(Found(node, entry, *(([], [], []) if broken else (facts.bindings(node), facts.dependents(node), facts.referrers(node)))))
@@ -69,37 +70,38 @@ class Lookups:
 def lookups(facts: Facts, kinds: Kinds, heads: Iterable[Head]) -> Lookups:
     """Every object whose parent chain reaches BaseLookup, through the objects of the workspace or the stock ones: the list a de-duplication or a
     check of bindings starts from. The stock ones are those of the first package that names a platform version, else of the newest."""
-    stock = kinds.stock_lookups(next((head["platform"] for head in heads if head.get("platform")), ""))
+    stock = {folded(name) for name in ("BaseLookup", *kinds.stock_lookups(next((head["platform"] for head in heads if head.get("platform")), "")))}
     objects = facts.objects()
-    parents = {fact.node.name: fact.parent for fact in objects}
+    parents = {folded(fact.node.name): fact.parent for fact in objects}
     users = facts.referrer_counts()
     bindings: dict[tuple[str, str], list[Binding]] = {}
     for binding in facts.bindings():
-        bindings.setdefault((binding.node.package, binding.schema), []).append(binding)
+        bindings.setdefault((binding.node.package, folded(binding.schema or "")), []).append(binding)  # one can name no object
 
     def is_lookup(name: str, seen: frozenset = frozenset()) -> bool | None:
         """None when the chain leaves the workspace into an object the stock list does not know."""
-        if name == "BaseLookup" or name in stock:
+        key = folded(name)
+        if key in stock:
             return True
-        if name == "BaseEntity" or name in seen:
+        if key == folded("BaseEntity") or key in seen:
             return False
-        parent = parents.get(name)
-        return None if parent is None else is_lookup(parent, seen | {name})
+        parent = parents.get(key)
+        return None if parent is None else is_lookup(parent, seen | {key})
 
     found, undecided = [], []
     for fact in objects:
-        verdict = is_lookup(fact.node.name)
+        key, verdict = folded(fact.node.name), is_lookup(fact.node.name)
         if verdict is None:
-            undecided.append((fact, parents[fact.node.name]))
+            undecided.append((fact, parents[key]))
         if not verdict:
             continue
-        chain, parent = [], parents[fact.node.name]  # with several layers the last one says it
-        while parent and parent not in chain and parent != "BaseLookup":
-            chain.append(parent)
-            parent = parents.get(parent)
+        chain, parent = {}, parents[key]  # with several layers the last one says it
+        while parent and folded(parent) not in (*chain, folded("BaseLookup")):
+            chain[folded(parent)] = parent
+            parent = parents.get(folded(parent))
         own = re.search(r"\((\d+) own\)", fact.summary)  # two facts read back out of words, until the object says them itself (stage 2)
-        found.append(Lookup(fact, "replacing" in fact.summary, chain, own.group(1) if own else "",
-                            bindings.get((fact.node.package, fact.node.name), []), users.get(fact.node.name, 0)))
+        found.append(Lookup(fact, "replacing" in fact.summary, list(chain.values()), own.group(1) if own else "",
+                            bindings.get((fact.node.package, key), []), users.get(key, 0)))
     return Lookups(found, undecided, facts.unreadable())
 
 

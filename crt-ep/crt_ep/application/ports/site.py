@@ -37,7 +37,7 @@ class SiteSchema(NamedTuple):
 class Beyond(NamedTuple):
     columns: list[SiteColumn]
     schemas: list[SiteSchema]
-    clashes: list[tuple[str, str, str]]  # name, UId on the site, UId in the workspace
+    clashes: list[tuple[str, str, str]]  # name, UId on the site, UId in the workspace, or all of them when several schemas have the name
 
 
 class Site(Protocol):

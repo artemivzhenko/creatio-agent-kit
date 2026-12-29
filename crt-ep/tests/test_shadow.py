@@ -49,13 +49,13 @@ def rows(**changed):
 
 
 def test_a_difference_is_counted_and_only_a_refused_file_is_a_reason():
-    assert compared(rows(), rows())["nodes"] == (1, 0, 0, 0)
-    assert compared(rows(), rows(caption="x"))["nodes"] == (1, 0, 0, 2)
+    assert compared(rows(), rows())["nodes"] == (1, 0, 0, 0, 0)
+    assert compared(rows(), rows(caption="x"))["nodes"] == (1, 0, 0, 0, 2)
     refused = compared(rows(), rows(error="Schemas/UsrOrder/x.sql: UTF-16; the platform reads UTF-8"))
-    assert refused["nodes"] == (1, 2, 0, 0) and refused["packages"] == (1, 0, 0, 0), refused
-    assert compared(rows(), rows(error="ValueError: x"))["nodes"] == (1, 0, 0, 2)
-    assert compared(rows(error="x (raised at index.py:7)"), rows(error="x (raised at build.py:91)"))["nodes"] == (1, 0, 0, 0)
-    assert compared(rows(error="x (raised at files.py:7)"), rows(error="x (raised at files.py:91)"))["nodes"] == (1, 0, 0, 2)
+    assert refused["nodes"] == (1, 2, 0, 0, 0) and refused["packages"] == (1, 0, 0, 0, 0), refused
+    assert compared(rows(), rows(error="ValueError: x"))["nodes"] == (1, 0, 0, 0, 2)
+    assert compared(rows(error="x (raised at index.py:7)"), rows(error="x (raised at build.py:91)"))["nodes"] == (1, 0, 0, 0, 0)
+    assert compared(rows(error="x (raised at files.py:7)"), rows(error="x (raised at files.py:91)"))["nodes"] == (1, 0, 0, 0, 2)
 
 
 def test_a_script_beside_a_schema_of_its_name_is_a_reason_of_its_own():
@@ -64,9 +64,24 @@ def test_a_script_beside_a_schema_of_its_name_is_a_reason_of_its_own():
     both["nodes"] += Counter([json.dumps({"package": "UsrPkg", "name": "UsrOrder", "entry": json.dumps({"kind": "sql", "error": "x"})})])
     both["packages"] = rows(error="x")["packages"]  # the script cannot be read, and the current tree does not see it
     said = compared(rows(caption="x"), both)
-    assert said["nodes"] == (2, 0, 3, 0) and said["packages"] == (1, 0, 0, 0), said
+    assert said["nodes"] == (2, 0, 3, 0, 0) and said["packages"] == (1, 0, 0, 0, 0), said
     both["nodes"] += Counter([json.dumps({"package": "UsrPkg", "name": "UsrLine", "entry": "{}"})])
-    assert compared(rows(), both)["nodes"] == (3, 0, 1, 1)
+    assert compared(rows(), both)["nodes"] == (3, 0, 1, 0, 1)
+
+
+def test_an_item_that_names_itself_in_another_case_is_a_reason_of_its_own():
+    """The current tree makes it a user of itself. A binding keeps the object it fills, whatever its own name."""
+    def store(orders, rows_refs, fills=None):
+        entries = {"UsrOrder": {"refs": orders}, "Data/UsrRows": {"refs": [], "schema": fills}}
+        return {table: Counter() for table in TABLES} | {
+            "nodes": Counter(json.dumps({"package": "UsrPkg", "name": name, "entry": json.dumps(entry)}, sort_keys=True) for name, entry in entries.items()),
+            "refs": Counter(json.dumps({"package": "UsrPkg", "node": node, "to_name": name}, sort_keys=True) for node, names in (("UsrOrder", orders), ("Data/UsrRows", rows_refs)) for name in names)}
+
+    current = store(["USRORDER", "UsrLine"], ["usrrows"], "usrrows")
+    said = compared(current, store(["UsrLine"], ["usrrows"], "usrrows"))
+    assert said["nodes"] == (2, 0, 0, 1, 0) and said["refs"] == (2, 0, 0, 1, 0), said
+    assert compared(current, current)["nodes"][-1] == 2 and compared(store([], ["usrrows"]), store([], []))["refs"] == (0, 0, 0, 1, 0)
+    assert compared(store(["UsrLine"], []), store([], []))["refs"] == (0, 0, 0, 0, 1)
 
 
 def test_the_cultures_of_a_package_are_read_from_both_places():

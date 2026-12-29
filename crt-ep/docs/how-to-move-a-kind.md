@@ -36,6 +36,7 @@ and **words** about it. The SQL script is the finished example. What a script ca
 - **No path, no connection and no look-up object goes into the domain,** also when the check cannot see it. Hand in the facts.
 - **The outer text of a file has `\n` in the model.** A string inside JSON or XML keeps its own line ends: they are data. A text that mixes both stays as it is.
 - One kind does not import another. All may import `domain/schema`, `domain/package`, `domain/expressions` and `domain/csharp`.
+- A kind that leaves the bridge merges its edges by `folded` names, or an item that spells an object in two ways is its dependent twice, and gives every edge a name: the store does not take one without.
 
 ## Seven questions the script does not answer
 

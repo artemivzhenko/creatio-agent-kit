@@ -49,7 +49,7 @@ class Inputs:
     folders: frozenset[str]  # asked for and there
     absent: frozenset[str]  # asked for, opened or listed, and not there
     listed: Mapping[tuple[str, str], tuple[str, ...]]  # (folder, pattern): the names found
-    lookups: Mapping[tuple[str, str | None], tuple[Hit, ...]]  # (name or UId in lower case, manager): every copy found; () is a miss
+    lookups: Mapping[tuple[str, str | None], tuple[Hit, ...]]  # (name as names are compared or UId in lower case, manager): every copy found; () is a miss
     bases: Mapping[str, bool]  # the file of a fetched base: there or not. No scan covers these files: who uses this has to look at them
     complete: bool  # False: something was read that cannot be written down here, so any change of the workspace counts
 

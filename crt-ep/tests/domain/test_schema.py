@@ -9,7 +9,7 @@ from crt_ep.domain.schema.captions import Captions, Culture, captions_in, captio
 from crt_ep.domain.schema.diff import SchemaDiff
 from crt_ep.domain.schema.identity import Identity, NodeId, Reference, is_uid, key_of, logical_uid, matches, resolve, with_descendants
 from crt_ep.domain.schema.model import Schema, effective, identity_of, set_caption, set_value
-from crt_ep.domain.schema.names import check_name, is_name
+from crt_ep.domain.schema.names import check_name, folded, is_name
 from crt_ep.domain.schema.rules import Problem, check_identity, check_uid_unchanged, errors, is_at_least, is_known_type, repeated, without_caption
 
 ASSETS = Path(__file__).resolve().parents[3] / "creatio-knowledge-base" / "no-code" / "tools" / "creatio_schemas" / "assets"
@@ -19,6 +19,12 @@ BASE, LAYER, OTHER = (f"5d2a1c3e-0000-4000-8000-00000000000{n}" for n in (1, 2, 
 def order(metadata, **more) -> Schema:
     return Schema("UsrOrder", {"UId": LAYER, "Name": "UsrOrder", "ManagerName": "EntitySchemaManager", "Caption": "Order"} | more, metadata,
                   captions_in(["en-US", "de-DE"]))
+
+
+def test_the_rule_of_names():
+    rule = {"UsrOrder": "usrorder", "USR_Order2": "usr_order2", "\u0423\u0441\u0440\u0417\u0430\u043a\u0430\u0437": "\u0443\u0441\u0440\u0437\u0430\u043a\u0430\u0437",
+            "UsrStra\u00dfe": "usrstra\u00dfe", "\u0406\u0457\u0401": "\u0456\u0457\u0451"}  # `casefold` would make the fourth `usrstrasse`
+    assert {name: folded(name) for name in rule} == rule, "the store keeps names in this form (`to_key`): another rule raises STORE_FORMAT in infrastructure/index/tables.py"
 
 
 def test_a_schema_answers_in_the_words_of_the_model():

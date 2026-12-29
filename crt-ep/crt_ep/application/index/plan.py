@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from crt_ep.application.ports.files import Snapshot, Stats
 from crt_ep.application.ports.store import Entry, Head
 from crt_ep.domain.schema.identity import Identity, NodeId, with_descendants
+from crt_ep.domain.schema.names import folded
 
 INDEX_FORMAT = 9  # the entries are those of the current tree under this number; what each number brought is written there
 
@@ -80,8 +81,8 @@ def complete(look: FirstLook, disk: Snapshot, entries: dict[NodeId, Entry], head
         known = {*changes.added, *changes.changed}
         changes = replace(changes, changed=(*changes.changed, *(node for node in disk if node not in known)))
     else:
-        own = frozenset(node.name.lower() for node in changes.added + changes.removed if node.collection != "Data") | frozenset(
-            node.name.lower() for node in changes.changed if entries.get(node, {}).get("kind") == "object")
+        own = frozenset(folded(node.name) for node in changes.added + changes.removed if node.collection != "Data") | frozenset(
+            folded(node.name) for node in changes.changed if entries.get(node, {}).get("kind") == "object")
     # The set of names changed: every item may now refer to a new name, or to one that is gone.
     read = {*changes.added, *changes.changed}
     match = tuple(node for node in entries if node in disk and node not in read) if changes.added or changes.removed or look.told else ()
@@ -90,7 +91,7 @@ def complete(look: FirstLook, disk: Snapshot, entries: dict[NodeId, Entry], head
 
 def read_again(todo: Plan, before: dict[NodeId, Entry], after: dict[NodeId, Entry]) -> set[NodeId]:
     """The kept items that mention one of the plan's names: they did when they were read last, or they do now that they were matched again."""
-    return {node for node, entry in after.items() if todo.names & {name.lower() for name in before[node].get("refs", []) + entry.get("refs", [])}}
+    return {node for node, entry in after.items() if todo.names & {folded(name) for name in before[node].get("refs", []) + entry.get("refs", [])}}
 
 
 def by_place(node: NodeId) -> tuple[bool, str, str]:

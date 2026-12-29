@@ -44,9 +44,11 @@ def test_a_schema_and_a_script_of_one_name():
 
     both = said((ORDER, {}), (script, {}))
     assert both[0] == line and [text for text in both if text.startswith("UsrOrder  ")] == ["UsrOrder  x in UsrShown  (C:\\ws\\packages\\UsrPkg)"] * 2
-    for one in (((ORDER, {}),), ((ORDER, {}), (VIEW, {})), ((ORDER, {}), (script, {"error": "x"})), ((ORDER, {}), (NodeId("UsrFar", "SqlScripts", "usrorder"), {}))):  # another spelling has users of its own
+    for one in (((ORDER, {}),), ((script, {}),), ((ORDER, {}), (NodeId("UsrFar", "Schemas", "usrorder"), {})), ((ORDER, {}), (script, {"error": "x"}))):
         assert not any("both" in text for text in said(*one)), one
     assert said((ORDER, {}), (NodeId("UsrFar", "SqlScripts", "UsrOrder"), {}))[0] == line
+    assert said((ORDER, {}), (NodeId("UsrFar", "SqlScripts", "usrorder"), {}))[0] == (
+        "UsrOrder and usrorder are one name, of a schema and an SQL script. Bindings, dependents and users are found by name, so both show the same ones.")
     assert hits("x", Hits([Line(node, "x", 1, True, "x") for node in (ORDER, script)], {}, {}), PLACES, "", 40)[0] == "2 lines match /x/ in 2 items"
 
 

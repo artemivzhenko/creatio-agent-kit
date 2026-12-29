@@ -7,8 +7,8 @@
     nodes     (package, collection, name, kind, uid, caption, summary, parent, entry)   one per item; a binding is `Data/<name>`,
                                                                            its object the parent
     files     (package, collection, node, path, size, mtime)
-    edges     (package, collection, node, to_kind, to_name, to_uid, via, ref, detail)  the typed deps of an entry
-    refs      (package, collection, node, to_name)                  the names an entry's text refers to; a binding refers to its object
+    edges     (package, collection, node, to_kind, to_name, to_uid, via, ref, detail, to_key)  the typed deps of an entry
+    refs      (package, collection, node, to_name, to_key)          the names an entry's text refers to; a binding refers to its object
     captions  FTS5 (package, collection, node, kind, key, culture, text)               what `resolve` searches: the schema's own
               caption, its columns', elements', parameters', rules' captions, a binding's lookup values (key = the value)
 
@@ -28,6 +28,10 @@ The tables the S31 passes fill (S26-T03; the rows are theirs, a package refresh 
 `entry` is the entry as JSON, unchanged; `head` the head of the package; the other columns are taken from them when it is saved, for the questions.
 Without FTS5 `captions` is a plain table.
 
+`to_key` is `to_name` in the form names are compared in (`folded`), for the index over it: the rows of the packages are made anew when the format rises,
+so it is never that of an older rule. The rows of the passes are not, so their names are compared by the function `folded` when a question is asked, and so
+are names among rows that are walked anyway.
+
 Three columns say who an item is, in every table of a package: `columns_of` and `node_of` are the only way in and out.
 """
 
@@ -37,8 +41,9 @@ import json
 
 from crt_ep.application.ports.store import Entry
 from crt_ep.domain.schema.identity import NodeId, key_of
+from crt_ep.domain.schema.names import folded
 
-STORE_FORMAT = "5"  # a new table or column bumps it: every package is made anew
+STORE_FORMAT = "6"  # a new table or column bumps it, and a change of `folded`: every package is made anew
 # Another format drops the tables of the packages, which the disk gives back, and every index. The tables of the passes keep their rows and their shape: a
 # change of one is a step of its own.
 OF_PACKAGES = ("packages", "nodes", "files", "edges", "refs", "captions")
@@ -52,19 +57,19 @@ DDL = (
     "create table if not exists files (package text, collection text, node text, path text, size integer, mtime integer, "
     "primary key (package, path))",
     "create table if not exists edges (package text, collection text, node text, to_kind text, to_name text, to_uid text, "
-    "via text, ref text, detail text)",
-    "create index if not exists edges_to_name on edges (to_name collate nocase)",
+    "via text, ref text, detail text, to_key text)",
+    "create index if not exists edges_to_key on edges (to_key)",
     "create index if not exists edges_to_uid on edges (to_uid)",
-    "create index if not exists nodes_name on nodes (name collate nocase)",
-    "create table if not exists refs (package text, collection text, node text, to_name text, primary key (package, collection, node, to_name))",
-    "create index if not exists refs_to_name on refs (to_name)",
+    "create table if not exists refs (package text, collection text, node text, to_name text, to_key text, "
+    "primary key (package, collection, node, to_name))",
+    "create index if not exists refs_to_key on refs (to_key)",
     "create table if not exists platform_captions (package text, schema text, key text, culture text, text text)",
-    "create index if not exists platform_captions_schema on platform_captions (schema collate nocase, key)",
+    "create index if not exists platform_captions_key on platform_captions (key)",
     "create table if not exists site_columns (env text, at text, package_of_object text, object text, name text, type text, "
     "package text, caption text, missing integer)",
-    "create index if not exists site_columns_object on site_columns (env, object collate nocase)",
+    "create index if not exists site_columns_object on site_columns (env, object)",
     "create table if not exists site_schemas (env text, at text, name text, uid text, kind text, package text, caption text)",
-    "create index if not exists site_schemas_name on site_schemas (env, name collate nocase)",
+    "create index if not exists site_schemas_name on site_schemas (env, name)",
 )
 CAPTIONS_FTS = "create virtual table if not exists captions using fts5(package, collection unindexed, node, kind, key, culture, text, tokenize='unicode61')"
 CAPTIONS_PLAIN = "create table if not exists captions (package text, collection text, node text, kind text, key text, culture text, text text)"
@@ -94,10 +99,10 @@ def rows_of(culture: str, entries: dict[NodeId, Entry]):
         item, kind = columns_of(node), kind_of(node, e)
         parent = e.get("schema") if kind == "data" else e.get("parent")  # a binding builds on its object
         nodes.append((*item, kind, e.get("uid"), e.get("caption"), e.get("summary"), parent, json.dumps(e, ensure_ascii=False)))
-        refs += [(*item, to) for to in sorted(set(e.get("refs") or []) | ({parent} if kind == "data" and parent else set()))]
+        refs += [(*item, to, folded(to)) for to in sorted(set(e.get("refs") or []) | ({parent} if kind == "data" and parent else set()))]
         files += [(*item, rel, st[0], st[1]) for rel, st in (e.get("files") or {}).items()]
         edges += [(*item, d.get("kind"), d.get("name"), d.get("uid"), d.get("via"), d.get("ref"),
-                   json.dumps(d["detail"], ensure_ascii=False) if d.get("detail") else None) for d in e.get("deps") or []]
+                   json.dumps(d["detail"], ensure_ascii=False) if d.get("detail") else None, folded(d["name"])) for d in e.get("deps") or []]
         if "error" in e:
             continue
         if kind in CAPTION_KINDS:  # the rows `resolve` searches, in its order; a row without a caption is found by its name

@@ -118,6 +118,30 @@ def test_the_site_beyond_the_workspace():
     assert wanted == [("UsrOrder", "Columns.UsrLegacyCode.Caption")] and len(asked.asked) == 3  # asked only for what the site does not caption
 
 
+def test_a_site_that_spells_a_name_otherwise():
+    """It is the schema of the workspace: not one that only the site has, and its UId is compared."""
+    kind, upper = "Usr\u0412\u0438\u0434", "USR\u0412\u0418\u0414"
+    on_site = [{"name": name, "uid": uid, "manager": "EntitySchemaManager", "package": "UsrFar", "caption": ""} for name, uid in (("USRORDER", "AAAA"), (upper, "BBBB"), ("UsrBare", "EEEE"), ("UsrRegion", "CCCC"))]
+    captions = [{"object": "USRORDER", "key": "Columns.UsrRegion.Caption", "package": "UsrFar", "replacing": "false", "depth": "0", "caption": "Region"}]
+    columns = [{"object": "UsrOrder", "column": "UsrRegion", "type": "integer", "length": ""}]
+
+    def asked(sql):
+        return columns if "information_schema.columns" in sql else captions if "SysLocalizableValue" in sql else on_site
+
+    found = SiteBeyond("dev", lambda environment: asked).beyond({"UsrOrder": ("UsrPkg", frozenset())}, {"UsrOrder": "aaaa", kind: "dddd", "UsrBare": ""}, {"Usr"}, None)  # the last one does not say its UId
+    assert [schema.name for schema in found.schemas] == ["UsrRegion"] and found.clashes == [(upper, "bbbb", "dddd")]
+    assert found.columns == [SiteColumn("UsrPkg", "UsrOrder", "UsrRegion", "integer", "UsrFar", "Region")]
+
+
+def test_two_schemas_whose_names_differ_by_case():
+    """Each UId of the name is known: one of them on the site is no clash, another one is, whatever one of ours does not say."""
+    for ours, theirs, clashes in (({"UsrOrder": "u1", "usrorder": "u2"}, "u1", []), ({"UsrOrder": "u1", "usrorder": ""}, "u7", [("UsrOrder", "u7", "u1")]),
+                                  ({"UsrOrder": "u1", "usrorder": "u2"}, "u7", [("UsrOrder", "u7", "u1, u2")])):
+        there = [{"name": "UsrOrder", "uid": theirs, "manager": "EntitySchemaManager", "package": "UsrFar", "caption": ""}]
+        found = SiteBeyond("dev", lambda environment: lambda sql: there).beyond({}, ours, {"Usr"}, None)
+        assert found.clashes == clashes and found.schemas == [], (ours, theirs)
+
+
 def test_nothing_to_ask_asks_nothing():
     asked = MadeUpSite()
     assert SiteBeyond("dev", lambda environment: asked).beyond({}, {}, set(), None) == ([], [], []) and not asked.asked

@@ -58,7 +58,7 @@ class Around:
 
 def index(around, **given):
     entries = {NodeId("UsrPkg", "Schemas", "UsrOrder"): {"kind": "object"}, NodeId("UsrPkg", "Schemas", "UsrPage"): {"kind": "page"}}
-    layer = {NodeId("UsrNext", "Schemas", "UsrOrder"): {"kind": "object"}}
+    layer = {NodeId("UsrNext", "Schemas", name): {"kind": "object"} for name in ("UsrOrder", "USRORDER")}  # the object is asked about once, whatever its layers are called
     states = [State("UsrPkg", {"culture": "uk-UA"}, entries), State("UsrNext", {"culture": "uk-UA"}, layer)]
     with patch.object(passes, "refresh", return_value=Refreshed(states, states, around)):
         return passes.index(Parts(around, around, around, lambda: datetime(2026, 1, 1, 2, tzinfo=timezone.utc)), around, **given)
@@ -80,6 +80,17 @@ def test_what_the_site_is_asked_with():
     assert around.wanted == ({"UsrOrder": ("UsrPkg", frozenset({"UsrOrderColumn"}))}, {"UsrOrder": "u1", "UsrStatus": "u2", "CrtAccount": "u9", "CrtContact": "u8"}, {"Usr"}, "UsrOrder Caption uk-UA")
     assert around.saved == [("dev", "2026-01-01T02:00:00Z", [SiteColumn("UsrPkg", "UsrOrder")], [])] and done.site.prefixes == {"Usr"} and done.installation is None
     assert index(around, site=around, prefixes={"Abc"}).site.prefixes == {"Abc"}  # those the project names
+
+
+def test_the_site_is_asked_in_the_spelling_of_the_one_that_brings_the_object():
+    """The package of a layer comes first by its name. Where every layer replaces, the first one says it."""
+    around, base, far = Around(), Reference("U1", "UsrOrder"), Reference("U9", "CrtAccount")
+    schemas = [Identity("U5", "usrorder", "EntitySchemaManager", base, True), Identity("U6", "CRTACCOUNT", "EntitySchemaManager", far, True), Identity("U7", "UsrORDER", "ClientUnitSchemaManager"),
+               Identity("U1", "UsrOrder", "EntitySchemaManager"), Identity("U4", "USRORDER", "EntitySchemaManager"), Identity("U8", "CrtAccount", "EntitySchemaManager", far, True)]
+    states = [State(package, {}, {NodeId(package, "Schemas", name): {"kind": "object"} for name in names}) for package, names in (("UsrA", ("usrorder", "CRTACCOUNT")), ("UsrB", ("UsrOrder", "CrtAccount")))]
+    with patch.object(around, "identities", lambda: schemas), patch.object(passes, "refresh", return_value=Refreshed(states, states, around)):
+        passes.index(Parts(around, around, around, lambda: datetime(2026, 1, 1, tzinfo=timezone.utc)), around, site=around)
+    assert around.wanted[0] == {"UsrOrder": ("UsrA", frozenset({"UsrOrderColumn"})), "CRTACCOUNT": ("UsrA", frozenset({"CRTACCOUNTColumn"}))}
 
 
 def test_a_pass_that_fails_leaves_the_index_and_the_other_one():

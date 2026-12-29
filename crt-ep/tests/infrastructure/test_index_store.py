@@ -68,7 +68,7 @@ def test_a_package_comes_back_as_it_was_saved():
             assert found.files("UsrPkg") == {node: entry["files"] for node, entry in ENTRIES.items()}
         assert rows(path, "select name, version, depends_on, culture, cultures, refreshed_at, unreadable from packages") == [
             ("UsrPkg", "1.0", '["UsrBase"]', "en-US", '{"en-US": 2}', "2026-12-27T00:00:00", 1)]
-        assert rows(path, "select json_extract(head, '$.store') from packages") == [("5",)]
+        assert rows(path, "select json_extract(head, '$.store') from packages") == [("6",)]
         assert rows(path, "select name, kind, parent, uid from nodes order by rowid") == [("UsrBroken", "?", None, None), ("UsrOrder", "object", "BaseEntity", "u1"), ("Data/UsrStates", "data", "UsrStatus", None)]
         assert rows(path, "select node, to_name, to_uid, via, detail from edges") == [("UsrOrder", "UsrStatus", "u2", "lookup", '["UsrState"]')]
         assert rows(path, "select node, to_name from refs order by node") == [("Data/UsrStates", "UsrStatus"), ("UsrOrder", "UsrStatus")]  # a binding refers to its object
@@ -95,7 +95,7 @@ def test_a_schema_and_a_script_of_one_name():
             assert [(node, entry["kind"]) for node, entry in found.named("UsrOrder")] == [(ORDER, "object"), (SCRIPT, "sql")]
             status = NodeId("", "Schemas", "UsrStatus")
             assert [(user.node, user.kind, user.edge.via) for user in found.dependents(status)] == [(ORDER, "object", "lookup"), (SCRIPT, "sql", "table")]
-            assert found.referrers(status) == [Referrer(ORDER, "object"), Referrer(SCRIPT, "sql"), Referrer(STATES, "data")]
+            assert found.referrers(status) == [Referrer(ORDER, "object"), Referrer(SCRIPT, "sql"), Referrer(STATES, "data")] and found.referrer_counts() == {"usrstatus": 3}
             assert [item.node for item in found.files_of()] == [BROKEN, ORDER, SCRIPT, STATES]
         assert all(rows(path, f"select distinct collection from {table} where {name} = 'UsrOrder' order by 1") == [("Schemas",), ("SqlScripts",)]
                    for table, name in (("nodes", "name"), ("files", "node"), ("edges", "node"), ("refs", "node")))
@@ -111,7 +111,8 @@ def test_the_two_joins_go_by_their_indexes():
             return []
         with patch.object(SqliteStore, "_ask", explained):
             assert found.dependents(ORDER) == found.referrers(ORDER) == []
-    for plan, index in zip(plans.values(), ("e USING INDEX edges_to_name (to_name=?)", "r USING INDEX refs_to_name (to_name=?)"), strict=True):
+        assert not rows(found.path, "select name from sqlite_master where type = 'index' and sql like '%nocase%'")  # that is no rule of ours
+    for plan, index in zip(plans.values(), ("e USING INDEX edges_to_key (to_key=?)", "r USING INDEX refs_to_key (to_key=?)"), strict=True):
         assert f"SEARCH {index}" in plan and "SEARCH n USING INDEX sqlite_autoindex_nodes_1 (package=? AND collection=? AND name=?)" in plan, plan
 
 
@@ -150,12 +151,12 @@ def test_an_older_store_and_no_store():
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / "none.sqlite"
         with opened(path) as found:
-            assert (found.formats(), found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ((None, "5"), {}, {}, None) and not path.exists()
+            assert (found.formats(), found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ((None, "6"), {}, {}, None) and not path.exists()
         path = stored(temp)
         with opened(path) as found:
-            assert found.formats() == ("5", "5") and found.reset == ""
+            assert found.formats() == ("6", "6") and found.reset == ""
         connection = sqlite3.connect(path)
-        connection.execute("update packages set head = replace(head, '\"store\": \"5\"', '\"store\": \"3\"')")
+        connection.execute("update packages set head = replace(head, '\"store\": \"6\"', '\"store\": \"3\"')")
         connection.commit()
         connection.close()
         with opened(path) as found:
@@ -183,25 +184,55 @@ def old_store(path):
     connection.close()
 
 
-def everything(path):
-    """The shape of a store and its rows, but for what the passes brought and the number a program writes for people."""
+FORMAT_5 = (  # what `e41bc7d` made otherwise than today
+    "create table edges (package text, collection text, node text, to_kind text, to_name text, to_uid text, via text, ref text, detail text)",
+    "create table refs (package text, collection text, node text, to_name text, primary key (package, collection, node, to_name))",
+    "create index edges_to_name on edges (to_name collate nocase)", "create index edges_to_uid on edges (to_uid)", "create index refs_to_name on refs (to_name)",
+    "create index nodes_name on nodes (name collate nocase)", "create index platform_captions_schema on platform_captions (schema collate nocase, key)",
+    "create index site_columns_object on site_columns (env, object collate nocase)", "create index site_schemas_name on site_schemas (env, name collate nocase)")
+
+
+def store_of_format_5(path):
+    """The same rows as `old_store`, in the tables of that format."""
+    connection = sqlite3.connect(path)
+    with connection:
+        shared = [statement for statement in tables.DDL if statement.startswith("create table") and " edges " not in statement and " refs " not in statement]
+        for statement in (*shared, tables.CAPTIONS_FTS if store.FTS5 else tables.CAPTIONS_PLAIN, *FORMAT_5, "pragma user_version = 5", "insert into meta values ('format', '5'), ('platform_version', '8.3.2')",
+                          "insert into platform_captions values ('CrtBase', 'UsrBase', 'Caption', 'en-US', 'Base')",
+                          "insert into site_schemas values ('dev', '2026-12-01T00:00:00Z', 'UsrFar', 'aa', 'object', 'UsrFarPkg', null)"):
+            connection.execute(statement)
+        for package, name in (("UsrPkg", "UsrOrder"), ("UsrGone", "UsrOld")):
+            connection.execute("insert into packages (name, head) values (?, ?)", (package, '{"format": 9, "store": "5"}'))
+            connection.execute("insert into nodes (package, collection, name, entry) values (?, 'Schemas', ?, '{}')", (package, name))
+            connection.execute("insert into edges (package, collection, node, to_name) values (?, 'Schemas', ?, 'UsrStatus')", (package, name))
+            connection.execute("insert into refs values (?, 'Schemas', ?, 'UsrStatus')", (package, name))
+    connection.close()
+
+
+def everything(path, without=()):
+    """The shape of a store and its rows, but for what the passes brought and the number a program writes for people. `without`: these indexes."""
     connection = sqlite3.connect(path)
     try:
-        shape = sorted(connection.execute("select type, name, sql from sqlite_master where name not like 'captions_%'"))
+        shape = sorted(row for row in connection.execute("select type, name, sql from sqlite_master where name not like 'captions_%'") if row[1] not in without)
         return shape, {table: sorted(map(repr, connection.execute(f"select * from {table}"))) for table in tables.OF_PACKAGES}
     finally:
         connection.close()
 
 
 def test_an_older_store_becomes_a_new_one():
+    for number, make in (("4", old_store), ("5", store_of_format_5)):
+        an_older_store_becomes_a_new_one(number, make)
+
+
+def an_older_store_becomes_a_new_one(number, make):
     with tempfile.TemporaryDirectory() as temp:
         path, new = Path(temp) / "old.sqlite", Path(temp) / "new.sqlite"
-        old_store(path)
+        make(path)
         for at in (path, new):
             with opened(at) as found:
-                assert found.head("UsrPkg") == {} and found.formats() == (("4" if at == path else None), "5")
+                assert found.head("UsrPkg") == {} and found.formats() == ((number if at == path else None), "6")
                 found.save("UsrPkg", HEAD, ENTRIES | {SCRIPT: SQL})
-                assert found.entries("UsrPkg") == ENTRIES | {SCRIPT: SQL} and found.formats() == ("5", "5")
+                assert found.entries("UsrPkg") == ENTRIES | {SCRIPT: SQL} and found.formats() == ("6", "6")
         assert everything(path) == everything(new)  # the columns, every index, the rows: the package that is gone is gone here too
         with opened(path) as found:  # the disk could not give these back
             assert found.platform() == ({"platform_version": "8.3.2"}, 1) and found.platform_caption("UsrBase", "Caption", "en-US") == "Base" and [hit.schema.package for hit in found.on_sites("UsrFar")] == ["UsrFarPkg"]
@@ -264,7 +295,7 @@ def test_two_writers_over_an_older_store():
                 path = Path(temp) / f"{other.__name__}{at}.sqlite"
                 shutil.copyfile(kept, path)
                 count = first(path, at, other)
-                assert everything(path) == everything(new), (other.__name__, at)
+                assert everything(path, () if other is ours else ("nodes_name", "edges_to_name", "refs_to_name", "platform_captions_schema")) == everything(new), (other.__name__, at)  # it makes its indexes again; no statement asks them
                 at += 1
             assert count > 20, count
 
@@ -285,7 +316,7 @@ def test_a_store_that_is_locked_or_empty_is_not_thrown_away():
         empty = Path(temp) / "empty.sqlite"
         empty.write_bytes(b"")
         with opened(empty) as found:
-            assert found.head("UsrPkg") == {} and found.formats() == (None, "5") and found.reset == "" and empty.is_file()
+            assert found.head("UsrPkg") == {} and found.formats() == (None, "6") and found.reset == "" and empty.is_file()
 
 
 def test_a_reader_that_was_closed_stays_closed():
@@ -319,10 +350,10 @@ def test_a_folder_that_cannot_be_made_is_named():
             assert str(error).startswith(f"{blocker}: the index folder cannot be opened") and "junction or symlink" in str(error), error
 
 
-def test_case_is_folded_in_every_script():
+def test_the_rule_of_names_in_a_statement():
     with tempfile.TemporaryDirectory() as temp:
         connection = store.connect(stored(temp), write=False)
-        assert connection.execute("select fold('\u0416Stra\u00dfe'), fold(null), fold(7)").fetchone() == ("\u0436strasse", None, 7)
+        assert connection.execute("select folded('\u0416Stra\u00dfe'), folded(null), folded('')").fetchone() == ("\u0436stra\u00dfe", None, "")
         connection.close()
 
 
@@ -345,13 +376,34 @@ def test_the_facts():
             assert found.bindings() == found.bindings(status) == [Binding(STATES, "UsrStatus", 1)] and found.bindings(ORDER) == []
             assert found.dependents(status) == found.dependents(NodeId("", "Schemas", "USRSTATUS")) == [Dependent(ORDER, "object", edge), Dependent(layer, "object", edge)]
             assert found.referrers(status) == [Referrer(ORDER, "object"), Referrer(STATES, "data"), Referrer(layer, "object")] and found.referrers(ORDER) == [Referrer(code, "csharp")]
-            assert found.referrer_counts() == {"UsrStatus": 3, "UsrOrder": 1} and found.unreadable() == {BROKEN: "?"}
+            assert found.referrer_counts() == {"usrstatus": 3, "usrorder": 1} and found.unreadable() == {BROKEN: "?"}
             assert found.files_of("csharp") == [ItemFiles(code, "csharp", [code.name])]
             assert [(node, len(paths)) for node, _, paths in found.files_of()] == [(BROKEN, 1), (ORDER, 1), (STATES, 1), (code, 1), (layer, 2)]
         with opened(path, "UsrNext", "UsrPkg") as found:
             assert [fact.node for fact in found.objects()] == [layer, ORDER]
             found.save("UsrPkg", HEAD, ENTRIES | {NodeId("UsrPkg", "Data", "UsrBad"): {"schema": "UsrStatus", "error": "x", "files": {"Data/UsrBad/data.json": [1, 1]}}})
             assert [binding.node for binding in found.bindings()] == [STATES]  # one that cannot be read has no rows to tell
+
+
+def test_a_name_is_one_whatever_its_spelling():
+    """Asked in any case, Latin or Cyrillic. One item that names an object in two ways is one user of it; two bindings whose names differ by case are two items."""
+    for name, other, upper in (("UsrStatus", "usrstatus", "USRSTATUS"), ("\u0423\u0441\u0440\u0412\u0438\u0434", "\u0443\u0441\u0440\u0432\u0438\u0434", "\u0423\u0421\u0420\u0412\u0418\u0414")):
+        status, script, first, second = NodeId("UsrPkg", "Schemas", name), NodeId("UsrPkg", "SqlScripts", other), NodeId("UsrPkg", "Data", "UsrRows"), NodeId("UsrPkg", "Data", "usrrows")
+        edge = {"kind": "object", "name": other, "via": "lookup", "ref": "uid", "uid": "u2"}
+        entries = {status: ENTRIES[ORDER] | {"refs": [], "deps": [], "files": {"Schemas/a.json": [1, 1]}}, script: SQL | {"refs": [], "deps": []}, ORDER: ENTRIES[ORDER] | {"refs": sorted((name, other)), "deps": [edge]},
+                   first: ENTRIES[STATES] | {"schema": other, "refs": [name], "files": {"Data/a.json": [1, 1]}}, second: ENTRIES[STATES] | {"schema": name, "files": {"Data/b.json": [1, 1]}},
+                   STATES: ENTRIES[STATES] | {"schema": None}}
+        with tempfile.TemporaryDirectory() as temp, opened(stored(temp, entries=entries)) as found:
+            for asked in (name, other, upper):
+                node = NodeId("", "Schemas", asked)
+                assert [item for item, _ in found.named(asked)] == sorted((status, script), key=lambda item: item.name), asked
+                assert [binding.node for binding in found.bindings(node)] == [first, second] and [binding.schema for binding in found.bindings(node)] == [other, name], asked
+                assert [(user.node, user.edge.to_name) for user in found.dependents(node)] == [(ORDER, other)], asked
+                assert found.referrers(node) == [Referrer(ORDER, "object"), Referrer(first, "data"), Referrer(second, "data")], asked
+            assert found.referrer_counts() == {other: 3} and len(rows(found.path, "select * from refs")) == 5  # the rows keep both spellings
+            found.save_platform({}, [("CrtBase", name, "Caption", "en-US", "Kind")])
+            found.save_site("dev", "2026-12-27T00:00:00Z", [], [SiteSchema(name, "aa", "object", "UsrFarPkg", None)])
+            assert all(found.platform_caption(asked, "Caption", "en-US") == "Kind" and [hit.schema.name for hit in found.on_sites(asked)] == [name] for asked in (name, other, upper))
 
 
 # ---------- the passes ----------
@@ -394,7 +446,7 @@ def test_what_a_site_brought():
 def test_the_size_of_a_store():
     with tempfile.TemporaryDirectory() as temp, opened(stored(temp)) as found:
         size = found.statistics()
-        assert (size.format, size.own_format, size.fts5, size.platform, size.packages) == ("5", "5", store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
+        assert (size.format, size.own_format, size.fts5, size.platform, size.packages) == ("6", "6", store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
         assert size.kilobytes > 1 and size.rows == {"packages": 1, "nodes": 3, "files": 3, "edges": 1, "refs": 2, "captions": 4, "platform_captions": 0, "site_columns": 0, "site_schemas": 0}
 
 

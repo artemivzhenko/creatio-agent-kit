@@ -622,6 +622,43 @@ def test_an_object_and_a_script_of_one_name():
         assert "removed: UsrOrder" in index_workspace(ws) and find_schema(ws, "UsrOrder", 0).splitlines() == alone
 
 
+def test_a_name_in_two_spellings():
+    """A binding, a child and a script name an object otherwise than it spells itself, and a script of another package has its name: one name. Who names it twice counts once."""
+    for latin, kind, other, child in ((True, "UsrKind", "usrkind", "UsrSubKind"), (False, "\u0423\u0441\u0440\u0412\u0438\u0434", "\u0443\u0441\u0440\u0432\u0438\u0434", "\u0423\u0441\u0440\u041f\u043e\u0434\u0432\u0438\u0434")):
+        with workspace(UsrPkg=PAGES, UsrFar=SCRIPTS) as ws:
+            package, far = ws / "packages/UsrPkg", ws / "packages/UsrFar"
+            for number, name, parent in ((1, kind, {"UId": "11ab4bcb-9b23-4b6d-9c86-520fae925d75", "Name": "BaseLookup"}), (2, child, {"UId": "5d2a1c3e-0000-4000-8000-000000000001", "Name": other})):
+                says = {"UId": f"5d2a1c3e-0000-4000-8000-00000000000{number}", "Name": name, "ManagerName": "EntitySchemaManager", "Parent": parent}
+                write(package / "Schemas" / name / "descriptor.json", json.dumps({"Descriptor": says}))
+                write(package / "Schemas" / name / "metadata.json", '{"MetaData": {"Schema": {}}}')
+            columns = [{"ColumnUId": "5d2a1c3e-0000-4000-8000-000000000009", "ColumnName": "Name", "IsKey": True}]
+            bind(package, "UsrKinds", {"Name": "UsrKinds", "Schema": {"Name": other}, "Columns": columns}, data=[{"Row": [{"ColumnName": "Name", "Value": kind}]}])
+            write(far / "SqlScripts/UsrView/descriptor.json", '{"SqlScript": {"UId": "5d2a1c3e-0000-4000-8000-000000000003", "Name": "UsrView", "DBEngineType": 2}}')
+            write(far / "SqlScripts/UsrView/UsrView.sql", f"select 1 from {kind} union select 2 from {other};")
+            index_workspace(ws)
+
+            def block(said):
+                assert said.startswith(f"{kind}  object in UsrPkg"), said
+                return dict(line.strip().split(": ", 1) for line in said.splitlines() if line.startswith(("  bindings: ", "  dependents: ", "  used by: ")))
+
+            uses = {"bindings": "Data/UsrKinds (1 rows, UsrPkg)", "dependents": f"data Data/UsrKinds (binds); object {child} (parent); sql UsrView, UsrFar (table)",
+                    "used by": f"{'UsrView (sql, UsrFar), ' * latin}{child} (object), UsrKinds (data)"}  # a text is searched for UIds and Latin names; the child says the UId
+            assert all(block(find_schema(ws, asked)) == uses for asked in (kind, other, kind.upper())), block(find_schema(ws, kind))
+            said = {line.split()[0]: line for line in lookups(ws, 0).splitlines()[1:]}
+            assert said[kind].endswith(f"bindings: Data/UsrKinds (1 rows)  used by {2 + latin}") and f"parent {other} -> BaseLookup" in said[child] and "not" not in said, said
+
+            write(far / "SqlScripts" / other / "descriptor.json", json.dumps({"SqlScript": {"UId": "5d2a1c3e-0000-4000-8000-000000000004", "Name": other, "DBEngineType": 2}}))
+            write(far / "SqlScripts" / other / "x.sql", "select 1;")
+            said = find_schema(ws, kind).splitlines()  # now the names of the workspace spell it as the script does: nobody is lost, and the object is no user of itself
+            assert said[0].startswith(f"{kind} and {other} are one name, of a schema and an SQL script. ")
+            assert [line.split("  ")[:2] for line in said[1:] if not line.startswith(" ")] == [[other, "sql in UsrPkg"], [kind, "object in UsrPkg"]], said
+
+            def users(line):  # each block names the packages of the others
+                return set(re.split("[;,] ", re.sub(", Usr(Pkg|Far)", "", line)))
+
+            assert all([users(line) for line in said if line.startswith(f"  {title}: ")] == [users(f"  {title}: {named}")] * 2 for title, named in uses.items()), said
+
+
 def test_a_name_that_begins_another_one():
     """On purpose: a folder of resources that two items claim ends the refresh of the current tree."""
     with workspace(UsrPkg=PAGES) as ws:

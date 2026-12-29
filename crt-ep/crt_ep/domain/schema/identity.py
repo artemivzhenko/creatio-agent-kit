@@ -12,6 +12,8 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from .names import folded
+
 _UID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
@@ -55,7 +57,7 @@ def logical_uid(schema: Identity) -> str:
 
 
 def matches(schema: Identity, typed: str) -> bool:
-    return typed.lower() in (schema.name.lower(), schema.uid.lower(), logical_uid(schema))
+    return folded(typed) in (folded(schema.name), schema.uid.lower(), logical_uid(schema))
 
 
 def resolve(wanted: str, schemas: Iterable[Identity], manager: str | None = None) -> list[str]:
@@ -64,12 +66,12 @@ def resolve(wanted: str, schemas: Iterable[Identity], manager: str | None = None
 
 
 def with_descendants(names: frozenset[str], schemas: Iterable[Identity]) -> frozenset[str]:
-    """`names` (lower case) and every object that inherits from one of them, at any depth. A parent is found by UId, because it may be renamed,
+    """`names` (as `folded` has them) and every object that inherits from one of them, at any depth. A parent is found by UId, because it may be renamed,
     or by name, because it may be gone."""
     objects = [schema for schema in schemas if schema.manager == "EntitySchemaManager"]
     found, size = set(names), -1
     while size != len(found):
         size = len(found)
-        uids = {uid for schema in objects if schema.name.lower() in found for uid in (schema.uid.lower(), logical_uid(schema))}
-        found |= {schema.name.lower() for schema in objects if schema.parent and (schema.parent.uid.lower() in uids or schema.parent.name.lower() in found)}
+        uids = {uid for schema in objects if folded(schema.name) in found for uid in (schema.uid.lower(), logical_uid(schema))}
+        found |= {folded(schema.name) for schema in objects if schema.parent and (schema.parent.uid.lower() in uids or folded(schema.parent.name) in found)}
     return frozenset(found)
