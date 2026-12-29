@@ -18,9 +18,9 @@ REQUIRED = ("UId", "Name")  # what every descriptor says, of a schema, a script 
 
 
 def identity_of(descriptor: dict) -> Identity:
-    parent = descriptor.get("Parent") or {}
-    return Identity(descriptor["UId"], descriptor["Name"], descriptor.get("ManagerName"),
-                    Reference(parent["UId"], parent.get("Name", "")) if parent.get("UId") else None, bool(descriptor.get("ExtendParent")))
+    said = descriptor.get("Parent") or {}
+    parent = Reference(said.get("UId") or "", said.get("Name") or "")
+    return Identity(descriptor["UId"], descriptor["Name"], descriptor.get("ManagerName"), parent if parent.uid or parent.name else None, bool(descriptor.get("ExtendParent")))
 
 
 @dataclass

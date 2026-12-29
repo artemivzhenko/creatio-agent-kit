@@ -1,4 +1,4 @@
-# frozen: ported to crt_ep/infrastructure/index/index.py on 2026-12-27
+# frozen: ported to crt_ep/application/index/, crt_ep/infrastructure/files/{scan,workspace,project}.py, crt_ep/interfaces/{index,text/index}.py on 2026-12-27
 """The package index: the project's knowledge-base file, one SQLite store per workspace (store.py).
 
 For every schema, SQL script and data binding it stores the kind, caption, summary line, the

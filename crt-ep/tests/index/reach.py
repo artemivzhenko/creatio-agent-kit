@@ -27,8 +27,12 @@ if str(ROOT) not in sys.path:
 if str(TOOLS) not in sys.path:
     sys.path.append(str(TOOLS))
 
-from crt_ep.infrastructure.index import index, store  # noqa: E402
+from crt_ep.application.index import plan  # noqa: E402
+from crt_ep.domain.schema.identity import NodeId, key_of  # noqa: E402
+from crt_ep.infrastructure.files.workspace import Workspace  # noqa: E402
+from crt_ep.infrastructure.index import store  # noqa: E402
 from crt_ep.infrastructure.legacy import kinds  # noqa: E402
+from crt_ep.interfaces import index as door  # noqa: E402
 
 TABLES = ("packages", "nodes", "files", "edges", "refs", "captions")
 _THIS = Path(__file__).resolve()
@@ -180,56 +184,50 @@ def refresh_workspace(workspace: Path, *, project: Path | None = None, rebuild: 
     with _glob_order(glob_folder, glob_order):
         try:
             if project is not None or rebuild:
-                text = index.index_workspace(ws_path, kinds, kinds, rebuild=rebuild,
-                                             project=str(project) if project else None)
+                text = door.index_workspace(ws_path, rebuild=rebuild, project=str(project) if project else None)
                 return {"ok": True, "text": text}
-            ws = index.Indexed(ws_path, kinds)
-            stale = list(ws.stale)
-            if ws.con is not None:
-                ws.con.close()
-                ws.con = None
-            return {"ok": True, "stale": stale}
+            with door.refreshed(ws_path) as (_, done, _):
+                return {"ok": True, "stale": [done.stale] if done.stale else []}
         except FileNotFoundError as exc:
             return {"ok": False, "error": f"FileNotFoundError: {_strip_workspace_path(str(exc), ws_path)}"}
 
 
-def refresh_package(package: Path, *, rebuild: bool = False, platform: str | None = None,
-                    glob_folder: str | None = None, glob_order: str | None = None) -> dict:
-    """Refresh one package directly via PackageIndex."""
-    pkg = Path(package)
+def _refresh_alone(package: Path, rebuild: bool = False) -> dict:
+    """What changed in one package, the first twenty names of each sort. It is a workspace of one: there is no other way in. A store that refuses is an
+    error here."""
+    said = door.index_workspace(package, rebuild=rebuild).splitlines()
+    named = {title: names.partition(" ... +")[0].split(", ") for title, colon, names in (line.strip().partition(": ") for line in said if line.startswith("    "))}
+    return {title: named.get(title, []) for title in ("added", "changed", "removed")}
+
+
+def refresh_package(package: Path, *, rebuild: bool = False, glob_folder: str | None = None, glob_order: str | None = None) -> dict:
+    """Refresh one package alone."""
     with _glob_order(glob_folder, glob_order):
-        idx = index.PackageIndex(pkg, kinds, platform=platform)
-        changes = idx.refresh(rebuild=rebuild)
-        return {"ok": True, "changes": changes}
+        return {"ok": True, "changes": _refresh_alone(Path(package), rebuild)}
 
 
 def package_lines(package: Path, kind: str = "") -> list[str]:
-    """Read `PackageIndex.lines(kind)` from the store without triggering a refresh."""
-    return index.PackageIndex(Path(package), kinds).lines(kind)
+    """The lines of a package."""
+    return door.package_lines(package, kind).splitlines()
 
 
 def dependents(workspace: Path, name: str) -> list[list]:
-    """Ordered `Indexed.dependents(name)` as plain JSON-friendly lists."""
-    ws = index.Indexed(Path(workspace), kinds)
-    try:
-        return [[pkg, kind, node, edge.as_dict()] for pkg, kind, node, edge in ws.dependents(name)]
-    finally:
-        if ws.con is not None:
-            ws.con.close()
-            ws.con = None
+    """The ordered dependents of `name` as plain JSON-friendly lists."""
+    with door.refreshed(Path(workspace)) as (_, done, _):
+        return [[user.node.package, user.kind, key_of(user.node), user.edge.as_dict()] for user in done.store.dependents(NodeId("", "Schemas", name))]
 
 
 def find_schema(workspace: Path, name: str) -> str:
     """Call `find_schema` on `workspace`."""
     try:
-        return _strip_workspace_path(index.find_schema(Path(workspace), kinds, name), Path(workspace))
+        return _strip_workspace_path(door.find_schema(Path(workspace), name), Path(workspace))
     except FileNotFoundError as exc:
         return f"FileNotFoundError: {_strip_workspace_path(str(exc), Path(workspace))}"
 
 
 def index_format() -> int:
     """Current `INDEX_FORMAT` integer."""
-    return index.INDEX_FORMAT
+    return plan.INDEX_FORMAT
 
 
 def _sha256_lf(path: Path) -> str:
@@ -289,7 +287,10 @@ def versioned_sources() -> dict[str, dict[str, str]]:
             cs / "text.py",
             cs / "usertask" / "__init__.py",
             cs / "usertask" / "schema.py",
+            ep / "application" / "index" / "build.py",
+            ep / "application" / "ports" / "files.py",
             ep / "application" / "ports" / "kinds.py",
+            ep / "application" / "ports" / "store.py",
             ep / "domain" / "csharp" / "outline.py",
             ep / "domain" / "schema" / "references.py",
             ep / "infrastructure" / "files" / "csharp.py",
@@ -302,10 +303,21 @@ def versioned_sources() -> dict[str, dict[str, str]]:
             cs / "entity" / "hierarchy.py",
             cs / "entity" / "schema.py",
             cs / "workspace.py",
+            ep / "application" / "index" / "coordinator.py",
+            ep / "application" / "index" / "plan.py",
+            ep / "application" / "index" / "symbols.py",
+            ep / "domain" / "package" / "model.py",
+            ep / "domain" / "schema" / "identity.py",
+            ep / "domain" / "schema" / "model.py",
+            ep / "infrastructure" / "files" / "formats.py",
+            ep / "infrastructure" / "files" / "project.py",
+            ep / "infrastructure" / "files" / "scan.py",
+            ep / "infrastructure" / "files" / "store.py",
             ep / "infrastructure" / "files" / "workspace.py",
-            ep / "infrastructure" / "index" / "index.py",
-            ep / "infrastructure" / "index" / "platform.py",
             ep / "infrastructure" / "index" / "store.py",
+            ep / "infrastructure" / "index" / "tables.py",
+            ep / "infrastructure" / "site" / "installation.py",
+            ep / "interfaces" / "index.py",  # it hands in the culture of the project
         ]),
         "stock_catalogue": sorted([
             cs / "entity" / "catalog.py",
@@ -403,7 +415,7 @@ class _ConnProxy:
 
 @contextmanager
 def patch_mid_write_crash(boundary: str = "before_commit"):
-    """Crash the first write transaction inside `save_package` when it reaches `boundary` (statement prefix or `before_commit`)."""
+    """Crash the first write transaction inside `save` when it reaches `boundary` (statement prefix or `before_commit`)."""
     real_connect = store.connect
     state = {"fired": 0, "boundary": boundary}
 
@@ -428,85 +440,85 @@ def patch_mid_write_crash(boundary: str = "before_commit"):
 
 @contextmanager
 def patch_between_packages_crash(after_saves: int = 1):
-    """Allow `after_saves` calls to `save_package`, then raise `InjectedStopError` before saving the next package."""
-    real_save = store.save_package
+    """Allow `after_saves` calls to `save`, then raise `InjectedStopError` before saving the next package."""
+    real_save = store.SqliteStore.save
     state = {"saves": 0, "crashed": False}
 
-    def hooked(path: Path, folder: str, data: dict) -> None:
+    def hooked(self, package: str, *given) -> None:
         if state["saves"] >= after_saves:
             state["crashed"] = True
-            raise InjectedStopError(f"injected crash before saving {folder}")
-        real_save(path, folder, data)
+            raise InjectedStopError(f"injected crash before saving {package}")
+        real_save(self, package, *given)
         state["saves"] += 1
 
-    store.save_package = hooked
+    store.SqliteStore.save = hooked
     try:
         yield state
     finally:
-        store.save_package = real_save
+        store.SqliteStore.save = real_save
 
 
 @contextmanager
 def patch_save_locked(main_db: Path, message: str = "database is locked"):
     """Fail saves to `main_db` with `sqlite3.OperationalError`, counting refusals and letting scratch-store saves proceed."""
-    real_save = store.save_package
+    real_save = store.SqliteStore.save
     target = Path(main_db).resolve()
     state = {"refused": 0}
 
-    def hooked(path: Path, folder: str, data: dict) -> None:
-        if Path(path).resolve() == target:
+    def hooked(self, *given) -> None:
+        if self.path.resolve() == target:
             state["refused"] += 1
             raise sqlite3.OperationalError(message)
-        real_save(path, folder, data)
+        real_save(self, *given)
 
-    store.save_package = hooked
+    store.SqliteStore.save = hooked
     try:
         yield state
     finally:
-        store.save_package = real_save
+        store.SqliteStore.save = real_save
 
 
 @contextmanager
 def patch_before_ack(pkg_name: str, callback: Callable[[], None]):
-    """Run `callback` right before `forget_touched` clears pending names for `pkg_name` (M12)."""
-    real_forget = store.forget_touched
+    """Run `callback` right before `acknowledge` clears pending names for `pkg_name` (M12)."""
+    real_forget = store.SqliteStore.acknowledge
     state = {"fired": 0}
 
-    def hooked(path: Path, folder: str, names: frozenset[str]) -> None:
-        if not state["fired"] and folder == pkg_name:
+    def hooked(self, package: str, names: frozenset[str]) -> None:
+        if not state["fired"] and package == pkg_name:
             state["fired"] += 1
             callback()
-        real_forget(path, folder, names)
+        real_forget(self, package, names)
 
-    store.forget_touched = hooked
+    store.SqliteStore.acknowledge = hooked
     try:
         yield state
     finally:
-        store.forget_touched = real_forget
+        store.SqliteStore.acknowledge = real_forget
 
 
 @contextmanager
 def patch_on_build_item(target_name: str, callback: Callable[[], None]):
     """Run `callback` once right before `kinds.build_item` reads `target_name`."""
-    real_build = kinds.build_item
+    real_build = kinds.CurrentKinds.build_item
     state = {"fired": 0}
 
-    def hooked(package: str, name: str, *args, **kwargs):
-        if not state["fired"] and name == target_name:
+    def hooked(self, node: NodeId, *args, **kwargs):
+        if not state["fired"] and node.name == target_name:
             state["fired"] += 1
             callback()
-        return real_build(package, name, *args, **kwargs)
+        return real_build(self, node, *args, **kwargs)
 
-    kinds.build_item = hooked
+    kinds.CurrentKinds.build_item = hooked
     try:
         yield state
     finally:
-        kinds.build_item = real_build
+        kinds.CurrentKinds.build_item = real_build
 
 
 @contextmanager
 def patch_mid_write_pause(boundary: str, started: threading.Event, release: threading.Event):
-    """Pause the writer inside `save_package` at `boundary` until `release` is set; records wait result."""
+    """Pause the writer inside `save` at `boundary` until `release` is set; records wait result."""
     real_connect = store.connect
     state = {"fired": 0, "released": False}
 
@@ -531,13 +543,13 @@ def patch_mid_write_pause(boundary: str, started: threading.Event, release: thre
 
 
 class PackageHandle:
-    """Thin handle over one `PackageIndex` instance so tests can retry refresh on the same object."""
+    """One package, so that a test can refresh it again after a refusal. Nothing of a refused refresh is kept any more."""
 
     def __init__(self, package: Path):
-        self._idx = index.PackageIndex(Path(package), kinds)
+        self._package = Path(package)
 
     def refresh(self, rebuild: bool = False) -> dict:
-        return self._idx.refresh(rebuild=rebuild)
+        return _refresh_alone(self._package, rebuild=rebuild)
 
 
 def open_package_handle(package: Path) -> PackageHandle:
@@ -546,7 +558,7 @@ def open_package_handle(package: Path) -> PackageHandle:
 
 
 def run_killed_mid_write(workspace: Path, boundary: str = "before_commit", *, inject: bool = True) -> dict:
-    """Spawn a child process that enters `save_package`, acknowledges `boundary`, and hard-exits via `os._exit(99)`."""
+    """Spawn a child process that enters `save`, acknowledges `boundary`, and hard-exits via `os._exit(99)`."""
     cmd = [sys.executable, str(_THIS), "--kill-mid-write", str(Path(workspace).resolve()), boundary, "1" if inject else "0"]
     done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=_subprocess_env(), timeout=30)
     return {
@@ -564,7 +576,7 @@ def is_wal_pragma(sql: str | None) -> bool:
 
 def run_locked_new_store(workspace: Path, pkg_name: str, *, hold_lock: bool = True) -> dict:
     """Deterministically hold a RESERVED lock (`BEGIN IMMEDIATE`) right before `pragma journal_mode = wal` on a brand-new
-    store during `PackageIndex.refresh()`. Proves the lock was held at the WAL pragma even when nothing fails, and binds
+    store during a refresh. Proves the lock was held at the WAL pragma even when nothing fails, and binds
     `failed_sql` strictly to the escaping exception."""
     db = store_path(workspace)
     holder: list[sqlite3.Connection] = []
@@ -620,7 +632,7 @@ def run_locked_new_store(workspace: Path, pkg_name: str, *, hold_lock: bool = Tr
     store.sqlite3 = _SqliteProxy()
     try:
         try:
-            index.PackageIndex(Path(workspace) / "packages" / pkg_name, kinds).refresh()
+            _refresh_alone(Path(workspace) / "packages" / pkg_name)
         except Exception as exc:  # noqa: BLE001 - capture exact escaping error and its own SQL statement
             info["error"] = f"{type(exc).__name__}: {exc}"
             info["failed_sql"] = exc_sql.get(id(exc))
@@ -636,7 +648,7 @@ def run_locked_new_store(workspace: Path, pkg_name: str, *, hold_lock: bool = Tr
 
 
 def spawn_barrier_refresh(workspace: Path, *, inject: bool = True) -> tuple[subprocess.Popen, bool]:
-    """Start a child process that pauses INSIDE `PackageIndex.refresh()` (at `save_package`) and emits `inside` before waiting for `go`."""
+    """Start a child process that pauses INSIDE a refresh (at `save`) and emits `inside` before waiting for `go`."""
     proc = subprocess.Popen(
         [sys.executable, str(_THIS), "--barrier", str(Path(workspace).resolve()), "1" if inject else "0"],
         stdin=subprocess.PIPE,
@@ -667,7 +679,6 @@ def dispatch(req: dict) -> dict:
         return refresh_package(
             Path(req["package"]),
             rebuild=bool(req.get("rebuild")),
-            platform=req.get("platform"),
             glob_folder=req.get("glob_folder"),
             glob_order=req.get("glob_order"),
         )
@@ -825,9 +836,9 @@ def _handle_rebuild(root: Path, slot: int, req: dict, write_lock: threading.Lock
         out = {"id": req["id"], "exception": f"{type(exc).__name__}: {exc}"}
     finally:
         pkgs = copy_ws / "packages"
-        if pkgs.is_dir():
-            index.Workspace.forget(pkgs)
-            kinds.forget(str(pkgs))
+        if any(pkgs.glob("*/descriptor.json")):  # each copy has a folder of its own: what stays of one without a package is never asked again
+            Workspace(pkgs).forget()
+            kinds.CurrentKinds(copy_ws, pkgs).forget()
     with write_lock:
         sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
         sys.stdout.flush()
@@ -872,23 +883,23 @@ def main(argv: list[str]) -> int:
         ws = Path(argv[1])
         inject = argv[2] == "1"
         if inject:
-            real_save = store.save_package
+            real_save = store.SqliteStore.save
             paused = False
 
-            def pause_inside(path: Path, folder: str, data: dict) -> None:
+            def pause_inside(self, *given) -> None:
                 nonlocal paused
                 if not paused:
                     paused = True
                     sys.stdout.write("inside\n")
                     sys.stdout.flush()
                     sys.stdin.readline()
-                real_save(path, folder, data)
+                real_save(self, *given)
 
-            store.save_package = pause_inside
+            store.SqliteStore.save = pause_inside
             try:
                 res = refresh_workspace(ws)
             finally:
-                store.save_package = real_save
+                store.SqliteStore.save = real_save
         else:
             res = refresh_workspace(ws)
         sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")

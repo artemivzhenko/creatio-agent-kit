@@ -10,7 +10,7 @@ def package(name: str, *needs: str) -> Package:
 def test_a_package_and_what_it_depends_on():
     usr = package("UsrB", "UsrA")
     assert (usr.uid, usr.name, usr.depends_on) == ("uid-UsrB", "UsrB", (Reference("UID-UsrA", "UsrA"),))
-    assert Package({"UId": "u", "Name": "UsrC"}).depends_on == ()
+    assert Package({"UId": "u", "Name": "UsrC"}).depends_on == () and usr.version is None and Package({"PackageVersion": "1.2"}).version == "1.2"
     half = Package({"UId": "u", "Name": "UsrC", "DependsOn": [{"Name": "UsrA"}, {"UId": None, "Name": "UsrB"}]})
     assert half.depends_on == (Reference("", "UsrA"), Reference("", "UsrB"))
     assert find_cycles([half]) == []

@@ -1,86 +1,30 @@
-"""The package index on disk: one SQLite file per workspace (S26-T01), stdlib `sqlite3`.
+"""The store of the index: one SQLite file for a workspace, `application/ports/store.py` made real. Every SQL text over it is here.
 
-    <workspace>/.creatio-index/crt-ep.sqlite       (next to the package when it is not in a clio workspace)
-
-`PackageIndex` keeps its dict (`format`, `registry`, `package`, ..., `schemas`, `data`); this module only stores and
-loads it: `save_package(path, folder, data)` writes one package in one transaction, `load_package(path, folder)`
-gives the same dict back. The tables:
-
-    meta      (key, value)                              format of the store
-    packages  (name, uid, version, depends_on, culture, cultures, refreshed_at, unreadable, head)
-    nodes     (package, kind, name, uid, caption, summary, parent, entry)   one per schema; a binding is `Data/<name>`,
-                                                                           its object the parent
-    files     (package, node, path, size, mtime)
-    edges     (package, node, to_kind, to_name, to_uid, via, ref, detail)  the typed deps of an entry
-    refs      (package, node, to_name)                  the names an entry's text refers to; a binding refers to its object
-    captions  FTS5 (package, node, kind, key, culture, text)               what `resolve` searches: the schema's own
-              caption, its columns', elements', parameters', rules' captions, a binding's lookup values (key = the value)
-
-The tables the S31 passes fill (S26-T03; the rows are theirs, a package refresh never touches them):
-
-    platform_captions (package, schema, key, culture, text)   the captions of the local platform install (S31-T09);
-                                                              `meta.platform_version` is that install's version
-    site_columns (env, at, package_of_object, object, name, type, package, caption, missing)
-                                                              columns the site's table has and the workspace does not
-                                                              define (S31-T10); a table missing on the site is one row
-                                                              with `missing` = 1 and no name
-    site_schemas (env, at, name, uid, kind, package, caption) schemas of the workspace's prefixes on the site that no
-                                                              workspace package defines (S31-T11)
-
-`at` is the ISO time of the pass: a pass replaces the rows of its env.
-
-`entry` is the builders' dict as JSON, unchanged; `head` the package fields that are not entries; the other columns
-are extracted from them at save time, for the workspace queries (S26-T02). It is a cache of the files: delete it and
-the next call rebuilds it. WAL and a 5 s busy timeout let two sessions share a workspace: a second writer waits, a
-reader sees the last committed package. Without FTS5 `captions` is a plain table and `fts` is False (MATCH falls
-back to LIKE in the readers). Every connection has `fold(text)` (Python's casefold): `resolve` matches inside words and
-in any script, which neither MATCH nor LIKE does.
+It is a cache of the files: delete it and the next call makes it again. WAL and a 5 s busy timeout let two sessions share a workspace: a second
+writer waits, a reader sees the last committed package. Every connection has `fold(text)` (Python's casefold): a search matches inside words and in
+any script, which neither MATCH nor LIKE does.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
+import tempfile
+from collections.abc import Iterable
 from pathlib import Path
+
+from crt_ep.application.ports.files import Stats
+from crt_ep.application.ports.site import SiteColumn, SiteSchema
+from crt_ep.application.ports.store import Binding, Dependent, Entry, Head, ItemFiles, ObjectFact, Referrer, SiteHit, Statistics
+from crt_ep.domain.schema.identity import NodeId, key_of, node_of
+from crt_ep.domain.schema.references import SchemaEdge
+
+from .tables import CAPTIONS_FTS, CAPTIONS_PLAIN, DDL, STORE_FORMAT, TABLES, kind_of, rows_of
 
 INDEX_DIR = ".creatio-index"
 STORE_NAME = "crt-ep.sqlite"  # not the name of the current tree: two trees that write one file would rebuild it for each other for ever
 LOG_NAME = "crt-ep-errors.log"
-STORE_FORMAT = "4"  # a new table or column bumps it (a fresh package never writes, so never creates it); 3: entries carry their uid, `captions` holds every row `resolve` searches, `refs`, a binding's object as its parent (S26-T02); 4: the S31 tables (S26-T03)
-DDL = (
-    "create table if not exists meta (key text primary key, value text)",
-    "create table if not exists packages (name text primary key, uid text, version text, depends_on text, culture text, "
-    "cultures text, refreshed_at text, unreadable integer, head text)",
-    "create table if not exists nodes (package text, kind text, name text, uid text, caption text, summary text, "
-    "parent text, entry text, primary key (package, name))",
-    "create table if not exists files (package text, node text, path text, size integer, mtime integer, primary key (package, path))",
-    "create table if not exists edges (package text, node text, to_kind text, to_name text, to_uid text, via text, ref text, detail text)",
-    "create index if not exists edges_to_name on edges (to_name collate nocase)",
-    "create index if not exists edges_to_uid on edges (to_uid)",
-    "create index if not exists nodes_name on nodes (name collate nocase)",
-    "create table if not exists refs (package text, node text, to_name text, primary key (package, node, to_name))",
-    "create index if not exists refs_to_name on refs (to_name)",
-    "create table if not exists platform_captions (package text, schema text, key text, culture text, text text)",
-    "create index if not exists platform_captions_schema on platform_captions (schema collate nocase, key)",
-    "create table if not exists site_columns (env text, at text, package_of_object text, object text, name text, type text, "
-    "package text, caption text, missing integer)",
-    "create index if not exists site_columns_object on site_columns (env, object collate nocase)",
-    "create table if not exists site_schemas (env text, at text, name text, uid text, kind text, package text, caption text)",
-    "create index if not exists site_schemas_name on site_schemas (env, name collate nocase)",
-)
-TABLES = ("packages", "nodes", "files", "edges", "refs", "captions", "platform_captions", "site_columns", "site_schemas")
-CAPTIONS_FTS = "create virtual table if not exists captions using fts5(package, node, kind, key, culture, text, tokenize='unicode61')"
-CAPTIONS_PLAIN = "create table if not exists captions (package text, node text, kind text, key text, culture text, text text)"
-CAPTION_GROUPS = (("columns", "column"), ("elements", "element"), ("parameters", "parameter"), ("rules", "rule"))
-CAPTION_KINDS = frozenset({"object", "page", "process", "dcm", "user-task", "rules", "classic"})  # the kinds `resolve` finds by their own caption
-DATA_PREFIX = "Data/"
-
-
-def index_path(package: Path) -> Path:
-    """<workspace>/.creatio-index/crt-ep.sqlite in a clio workspace (one store for every package); next to the package folder otherwise."""
-    package = Path(package)
-    root = package.parent.parent if package.parent.name == "packages" else package.parent
-    return root / INDEX_DIR / STORE_NAME
+NODE = "n.package, n.name, json_extract(n.entry, '$.files')"  # what `_node` takes
 
 
 def has_fts5() -> bool:
@@ -123,177 +67,229 @@ def connect(path: Path, write: bool = True) -> sqlite3.Connection:
     return con
 
 
-def load_head(path: Path, folder: str, con: sqlite3.Connection | None = None) -> tuple[dict, int] | None:
-    """(the package's fields without its entries, how many entries are unreadable), or None when the store has no such
-    package (or no file, or the package was saved by an older store format): what a freshness check needs (S26-T04).
-    `con`: a reader the caller holds for the whole call (one open per call, not three per package)."""
-    if con is None and not path.is_file():
-        return None
-    own = con is None
-    con = con or connect(path, write=False)
-    try:
-        return _head(con, folder)
-    finally:
-        if own:
+def _node(package: str, key: str, files: str) -> NodeId:
+    """`files`: as the entry has them. No column says the collection."""
+    return node_of(package, key, json.loads(files))
+
+
+class SqliteStore:
+    """`packages`: those of the call, in their order; a question sees no other. One reader for the whole call, opened by the first question."""
+
+    refusals = (sqlite3.OperationalError, PermissionError)
+
+    def __init__(self, path: Path, packages: Iterable[str]):
+        self.path, self.place, self.reset = Path(path), str(path), ""
+        self.log = str(self.path.with_name(LOG_NAME))
+        self.rank = {package: at for at, package in enumerate(packages)}
+        self.con: sqlite3.Connection | None = None
+        self.folder: tempfile.TemporaryDirectory | None = None
+
+    @classmethod
+    def throwaway(cls, packages: Iterable[str]) -> SqliteStore:
+        """For one call, in a folder of its own that goes with it."""
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        store = cls(Path(folder.name) / STORE_NAME, packages)
+        store.folder = folder
+        return store
+
+    def close(self) -> None:
+        if self.con is not None:
+            self.con.close()
+        if self.folder is not None:
+            self.folder.cleanup()
+
+    def _reader(self) -> sqlite3.Connection | None:
+        """None when there is no store yet."""
+        if self.con is None and self.path.is_file():
+            self.con = connect(self.path, write=False)
+        return self.con
+
+    def _ask(self, sql: str, **given) -> list[tuple]:
+        """`{pkgs}` is the filter on the packages of the call."""
+        con = self._reader()
+        if con is None:
+            return []
+        return con.execute(sql.replace("{pkgs}", "package in (select value from json_each(:pkgs))"), {"pkgs": json.dumps(list(self.rank)), **given}).fetchall()
+
+    def _ask_first(self, sql: str, **given) -> list[tuple]:
+        """What is asked before anything is trusted. A file that is no store of ours, or a damaged one, is deleted: every package is made anew."""
+        try:
+            return self._ask(sql, **given)
+        except sqlite3.OperationalError:  # locked, or a store with no tables yet (created by a writer that has not committed)
+            return []
+        except sqlite3.DatabaseError as error:
+            self.con.close()  # an open file cannot be deleted
+            self.con, self.reset = None, str(error)
+            self.path.unlink(missing_ok=True)
+            return []
+
+    def _ranked(self, sql: str, **given) -> list[tuple]:
+        """A statement whose first column is the package: in the order of the packages, its own order inside one."""
+        return sorted(self._ask(sql, **given), key=lambda row: self.rank[row[0]])  # stable
+
+    # ---------- the refresh ----------
+
+    def head(self, package: str) -> Head:
+        found = self._ask_first("select head from packages where name = :p", p=package)
+        head = json.loads(found[0][0]) if found else {}
+        return head if head.pop("store", None) == STORE_FORMAT else {}
+
+    def files(self, package: str) -> dict[NodeId, Stats]:
+        nodes: dict[str, Stats] = {name: {} for (name,) in self._ask("select name from nodes where package = :p order by rowid", p=package)}
+        for node, path, size, mtime in self._ask("select node, path, size, mtime from files where package = :p order by rowid", p=package):
+            nodes.setdefault(node, {})[path] = [size, mtime]
+        return {node_of(package, key, files): files for key, files in nodes.items()}
+
+    def entries(self, package: str) -> dict[NodeId, Entry]:
+        found = [(key, json.loads(entry)) for key, entry in self._ask("select name, entry from nodes where package = :p order by kind = 'data', name", p=package)]
+        return {node_of(package, key, entry["files"]): entry for key, entry in found}
+
+    def save(self, package: str, head: Head, entries: dict[NodeId, Entry]) -> None:
+        """Replace one package's rows in one transaction, then write its errors to the log beside the store."""
+        nodes, files, edges, captions, refs = rows_of(package, head.get("culture") or "", entries)
+        con = connect(self.path)
+        try:
+            with con:  # one transaction: a reader sees the old package or the new one, never half
+                for table in ("nodes", "files", "edges", "captions", "refs"):
+                    con.execute(f"delete from {table} where package = ?", (package,))
+                con.execute("insert or replace into packages values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (package, None, head.get("version"), json.dumps(head.get("depends_on") or []), head.get("culture"),
+                             json.dumps(head.get("cultures") or {}), head.get("built"), sum("error" in e for e in entries.values()),
+                             json.dumps({**head, "store": STORE_FORMAT}, ensure_ascii=False)))
+                con.executemany("insert into nodes values (?, ?, ?, ?, ?, ?, ?, ?)", nodes)
+                con.executemany("insert into files values (?, ?, ?, ?, ?)", files)
+                con.executemany("insert into edges values (?, ?, ?, ?, ?, ?, ?, ?)", edges)
+                con.executemany("insert into captions values (?, ?, ?, ?, ?, ?)", captions)
+                con.executemany("insert into refs values (?, ?, ?)", refs)
+        finally:
+            con.close()
+        self._write_down(package, head, entries)
+
+    def _write_down(self, package: str, head: Head, entries: dict[NodeId, Entry]) -> None:
+        """`<built>\t<package>\t<kind>\t<item>\t<error>` a line: the file a person reads to see what the parsers choke on."""
+        lines = []
+        for node, entry in entries.items():
+            lines += [f"{head['built']}\t{package}\t{what}\t{key_of(node)}\t{entry[field]}"
+                      for field, what in (("error", kind_of(node, entry)), ("deps_error", "deps"), ("captions_error", "captions")) if entry.get(field)]
+        if lines:
+            try:
+                with open(self.log, "a", encoding="utf-8") as file:
+                    file.write("\n".join(lines) + "\n")
+            except OSError:  # a read-only checkout: the entries still carry the errors
+                pass
+
+    def acknowledge(self, package: str, names: frozenset[str]) -> None:
+        """A name another process added meanwhile stays. A store that cannot be written keeps them all: the next call tells the others again."""
+        try:
+            con = connect(self.path)
+        except (OSError, sqlite3.OperationalError):
+            return
+        try:
+            with con:
+                con.execute("begin immediate")
+                row = con.execute("select head from packages where name = ?", (package,)).fetchone()
+                head = json.loads(row[0]) if row else {}
+                left = sorted(set(head.pop("touched", ())) - names)
+                if row:
+                    con.execute("update packages set head = ? where name = ?", (json.dumps(head | ({"touched": left} if left else {}), ensure_ascii=False), package))
+        except sqlite3.OperationalError:
+            pass
+        finally:
             con.close()
 
+    # ---------- the questions ----------
 
-def _head(con: sqlite3.Connection, folder: str) -> tuple[dict, int] | None:
-    try:
-        row = con.execute("select head, unreadable from packages where name = ?", (folder,)).fetchone()
-    except sqlite3.OperationalError:  # a store with no tables yet (created by a writer that has not committed)
-        return None
-    if row is None:
-        return None
-    head = json.loads(row[0])
-    if head.pop("store", None) != STORE_FORMAT:  # saved by an older store: the package is rebuilt from disk
-        return None
-    return head, row[1] or 0
+    def named(self, name: str) -> list[tuple[NodeId, Entry]]:
+        found = self._ranked(f"select {NODE}, n.entry from nodes n where n.{{pkgs}} and n.kind != 'data' and (n.name = :n collate nocase or n.kind = 'csharp') "
+                             "order by n.name", n=name)
+        return [(_node(*node), json.loads(entry)) for *node, entry in found]
 
+    def objects(self) -> list[ObjectFact]:
+        found = self._ranked(f"select {NODE}, n.parent, n.caption, n.summary from nodes n where n.{{pkgs}} and n.kind = 'object' order by n.name")
+        return [ObjectFact(_node(*node), parent, caption or "", summary or "") for *node, parent, caption, summary in found]
 
-def load_files(path: Path, folder: str, con: sqlite3.Connection | None = None) -> dict[str, dict[str, list[int]]]:
-    """{node: {path: [size, mtime]}} of every node of the package, in the order it was saved; a node without files maps
-    to {}. The entries themselves are not read."""
-    own = con is None
-    con = con or connect(path, write=False)
-    try:
-        nodes = {name: {} for (name,) in con.execute("select name from nodes where package = ? order by rowid", (folder,))}
-        for node, rel, size, mtime in con.execute("select node, path, size, mtime from files where package = ? order by rowid", (folder,)):
-            nodes.setdefault(node, {})[rel] = [size, mtime]
-        return nodes
-    finally:
-        if own:
+    def bindings(self, of: NodeId | None = None) -> list[Binding]:
+        found = self._ranked(f"select {NODE}, n.parent, json_extract(n.entry, '$.rows') from nodes n where n.{{pkgs}} and n.kind = 'data' "
+                             "and (:s is null or n.parent = :s) and json_extract(n.entry, '$.error') is null order by n.name", s=of and key_of(of))
+        return [Binding(_node(*node), schema, rows) for *node, schema, rows in found]
+
+    def dependents(self, of: NodeId) -> list[Dependent]:
+        found = self._ranked(f"select {NODE}, n.kind, e.to_kind, e.to_name, e.to_uid, e.via, e.ref, e.detail from edges e "
+                             "join nodes n on n.package = e.package and n.name = e.node where e.{pkgs} and e.to_name = :n collate nocase", n=key_of(of))
+        return [Dependent(_node(*node), kind, SchemaEdge(to_kind, name, uid, via, ref or "uid", tuple(json.loads(detail)) if detail else ()))
+                for *node, kind, to_kind, name, uid, via, ref, detail in found]
+
+    def referrers(self, of: NodeId) -> list[Referrer]:
+        found = self._ranked(f"select {NODE}, n.kind from refs r join nodes n on n.package = r.package and n.name = r.node "
+                             "where r.{pkgs} and r.to_name = :n order by n.kind = 'data', n.name", n=key_of(of))
+        return [Referrer(_node(*node), kind) for *node, kind in found]
+
+    def referrer_counts(self) -> dict[str, int]:
+        return dict(self._ask("select to_name, count(*) from refs where {pkgs} group by to_name"))
+
+    def unreadable(self) -> dict[NodeId, str]:
+        found = self._ranked(f"select {NODE}, n.kind from nodes n where n.{{pkgs}} and json_extract(n.entry, '$.error') is not null order by n.name")
+        return {_node(*node): kind for *node, kind in found}
+
+    def files_of(self, kind: str = "") -> list[ItemFiles]:
+        found = self._ranked(f"select {NODE}, n.kind from nodes n where n.{{pkgs}} and (:kind = '' or n.kind = :kind) order by n.kind = 'data', n.name", kind=kind)
+        return [ItemFiles(_node(*node), item_kind, list(json.loads(node[2]))) for *node, item_kind in found]
+
+    def on_sites(self, name: str) -> list[SiteHit]:
+        found = self._ask("select env, at, name, uid, kind, package, caption from site_schemas where name = :n collate nocase order by env", n=name)
+        return [SiteHit(environment, at, SiteSchema(*schema)) for environment, at, *schema in found]
+
+    # ---------- the command `index` ----------
+
+    def formats(self) -> tuple[str | None, str]:
+        found = self._ask_first("select value from meta where key = 'format'")
+        return (found[0][0] if found else None), STORE_FORMAT
+
+    def platform(self) -> tuple[dict[str, str], int]:
+        return dict(self._ask("select key, value from meta where key like 'platform%'")), self._ask("select count(*) from platform_captions")[0][0]
+
+    def save_platform(self, said: dict[str, str], rows: Iterable[tuple[str, str, str, str, str]]) -> tuple[int, int]:
+        con = connect(self.path)
+        try:
+            con.execute("delete from platform_captions")
+            con.executemany("insert into platform_captions (package, schema, key, culture, text) values (?, ?, ?, ?, ?)", rows)
+            con.executemany("insert or replace into meta (key, value) values (?, ?)", said.items())
+            con.commit()
+            return con.execute("select count(*), count(distinct package) from platform_captions").fetchone()
+        finally:
             con.close()
 
-
-def load_package(path: Path, folder: str, con: sqlite3.Connection | None = None) -> dict | None:
-    """The package dict as `PackageIndex` saved it, or None when the store has no such package (or no file)."""
-    if con is None and not path.is_file():
-        return None
-    own = con is None
-    con = con or connect(path, write=False)
-    try:
-        found = _head(con, folder)
-        if found is None:
+    def platform_caption(self, schema: str, key: str, culture: str) -> str | None:
+        """In `culture`, else en-US."""
+        try:
+            found = self._ask("select text from platform_captions where schema = :s collate nocase and key = :k and culture in (:c, 'en-US') "
+                              "and text != '' order by culture = :c desc, package limit 1", s=schema, k=key, c=culture)
+        except sqlite3.OperationalError:  # a store of an older format: no table yet
             return None
-        data = found[0]
-        schemas, bindings = {}, {}
-        for name, entry in con.execute("select name, entry from nodes where package = ? order by name", (folder,)):
-            if name.startswith(DATA_PREFIX):
-                bindings[name[len(DATA_PREFIX):]] = json.loads(entry)
-            else:
-                schemas[name] = json.loads(entry)
-        data["schemas"], data["data"] = schemas, bindings
-        return data
-    finally:
-        if own:
+        return found[0][0] if found else None
+
+    def save_site(self, environment: str, at: str, columns: list[SiteColumn], schemas: list[SiteSchema]) -> None:
+        """Replace the rows of the environment."""
+        con = connect(self.path)
+        try:
+            con.execute("delete from site_columns where env = ?", (environment,))
+            con.execute("delete from site_schemas where env = ?", (environment,))
+            con.executemany("insert into site_columns (env, at, package_of_object, object, name, type, package, caption, missing) "
+                            "values (?, ?, ?, ?, ?, ?, ?, ?, ?)", [(environment, at, *column, int(column.name is None)) for column in columns])
+            con.executemany("insert into site_schemas (env, at, name, uid, kind, package, caption) values (?, ?, ?, ?, ?, ?, ?)",
+                            [(environment, at, *schema) for schema in schemas])
+            if not columns and not schemas:  # the pass is the row with its date: an empty pass keeps one (no object, matches no query)
+                con.execute("insert into site_columns (env, at, missing) values (?, ?, 0)", (environment, at))
+            con.commit()
+        finally:
             con.close()
 
-
-def _rows(folder: str, data: dict):
-    culture = data.get("culture") or ""
-    nodes, files, edges, captions, refs = [], [], [], [], []
-    items = [(n, e) for n, e in data.get("schemas", {}).items()] + [(DATA_PREFIX + n, e) for n, e in data.get("data", {}).items()]
-    for name, e in items:
-        kind = "data" if name.startswith(DATA_PREFIX) else e.get("kind", "?")
-        parent = e.get("schema") if kind == "data" else e.get("parent")  # a binding builds on its object
-        nodes.append((folder, kind, name, e.get("uid"), e.get("caption"), e.get("summary"), parent, json.dumps(e, ensure_ascii=False)))
-        refs += [(folder, name, to) for to in sorted(set(e.get("refs") or []) | ({parent} if kind == "data" and parent else set()))]
-        files += [(folder, name, rel, st[0], st[1]) for rel, st in (e.get("files") or {}).items()]
-        edges += [(folder, name, d.get("kind"), d.get("name"), d.get("uid"), d.get("via"), d.get("ref"),
-                   json.dumps(d["detail"], ensure_ascii=False) if d.get("detail") else None) for d in e.get("deps") or []]
-        if "error" in e:
-            continue
-        if kind in CAPTION_KINDS:  # the rows `resolve` searches, in its order; a row without a caption is found by its name
-            captions.append((folder, name, kind, "", culture, e.get("caption") or ""))
-        for group, ckind in CAPTION_GROUPS:
-            values = e.get(group)
-            if isinstance(values, dict):
-                captions += [(folder, name, ckind, key, culture, text if isinstance(text, str) else "") for key, text in values.items()]
-            elif isinstance(values, list):  # a page's elements: [{"name", "caption"}]
-                captions += [(folder, name, ckind, el["name"], culture, el.get("caption") or "") for el in values if isinstance(el, dict)]
-        if kind == "data":
-            captions += [(folder, name, "lookup", str(k.get("value")), culture, k.get("caption") or "") for k in e.get("keys") or [] if isinstance(k, dict)]
-    return nodes, files, edges, captions, refs
-
-
-def save_package(path: Path, folder: str, data: dict) -> None:
-    """Replace one package's rows in one transaction."""
-    head = {k: v for k, v in data.items() if k not in ("schemas", "data")} | {"store": STORE_FORMAT}
-    nodes, files, edges, captions, refs = _rows(folder, data)
-    unreadable = sum(1 for e in list(data.get("schemas", {}).values()) + list(data.get("data", {}).values()) if "error" in e)
-    con = connect(path)
-    try:
-        with con:  # one transaction: a reader sees the old package or the new one, never half
-            for table in ("nodes", "files", "edges", "captions", "refs"):
-                con.execute(f"delete from {table} where package = ?", (folder,))
-            con.execute("insert or replace into packages values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (folder, data.get("uid"), data.get("version"), json.dumps(data.get("depends_on") or []),
-                         data.get("culture"), json.dumps(data.get("cultures") or {}), data.get("built"), unreadable,
-                         json.dumps(head, ensure_ascii=False)))
-            con.executemany("insert into nodes values (?, ?, ?, ?, ?, ?, ?, ?)", nodes)
-            con.executemany("insert into files values (?, ?, ?, ?, ?)", files)
-            con.executemany("insert into edges values (?, ?, ?, ?, ?, ?, ?, ?)", edges)
-            con.executemany("insert into captions values (?, ?, ?, ?, ?, ?)", captions)
-            con.executemany("insert into refs values (?, ?, ?)", refs)
-    finally:
-        con.close()
-
-
-def forget_touched(path: Path, folder: str, names: frozenset[str]) -> None:
-    """Take `names` out of the package head's `touched` (a name another process added meanwhile stays). A store that cannot be
-    written keeps them: the next call tells the other packages again."""
-    try:
-        con = connect(path)
-    except (OSError, sqlite3.OperationalError):
-        return
-    try:
-        with con:
-            con.execute("begin immediate")
-            row = con.execute("select head from packages where name = ?", (folder,)).fetchone()
-            head = json.loads(row[0]) if row else {}
-            left = sorted(set(head.pop("touched", ())) - names)
-            if row:
-                con.execute("update packages set head = ? where name = ?", (json.dumps(head | ({"touched": left} if left else {}), ensure_ascii=False), folder))
-    except sqlite3.OperationalError:
-        pass
-    finally:
-        con.close()
-
-
-def format_of(path: Path) -> str | None:
-    """The `meta` format of the store at `path`; None when there is no file or no table yet. A corrupt file raises
-    `sqlite3.DatabaseError`."""
-    if not path.is_file():
-        return None
-    con = connect(path, write=False)
-    try:
-        row = con.execute("select value from meta where key = 'format'").fetchone()
-        return row[0] if row else None
-    except sqlite3.OperationalError:  # no meta table: an empty file
-        return None
-    finally:
-        con.close()
-
-
-def stats(path: Path) -> list[str]:
-    """`index --stats`: the file and its size, the format and FTS5 state, rows per table, per package its refresh time
-    and unreadable count."""
-    if not path.is_file():
-        return [f"{path}: no store yet (the first describe call or `index` builds it)"]
-    con = connect(path, write=False)
-    try:
-        meta = dict(con.execute("select key, value from meta"))
-        size = path.stat().st_size + sum(f.stat().st_size for f in path.parent.glob(path.name + "-wal"))
-        lines = [f"{path}: {size / 1024:.0f} KB, format {meta.get('format', '?')}"
-                 + ("" if meta.get("format") == STORE_FORMAT else f" (this toolkit writes {STORE_FORMAT}: the next refresh rebuilds every package)")
-                 + f", FTS5 {'on' if meta.get('fts5') == '1' else 'off (captions is a plain table)'}"
-                 + (f", platform {meta['platform_version']}" if meta.get("platform_version") else "")]
-        have = {n for (n,) in con.execute("select name from sqlite_master where type in ('table', 'view')")}
-        lines.append("  rows: " + ", ".join(f"{t} {con.execute(f'select count(*) from {t}').fetchone()[0]}" if t in have else f"{t} -"
-                                             for t in TABLES))
-        for name, at, unreadable in con.execute("select name, refreshed_at, unreadable from packages order by name"):
-            lines.append(f"  {name}: built {at}" + (f", {unreadable} unreadable" if unreadable else ""))
-        return lines
-    finally:
-        con.close()
+    def statistics(self) -> Statistics | None:
+        if self._reader() is None:
+            return None
+        meta = dict(self._ask("select key, value from meta"))
+        size = self.path.stat().st_size + sum(file.stat().st_size for file in self.path.parent.glob(self.path.name + "-wal"))
+        have = {name for (name,) in self._ask("select name from sqlite_master where type in ('table', 'view')")}
+        return Statistics(size / 1024, meta.get("format", "?"), STORE_FORMAT, meta.get("fts5") == "1", meta.get("platform_version") or "",
+                          {table: self._ask(f"select count(*) from {table}")[0][0] if table in have else None for table in TABLES},
+                          self._ask("select name, refreshed_at, unreadable from packages order by name"))

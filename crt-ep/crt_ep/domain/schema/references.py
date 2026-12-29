@@ -27,9 +27,3 @@ class SchemaEdge:
     @classmethod
     def from_dict(cls, d: dict) -> SchemaEdge:
         return cls(d["kind"], d["name"], d.get("uid"), d["via"], d.get("ref", "uid"), tuple(d.get("detail", ())))
-
-    def line(self) -> str:
-        text = f"{self.to_kind} {self.to_name}  {self.via}"
-        if self.detail:
-            text += ": " + ", ".join(self.detail)
-        return text + ("" if self.ref == "uid" else f"  [{self.ref}]")

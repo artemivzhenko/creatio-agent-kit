@@ -22,10 +22,22 @@ from creatio_schemas.describe import registry  # noqa: E402
 from creatio_schemas.workspace import Workspace as OldWorkspace  # noqa: E402
 from workspaces import break_files, fixture_workspace  # noqa: E402
 
+from crt_ep.domain.schema.identity import NodeId  # noqa: E402
 from crt_ep.infrastructure.legacy import kinds  # noqa: E402
 
 seen = None  # {what: paths from the workspace} while an item is watched
 watched = ""
+
+
+def around(package):
+    """(the workspace, its folder of packages) of a package folder."""
+    packages = Path(os.path.abspath(package)).parent
+    return (packages.parent if packages.name == "packages" else packages), packages
+
+
+def build_item(package, name):
+    collection = "Files" if name.endswith(".cs") else "SqlScripts" if (package / "SqlScripts" / name).is_dir() else "Schemas"
+    return kinds.CurrentKinds(*around(package)).build_item(NodeId(package.name, collection, name), [], "en-US", "")
 
 
 def inside(path):
@@ -99,16 +111,17 @@ def missed(workspace, call):
 def items(workspace):
     """(label, call) of every item: what the index asks the bridge."""
     for package in sorted((workspace / "packages").iterdir()):
-        folder = str(package)
+        bound = kinds.CurrentKinds(*around(package))
         found = [path.name for top in ("Schemas", "SqlScripts") if (package / top).is_dir() for path in sorted((package / top).iterdir())]
         found += [path.relative_to(package).as_posix() for path in sorted((package / "Files").rglob("*.cs"))]
         for name in found:
             tops = [package / name] if name.endswith(".cs") else [package / "Schemas" / name, package / "SqlScripts" / name]
             files = [path.relative_to(package).as_posix() for top in tops for path in ([top] if top.is_file() else sorted(top.rglob("*"))) if path.is_file()]
-            yield f"{package.name}/{name}", lambda folder=folder, name=name, files=files: kinds.build_item(folder, name, files, "en-US", "")
+            node = NodeId(package.name, files[0].partition("/")[0], name)
+            yield f"{package.name}/{name}", lambda bound=bound, node=node, files=files: bound.build_item(node, files, "en-US", "")
         for path in sorted(package.glob("Data/*/descriptor.json")):
             name = json.loads(path.read_text(encoding="utf-8-sig"))["Descriptor"]["Schema"]["Name"]
-            yield f"{package.name}/Data/{path.parent.name}", lambda folder=folder, name=name: kinds.object_named(folder, name, "")
+            yield f"{package.name}/Data/{path.parent.name}", lambda bound=bound, name=name: bound.object_named(name, "")
 
 
 def test_every_item_says_what_it_was_made_from():
@@ -157,7 +170,7 @@ def small(temp):
 
 
 def written(package, read):
-    with kinds.recording(package) as recorder:
+    with kinds.recording(*around(package)) as recorder:
         read()
     return recorder.inputs()
 
@@ -206,9 +219,9 @@ def test_look_ups_with_their_misses():
         resolver = kinds.Resolver(workspace, "")
         assert said(written(package, lambda: [resolver.object_named(word) for word in ("UsrOrder", "UsrGhost")])) == {
             "lookups": {("usrorder", "EntitySchemaManager"): (hit,), ("usrghost", "EntitySchemaManager"): ()}}
-        found, inputs = kinds.object_named(str(package), "UsrOrder", "")
+        found, inputs = kinds.CurrentKinds(*around(package)).object_named("UsrOrder", "")
         assert found == ("UsrOrder", hit.uid) and inputs.lookups == {("usrorder", "EntitySchemaManager"): (hit,)}
-        assert kinds.object_named(str(package), "UsrGhost", "")[0] == ("UsrGhost", None)
+        assert kinds.CurrentKinds(*around(package)).object_named("UsrGhost", "")[0] == ("UsrGhost", None)
         layer = package.parent / "UsrPkg2/Schemas/UsrOrder/descriptor.json"
         layer.parent.mkdir(parents=True)
         layer.write_text(json.dumps({"Descriptor": {"UId": "own", "Name": "UsrOrder", "ManagerName": "EntitySchemaManager", "ExtendParent": True, "Parent": {"UId": hit.uid}}}))
@@ -277,7 +290,7 @@ def test_another_spelling_of_the_workspace_is_the_same_folder():
 def test_the_inputs_do_not_change_afterwards():
     with tempfile.TemporaryDirectory() as temp:
         package = small(temp)
-        _, inputs = kinds.build_item(str(package), "UsrOrder", [], "en-US", "")
+        _, inputs = build_item(package, "UsrOrder")
         for change in (lambda: inputs.files.add("x"), lambda: inputs.lookups.clear(), lambda: inputs.listed.update(x=1), lambda: setattr(inputs, "complete", False)):
             raises((AttributeError, TypeError), change)
 
@@ -336,22 +349,22 @@ def test_two_builds_at_once_are_both_right():
 def test_the_functions_are_replaced_once():
     with tempfile.TemporaryDirectory() as temp:
         package = small(temp)
-        kinds.build_item(str(package), "UsrOrder", [], "en-US", "")
+        build_item(package, "UsrOrder")
         before = (Path.read_text, Path.glob, OldWorkspace.find, kinds.old_files.open)
-        kinds.build_item(str(package), "UsrOrder", [], "en-US", "")
+        build_item(package, "UsrOrder")
         assert before == (Path.read_text, Path.glob, OldWorkspace.find, kinds.old_files.open)
 
 
 def test_an_item_inside_an_item_is_refused_and_an_exception_ends_the_recording():
     with tempfile.TemporaryDirectory() as temp:
         package = small(temp)
-        with kinds.recording(package) as recorder:
-            raises(RuntimeError, lambda: kinds.build_item(str(package), "UsrOrder", [], "en-US", ""))
+        with kinds.recording(*around(package)) as recorder:
+            raises(RuntimeError, lambda: build_item(package, "UsrOrder"))
             (package / "descriptor.json").read_bytes()  # the outer one goes on
         assert recorder.files == {"packages/UsrPkg/descriptor.json"}
 
         def fails():
-            with kinds.recording(package):
+            with kinds.recording(*around(package)):
                 raise KeyboardInterrupt
 
         raises(KeyboardInterrupt, fails)
@@ -364,7 +377,7 @@ def test_an_error_names_the_line_of_the_reader():
         package = small(temp)
         (package / "Schemas/UsrOrder/metadata.json").write_text("{}")
         with patch.object(kinds, "open_item", lambda package, name: kinds.old_files.read_text(package / "gone.json")):
-            item, inputs = kinds.build_item(str(package), "UsrOrder", [], "en-US", "")
+            item, inputs = build_item(package, "UsrOrder")
         assert item.kind == "?" and item.edges is None and "(raised at files.py:" in item.error and inputs.absent == {"packages/UsrPkg/gone.json"}, item
 
 
@@ -375,11 +388,11 @@ def test_a_page_in_a_flat_folder_of_packages():
         flat = Path(temp).resolve() / "flat"
         shutil.copytree(workspace / "packages", flat)
         page = next(path for path in sorted(flat.glob("pages_*/Schemas/*/*.js")))
-        with kinds.recording(page.parents[2]) as recorder:
+        with kinds.recording(*around(page.parents[2])) as recorder:
             list(flat.iterdir())
             (flat / "packages").is_dir()
         assert recorder.complete and recorder.absent == {"packages"} and ("", "*") in recorder.listed
-        _, inputs = kinds.build_item(str(page.parents[2]), page.stem, [], "en-US", "")
+        _, inputs = build_item(page.parents[2], page.stem)
         assert inputs.complete and f"{page.parents[2].name}/Schemas/{page.stem}/{page.name}" in inputs.files
 
 
@@ -396,11 +409,17 @@ def test_a_site_leaves_a_function_and_nothing_else():
 
 
 def test_kinds_columns_and_stock_lookups():
-    assert kinds.names()[:2] == ("sql", "data") and "object" in kinds.names()
-    assert "ActivityPriority" in kinds.stock_lookups("") and kinds.stock_lookups("8.2.3")
     with tempfile.TemporaryDirectory() as temp:
         workspace = fixture_workspace(Path(temp).resolve() / "ws")
-        columns = kinds.own_columns(str(workspace / "packages/objects_UsrPkg"), "UsrOrder")
+        bound = kinds.CurrentKinds(workspace, workspace / "packages")
+        assert bound.names()[:2] == ("sql", "data") and "object" in bound.names()
+        script = sorted((workspace / "packages/sqlscripts_UsrPkg/SqlScripts").iterdir())[0]
+        with patch.object(kinds, "Resolver", side_effect=kinds.Resolver) as made:  # the version picks the stock objects an edge can lead to
+            bound.build_item(NodeId("sqlscripts_UsrPkg", "SqlScripts", script.name), [], "en-US", "8.2.3")
+            bound.object_named("UsrOrder", "8.2.3")
+        assert [call.args[1] for call in made.call_args_list] == ["8.2.3", "8.2.3"]
+        assert "ActivityPriority" in bound.stock_lookups("") and bound.stock_lookups("8.2.3")
+        columns = bound.own_columns("UsrOrder")
         assert {"Id", "CreatedOn"} < columns and any(name.startswith("Usr") for name in columns)
 
 

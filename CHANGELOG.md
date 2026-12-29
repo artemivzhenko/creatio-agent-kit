@@ -5,6 +5,11 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S72-T04 (run 2) takes the index of `crt-ep` apart into its layers: the packages on the disk, the store and the two passes are adapters behind ports, the plan of a refresh is a pure function of values, one refresh serves every
+  caller, and the words stand apart. The tables and the answers stay equal to the current tree's; no exception of the architecture check is left. Nine known differences are gone with the direct refresh of one package. On purpose:
+  a question makes a store with damaged pages anew; a `project.json` in cp1251 is read, and a broken one given by name says its path; the prefixes of a flat folder of packages come from the `project.json` inside it; a package
+  whose `DependsOn` has an entry without a name no longer ends the refresh; a binding with two broken files always names the same one; a replacing layer that does not say the UId of its base counts as itself; after a new platform version no package
+  is built twice; an error of the index itself says `raised at build.py`.
 - S72-T03 (run 2) lets the judge of the index make up its own changes: 20 generated sequences of 12 steps beside the 35 named ones, each new difference cut down to the shortest sequence that shows it.
   It also stops a refresh in the middle, locks the store, and lets others read and write meanwhile. A changed source of the index without a new `INDEX_FORMAT` or a confirmed digest fails. The product is not changed.
 - S72-T03 (run 1) gives the index of `crt-ep` a judge: 35 named changes, each tried in one process and in a new one for every step, and after every step the refreshed store is compared with one built from nothing. What differs today stands with its cause and the card that repairs it in `crt-ep/tests/index/known.py`; a new difference fails, and so does one that is gone.

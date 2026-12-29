@@ -1,6 +1,6 @@
 """What the index asks of the kinds of schemas: only a reader of a kind can say it.
 
-A package is its folder as text. Every answer about one item comes with the inputs it was made from.
+Who makes one binds it to a workspace. Every answer about one item comes with the inputs it was made from.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from crt_ep.domain.schema.identity import NodeId
 from crt_ep.domain.schema.references import SchemaEdge
 
 
@@ -58,15 +59,15 @@ class Kinds(Protocol):
         """The kinds in the order they are tried: another order can give an item another kind."""
         ...
 
-    def build_item(self, package: str, name: str, files: Iterable[str], culture: str, platform: str) -> tuple[Item, Inputs]:
+    def build_item(self, node: NodeId, files: Iterable[str], culture: str, platform: str) -> tuple[Item, Inputs]:
         """`files` are the item's own, from the package: an error is found again in them. A failure is in the item, never raised."""
         ...
 
-    def object_named(self, package: str, name: str, platform: str) -> tuple[tuple[str, str | None], Inputs]:
+    def object_named(self, name: str, platform: str) -> tuple[tuple[str, str | None], Inputs]:
         """(name, UId) of the object a data binding names; a name nobody knows comes back with None."""
         ...
 
-    def own_columns(self, package: str, name: str) -> frozenset[str]:
+    def own_columns(self, name: str) -> frozenset[str]:
         """The columns the workspace gives an object, over all its copies, without the inherited ones."""
         ...
 
@@ -74,6 +75,6 @@ class Kinds(Protocol):
         """The look-ups among the objects of a platform version; "" is the newest."""
         ...
 
-    def forget(self, packages: str) -> None:
-        """Drop what is remembered of the schemas in this folder of packages."""
+    def forget(self) -> None:
+        """Drop what is remembered of the schemas of the workspace."""
         ...

@@ -28,6 +28,7 @@ from creatio_schemas.entity.catalog import stock
 from creatio_schemas.workspace import Workspace
 
 from crt_ep.application.ports.kinds import Hit, Inputs, Item
+from crt_ep.domain.schema.identity import NodeId
 from crt_ep.domain.schema.references import SchemaEdge
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(old_files.__file__)))
@@ -36,34 +37,34 @@ BASES = ".creatio-bases/"
 
 # ---------- the kinds ----------
 
-def names() -> tuple[str, ...]:
-    return tuple(kind.name for kind in registry.KINDS)
+class CurrentKinds:
+    """The kinds of the current tree over one workspace."""
 
+    def __init__(self, workspace: Path, packages: Path):
+        self.workspace, self.packages = workspace, packages  # as they were given: an error names them
+        self.any_package = packages / "-"  # the current tree finds the folder of packages from a package in it, and looks at nothing else of that one
 
-def build_item(package: str, name: str, files: Iterable[str], culture: str, platform: str) -> tuple[Item, Inputs]:
-    folder = Path(package)
-    with recording(folder) as recorder:
-        item = _item(folder, name, files, culture, platform)
-    return item, recorder.inputs()
+    def names(self) -> tuple[str, ...]:
+        return tuple(kind.name for kind in registry.KINDS)
 
+    def build_item(self, node: NodeId, files: Iterable[str], culture: str, platform: str) -> tuple[Item, Inputs]:
+        with recording(self.workspace, self.packages) as recorder:
+            item = _item(self.packages / node.package, node.name, files, culture, platform)
+        return item, recorder.inputs()
 
-def object_named(package: str, name: str, platform: str) -> tuple[tuple[str, str | None], Inputs]:
-    folder = Path(package)
-    with recording(folder) as recorder:
-        found = _resolver(folder, platform).entity(name)
-    return found, recorder.inputs()
+    def object_named(self, name: str, platform: str) -> tuple[tuple[str, str | None], Inputs]:
+        with recording(self.workspace, self.packages) as recorder:
+            found = _resolver(self.any_package, platform).entity(name)
+        return found, recorder.inputs()
 
+    def own_columns(self, name: str) -> frozenset[str]:
+        return frozenset(Workspace(self.any_package).columns(name, inherited=False))
 
-def own_columns(package: str, name: str) -> frozenset[str]:
-    return frozenset(Workspace(Path(package)).columns(name, inherited=False))
+    def stock_lookups(self, platform: str) -> frozenset[str]:
+        return frozenset(stock(platform).lookups)
 
-
-def stock_lookups(platform: str) -> frozenset[str]:
-    return frozenset(stock(platform).lookups)
-
-
-def forget(packages: str) -> None:
-    Workspace.forget(Path(packages))
+    def forget(self) -> None:
+        Workspace.forget(self.packages)
 
 
 def _resolver(package: Path, platform: str) -> Resolver:
@@ -181,13 +182,12 @@ def _below(path: str, folder: str) -> str | None:
 
 
 @contextmanager
-def recording(package: Path) -> Iterator[_Recorder]:
+def recording(workspace: Path, packages: Path) -> Iterator[_Recorder]:
     """Everything this thread reads of the workspace in here is written down."""
     if getattr(_HERE, "recorder", None):
         raise RuntimeError("an item is built inside another item: its inputs would be lost")
     _install()
-    packages = Path(os.path.abspath(package)).parent
-    recorder = _HERE.recorder = _Recorder(packages.parent if packages.name == "packages" else packages, packages)
+    recorder = _HERE.recorder = _Recorder(Path(os.path.abspath(workspace)), Path(os.path.abspath(packages)))
     try:
         yield recorder
     finally:

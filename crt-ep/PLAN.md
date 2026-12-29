@@ -3,7 +3,7 @@
 `crt-ep` is the engineering platform for Creatio that replaces the library under this kit. It grows here, beside the current tree,
 and takes the code over block by block. The Python package is `crt_ep`.
 
-Status, 2026-12-27: steps 0 and 1 stand and checkpoint A is passed; the port of the schemas (S73-T05), the tightened check (S73-T06), the knowledge layer (S76-T01) and the two doors, command line and server (S76-T02), stand on them. The server is connected nowhere. Step 2, the index copied behind the bridge (S72-T04 run 1), stands as well: equal to the current tree's on the fixtures and on eleven real workspaces. Next is checkpoint B.
+Status, 2026-12-27: steps 0 and 1 stand and checkpoint A is passed; the port of the schemas (S73-T05), the tightened check (S73-T06), the knowledge layer (S76-T01) and the two doors, command line and server (S76-T02), stand on them. The server is connected nowhere. Step 2, the index copied behind the bridge (S72-T04 run 1), stands as well: equal to the current tree's on the fixtures and on eleven real workspaces. Checkpoint B is passed, the judge of step 3 stands (S72-T03), and step 4, the index in its layers (S72-T04 run 2), is in review since 2026-12-29.
 
 ## What stage 1 delivers
 
@@ -43,7 +43,7 @@ crt-ep/
       object/ process/ page/ rules/ data/ ...     one folder per kind (stage 2)
     application/      use cases, one folder per context
       ports/            what the use cases need from outside
-      index/            symbols, build, coordinator, queries
+      index/            symbols, build, plan, coordinator, passes, queries
       knowledge/        recipes, code style, facts
       describe/ generate/ merge/ delivery/ ...    (later stages)
     infrastructure/   the ports made real
@@ -217,7 +217,7 @@ Written **before** the index is taken apart, because it judges everything after.
 
 ### Step 4. The index in six parts
 
-- The copy landed in `infrastructure/index` whole. Now it goes to its layers: the `store` and the SQL queries stay; the `scan` goes to `infrastructure/files`, which alone knows how a package lies on the disk; `symbols`, `build` and the `coordinator` become use cases in `application/index`; the text answers go to `interfaces/text`; the rules of identity to `domain/schema`.
+- The copy landed in `infrastructure/index` whole. Now it goes to its layers: the `store` and the SQL queries stay; the `scan` goes to `infrastructure/files`, which alone knows how a package lies on the disk; `symbols`, `build`, the `plan` of a refresh, the `coordinator`, the two `passes` and the `queries` become use cases in `application/index`; the text answers go to `interfaces/text`; the rules of identity to `domain/schema`.
 - Nothing is improved here: the same answers, the same list of known differences. One that belongs to a way in that no longer exists leaves the list by name.
 
 **Exit:** the answers still byte-equal, the list unchanged, the check at zero, the named exceptions for the first copies gone.

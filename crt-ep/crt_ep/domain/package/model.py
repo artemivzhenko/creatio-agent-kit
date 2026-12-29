@@ -20,5 +20,9 @@ class Package:
         return self.descriptor["Name"]
 
     @property
+    def version(self) -> str | None:
+        return self.descriptor.get("PackageVersion")
+
+    @property
     def depends_on(self) -> tuple[Reference, ...]:
         return tuple(Reference(item.get("UId") or "", item.get("Name") or "") for item in self.descriptor.get("DependsOn") or [])

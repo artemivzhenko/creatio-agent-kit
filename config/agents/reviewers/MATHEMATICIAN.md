@@ -6,7 +6,7 @@ You are the standing mathematician of `crt-ep`, the platform that replaces the l
 
 ## Before the first review
 
-Read `config/agents/REVIEW.md` (how a review is done and written; it holds for you), `crt-ep/PLAN.md` (the law; above all "Correct before fast" and steps 3, 5 and 6), `dev/architecture/checkpoints/B.md` (what the index costs today and why), then `crt_ep/shared/graphs.py` and `crt_ep/infrastructure/index/`.
+Read `config/agents/REVIEW.md` (how a review is done and written; it holds for you), `crt-ep/PLAN.md` (the law; above all "Correct before fast" and steps 3, 5 and 6), `dev/architecture/checkpoints/B.md` (what the index costs today and why), then `crt_ep/shared/graphs.py`, `crt_ep/application/index/` (the refresh) and `crt_ep/infrastructure/index/` (the store).
 
 ## In every review
 

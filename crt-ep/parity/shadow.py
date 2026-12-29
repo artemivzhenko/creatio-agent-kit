@@ -44,9 +44,8 @@ def side(tree: str, orjson: bool, *arguments: object) -> dict:
 def index_of(tree: str, db: Path):
     """The call that refreshes a workspace into the store `db`."""
     if tree == "new":
-        from crt_ep.infrastructure.index import index
-        from crt_ep.infrastructure.legacy import kinds
-        return lambda workspace, **given: index.index_workspace(workspace, kinds, kinds, db=db, **given)
+        from crt_ep.interfaces import index
+        return lambda workspace, **given: index.index_workspace(workspace, db=db, **given)
     from creatio_schemas.describe import index
     index.index_path = lambda package: db
     return index.index_workspace
@@ -78,9 +77,8 @@ def rows_of(db: Path) -> dict[str, Counter]:
 
 
 def raised_apart(row: str) -> str:
-    """Without the line of the index that raised: the two files differ in their lines."""
-    head, mark, tail = row.partition("(raised at index.py:")
-    return head + mark + tail.lstrip("0123456789") if mark else row
+    """Without the place in the index that raised: the two trees differ in the file and its lines."""
+    return re.sub(r"\(raised at (?:index|build)\.py:\d+\)", "(raised in the index)", row)
 
 
 def compared(current: dict[str, Counter], new: dict[str, Counter]) -> dict[str, tuple[int, int, int]]:

@@ -19,12 +19,7 @@
     "interfaces.text": ["shared", "domain", "application"],
     "gates": []
   },
-  "exceptions": [
-    {"from": "infrastructure.index.index", "to": "infrastructure.files.csharp", "until": "S72-T04 run 2"},
-    {"from": "infrastructure.index.index", "to": "infrastructure.files.files", "until": "S72-T04 run 2"},
-    {"from": "infrastructure.index.index", "to": "infrastructure.files.workspace", "until": "S72-T04 run 2"},
-    {"from": "infrastructure.index.platform", "to": "infrastructure.files.files", "until": "S72-T04 run 2"}
-  ],
+  "exceptions": [],
   "outside": {"mcp": ["interfaces.mcp"]},
   "pure": {
     "layers": ["shared", "domain", "application", "interfaces.text"],

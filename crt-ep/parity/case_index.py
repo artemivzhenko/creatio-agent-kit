@@ -28,7 +28,7 @@ TEXT_COLUMN = "8b3f29bb-ea14-4ce5-a5c5-293a929b6ba2"
 CP1251 = " (cp1251)"
 CHANGING = {  # what differs without a meaning -> what stands there on both sides; each is counted, and the counts are compared as well
     "store": (re.compile(r"\b(?:index|crt-ep)\.sqlite\b"), "<store>"), "log": (re.compile(r"\b(?:crt-ep-)?errors\.log\b(?!:)"), "<log>"),
-    "raised in the index": (re.compile(r"\(raised at index\.py:\d+\)"), "(raised)"), "seconds": (re.compile(r"\bin [\d.]+ s\b"), "in <s>"),
+    "raised in the index": (re.compile(r"\(raised at (?:index|build)\.py:\d+\)"), "(raised)"), "seconds": (re.compile(r"\bin [\d.]+ s\b"), "in <s>"),
     "built": (re.compile(r"\bbuilt \d\S+"), "built <at>"), "size": (re.compile(r"<store>: \d+ KB"), "<store>: <n> KB"),
     "time of a pass": (re.compile(r"\d{4}-\d\d-\d\dT[\d:]+Z"), "<at>"), "day of a pass": (re.compile(r"(?<=[( ])\d{4}-\d\d-\d\d(?=\))"), "<day>")}
 
@@ -36,11 +36,13 @@ CHANGING = {  # what differs without a meaning -> what stands there on both side
 class Current:
     """The current tree."""
 
+    STORE = "index.sqlite"
+
     def __init__(self):
         sys.modules["orjson"] = None  # its errors have other words than those of `json`, which `crt_ep` reads with
         from creatio_schemas import environment
         from creatio_schemas.describe import index
-        self.index, self.environment, self.given, self.sites = index, environment, (), ()
+        self.index, self.environment = index, environment
         self.named = Counter()  # {a difference on purpose: how many}
 
     def expected(self, rows: list[dict], mended: str, refused: dict[str, str]) -> list[dict]:
@@ -59,6 +61,15 @@ class Current:
                 row["unreadable"] += sum((WS / "packages" / row["name"] / file.split(":")[0]).is_file() for file in refused.values())
         return rows
 
+    def facts(self, names: list[str]) -> list[str]:
+        """The lines of every package, and who uses each of the names."""
+        read = self.index.Indexed(WS)
+        said = [repr([one.lines(), one.lines("error"), one.lines("object")]) for one in read.indexes] + [repr(sorted(read.referrer_counts().items()))]
+        for name in names:
+            edges = [(package, kind, node, edge.line()) for package, kind, node, edge in read.dependents(name)]
+            said.append(repr([read.referrers(name), read.bindings(name), edges]))
+        return said
+
     def without_label(self, said: list[str]) -> list[str]:
         """The answers after the file is mended; no other file of the workspaces has the label."""
         self.named["the label of a mended file, in an answer"] += sum(text.count(CP1251) for text in said)
@@ -68,12 +79,28 @@ class Current:
 class New:
     """`crt_ep`, with the current tree behind the bridge."""
 
+    STORE = "crt-ep.sqlite"
+
     def __init__(self):
         sys.modules["orjson"] = None
         from creatio_schemas import environment
-        from crt_ep.infrastructure.index import index
-        from crt_ep.infrastructure.legacy import kinds
-        self.index, self.environment, self.given, self.sites = index, environment, (kinds,), (kinds,)
+        from crt_ep.interfaces import index
+        self.index, self.environment = index, environment
+
+    def facts(self, names: list[str]) -> list[str]:
+        """The lines of every package, and who uses each of the names."""
+        from crt_ep.domain.schema.identity import NodeId, key_of
+        from crt_ep.interfaces.text.index import edge_line, package
+        with self.index.refreshed(WS) as (_, done, _):
+            facts = done.store
+            packages = [facts.entries(state.package) for state in done.states]
+            said = [repr([package(entries), package(entries, "error"), package(entries, "object")]) for entries in packages] + [repr(sorted(facts.referrer_counts().items()))]
+            for name in names:
+                node = NodeId("", "Schemas", name)
+                said.append(repr([[(user.node.package, user.kind, user.node.name) for user in facts.referrers(node)],
+                                  [(binding.node.package, binding.node.name, binding.rows) for binding in facts.bindings(node)],
+                                  [(user.node.package, user.kind, key_of(user.node), edge_line(user.edge)) for user in facts.dependents(node)]]))
+        return said
 
     def expected(self, rows, mended, refused):
         return rows
@@ -189,7 +216,7 @@ def uid(name: str) -> str:
 
 def tables(tree, names=TABLES) -> list[dict]:
     """Every row in the order it was written, with all its columns but the time of the refresh."""
-    connection = sqlite3.connect(tree.index.index_path(next((WS / "packages").iterdir())))
+    connection = sqlite3.connect(WS / ".creatio-index" / tree.STORE)
     rows = []
     for table in names:
         found = connection.execute(f"select * from {table} order by rowid")
@@ -207,19 +234,13 @@ def tables(tree, names=TABLES) -> list[dict]:
 
 
 def answers(tree) -> list[str]:
-    index, given = tree.index, tree.given
+    index = tree.index
     names = sorted({folder.name for folder in WS.glob("packages/*/Schemas/*")})[::4] + ["UsrRenamedOne", "usrrenamedone", "UsrLegacyNote", "UsrNoSuch"]
-    said = [index.index_workspace(WS, *given, *tree.sites, stats=True), index.lookups(WS, *given, limit=0), index.lookups(WS, *given, limit=2, offset=1)]
-    said += [index.find_schema(WS, *given, name, limit) for name in names for limit in (0, 2)]
-    said += [index.find_text(WS, *given, pattern, kind, context, limit) for pattern, kind, context, limit in (
+    said = [index.index_workspace(WS, stats=True), index.lookups(WS, limit=0), index.lookups(WS, limit=2, offset=1)]
+    said += [index.find_schema(WS, name, limit) for name in names for limit in (0, 2)]
+    said += [index.find_text(WS, pattern, kind, context, limit) for pattern, kind, context, limit in (
         (r"Usr\w+Status", "", 1, 20), ("Caption", "resource", 0, 40), ("select", "sql", 0, 0), ("no such text", "page", 0, 40), ("no such text", "", 0, 40))]
-    read = index.Indexed(WS, *given)
-    said += [repr([one.lines(), one.lines("error"), one.lines("object")]) for one in read.indexes]
-    said.append(repr(sorted(read.referrer_counts().items())))
-    for name in names:
-        edges = [(package, kind, node, edge.line()) for package, kind, node, edge in read.dependents(name)]
-        said.append(repr([read.referrers(name), read.bindings(name), edges]))
-    return said
+    return said + tree.facts(names)
 
 
 def told(named: dict | None, tree, states: dict[str, list]) -> bytes:
@@ -261,12 +282,12 @@ def training() -> None:
 
 def after_each_change(make, tree) -> dict:
     make()
-    tree.index.index_workspace(WS, *tree.given, *tree.sites)
+    tree.index.index_workspace(WS)
     changes, before = Changes(), tables(tree)
     states = {"a full build": before, "a full build, answers": answers(tree)}
     for step in STEPS:
         getattr(changes, step)()
-        tree.index.index_workspace(WS, *tree.given, *tree.sites)
+        tree.index.index_workspace(WS)
         rows = tree.expected(tables(tree), changes.legacy.relative_to(changes.package).as_posix() if step == STEPS[-1] else "", {})
         assert rows != before, f"{step} changed nothing"
         states[step], before = rows, rows
@@ -274,9 +295,7 @@ def after_each_change(make, tree) -> dict:
         states[f"{step}, answers"] = tree.without_label(said) if step == STEPS[-1] else said
     if isinstance(tree, Current):  # the label lives as long as the process: the answers of the next one are meant
         tree.index.LEGACY_ENCODED.clear()
-        tree.index.PackageIndex(changes.package).refresh(rebuild=True)
-    else:
-        tree.index.PackageIndex(changes.package, *tree.given).refresh(rebuild=True)
+    tree.index.index_workspace(changes.package, rebuild=True)
     states["the last change, answers"] = answers(tree)
     return states
 
@@ -285,8 +304,8 @@ def broken(tree) -> dict:
     fixture_workspace(WS)
     damaged = break_files(WS)
     assert len(damaged) == 12
-    return {"first refresh": [tree.index.index_workspace(WS, *tree.given, *tree.sites)], "tables": tables(tree), "answers": answers(tree),
-            "the broken ones": [tree.index.find_schema(WS, *tree.given, path.split("/")[2]) for path in damaged]}
+    return {"first refresh": [tree.index.index_workspace(WS)], "tables": tables(tree), "answers": answers(tree),
+            "the broken ones": [tree.index.find_schema(WS, path.split("/")[2]) for path in damaged]}
 
 
 def utf_16(tree) -> dict:
@@ -299,7 +318,7 @@ def utf_16(tree) -> dict:
         os.utime(path, (BROKEN_AT, BROKEN_AT))
     refused = {script.parent.name: f"SqlScripts/{script.parent.name}/{script.name}: UTF-16; the platform reads UTF-8",
                f"Files/cs/{code.name}": f"Files/cs/{code.name}: UTF-16; the platform reads UTF-8"}
-    tree.index.index_workspace(WS, *tree.given, *tree.sites)
+    tree.index.index_workspace(WS)
     return {"tables": tree.expected(tables(tree), "", refused)}
 
 
@@ -308,17 +327,17 @@ def with_a_project(tree) -> dict:
     fixture_workspace(WS, "describe_UsrPkg", "objects_UsrPkg", "pages_UsrPkg", "process_UsrPkg")
     project = WS / "project.json"
     project.write_text(json.dumps({"environment": {"platformVersion": "8.2.3"}, "culture": "uk-UA"}), encoding="utf-8")
-    index, given, states = tree.index, tree.given, {}
-    states["with the version"] = [index.index_workspace(WS, *given, *tree.sites, project=str(project)), *tables(tree), index.lookups(WS, *given, limit=0)]
+    index, states = tree.index, {}
+    states["with the version"] = [index.index_workspace(WS, project=str(project)), *tables(tree), index.lookups(WS, limit=0)]
     changes = Changes()
     changes.a_schema_renamed()
-    states["one package alone"] = [index.index_workspace(changes.package, *given, *tree.sites), *tables(tree)]
+    states["one package alone"] = [index.index_workspace(changes.package), *tables(tree)]
     assert any('"touched"' in row.get("head", "") for row in states["one package alone"][1:])
-    states["and then all"] = [index.index_workspace(WS, *given, *tree.sites), *tables(tree)]
+    states["and then all"] = [index.index_workspace(WS), *tables(tree)]
     assert not any('"touched"' in row.get("head", "") for row in states["and then all"][1:])
     (changes.renamed / "descriptor.json").unlink()
     code = sorted(WS.glob("packages/*/Files/cs/*.cs"))[0]
-    states["found by"] = [index.find_schema(WS, *given, name) for name in (code.stem, code.name, f"Files/cs/{code.name}", changes.renamed.name)]
+    states["found by"] = [index.find_schema(WS, name) for name in (code.stem, code.name, f"Files/cs/{code.name}", changes.renamed.name)]
     return states
 
 
@@ -347,11 +366,11 @@ def two_passes(tree) -> dict:
     (WS / "project.json").write_text(json.dumps({"paths": {"platform": "install"}}), encoding="utf-8")
     made_up = MadeUpSite()
     tree.environment.open_environment = lambda name, project=None: made_up
-    states = {turn: [tree.index.index_workspace(WS, *tree.given, *tree.sites, env="dev"), *tables(tree, PASSES)] for turn in ("first", "again")}
+    states = {turn: [tree.index.index_workspace(WS, env="dev"), *tables(tree, PASSES)] for turn in ("first", "again")}
     assert len(made_up.asked) == 6 and len(states["first"]) >= 11, (len(made_up.asked), len(states["first"]))
     tree.environment.open_environment = lambda name, project=None: {}[name]
-    states["an unknown site"] = [tree.index.index_workspace(WS, *tree.given, *tree.sites, env="dev")]
-    return {**states, "asked": made_up.asked, "only there": [tree.index.find_schema(WS, *tree.given, "UsrOnlyThere")]}
+    states["an unknown site"] = [tree.index.index_workspace(WS, env="dev")]
+    return {**states, "asked": made_up.asked, "only there": [tree.index.find_schema(WS, "UsrOnlyThere")]}
 
 
 MENDED = {"the label of a mended file": 1, "the label of a mended file, in an answer": 3}

@@ -1,9 +1,10 @@
-"""The index over workspaces on disk, with the current tree behind the bridge:  python tests/infrastructure/test_index.py  (crt-ep on PYTHONPATH)
+"""The index over workspaces on disk, with the current tree behind the bridge:  python tests/interfaces/test_index.py  (crt-ep on PYTHONPATH)
 
-Most of these came from the describe tests of the current tree with the module; parity compares the same answers."""
+Most of these came from the describe tests of the current tree; parity compares the same answers. They ask the door and look at the rows of the store."""
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -12,6 +13,7 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,12 +25,15 @@ from creatio_schemas.entity import EntitySchema  # noqa: E402
 from creatio_schemas.page import PageSchema  # noqa: E402
 from creatio_schemas.workspace import Workspace as OldWorkspace  # noqa: E402
 
+from crt_ep.application.index.coordinator import Refreshed, State  # noqa: E402
+from crt_ep.application.index.queries import QueryError  # noqa: E402
 from crt_ep.application.ports.kinds import Item  # noqa: E402
-from crt_ep.infrastructure.files.files import UnreadableFile, read_text  # noqa: E402
+from crt_ep.domain.schema.identity import NodeId  # noqa: E402
 from crt_ep.infrastructure.files.workspace import Workspace  # noqa: E402
-from crt_ep.infrastructure.index import index, store  # noqa: E402
-from crt_ep.infrastructure.index.index import Indexed, PackageIndex, QueryError, find_schema, find_text, index_workspace, lookups  # noqa: E402
+from crt_ep.infrastructure.index import store  # noqa: E402
 from crt_ep.infrastructure.legacy import kinds  # noqa: E402
+from crt_ep.interfaces import index as door  # noqa: E402
+from crt_ep.interfaces.index import find_schema, find_text, index_workspace, lookups, package_lines  # noqa: E402
 
 PAGES, RULES, PROCESSES, SCRIPTS, DATA, OBJECTS, CODE = (
     TOOLS / kit / "tests/fixtures/UsrPkg" for kit in ("pages", "rules", "process", "sqlscripts", "data", "objects", "describe"))
@@ -45,9 +50,27 @@ def workspace(**packages):
         yield Path(temp) / "ws"
 
 
-def refreshed(package, **given):
-    found = PackageIndex(package, kinds)
-    return found, found.refresh(**given)
+def uids_of(scan):
+    return [s.uid.lower() for s in scan.identities()] if isinstance(scan, Workspace) else [s["uid"] for s in scan.schemas]
+
+
+def ask(ws):
+    """Any question: it brings the index in line with the disk first."""
+    assert find_schema(ws, "UsrNobody")
+
+
+def refreshed(package, rebuild=False):
+    """(what the store holds of the package, what changed in it) after a refresh of this package alone."""
+    said = index_workspace(package, rebuild=rebuild)
+    named = {title: names for title, names in re.findall(r"^    (added|changed|removed): (.*)$", said, re.M)}
+    return stored(package), {title: named[title].split(", ") if title in named else [] for title in SAME}
+
+
+def stored(package):
+    """The head and the entries of a package, bindings under `Data/<name>`."""
+    ws, name = package.parents[1], package.name
+    (head,), entries = rows(ws, f"select head from packages where name = '{name}'", f"select name, entry from nodes where package = '{name}'")
+    return SimpleNamespace(head=json.loads(head[0]), entries={key: json.loads(entry) for key, entry in entries})
 
 
 def rows(ws, *selects):
@@ -56,6 +79,14 @@ def rows(ws, *selects):
         return [connection.execute(select).fetchall() for select in selects]
     finally:
         connection.close()
+
+
+def changed(ws, *statements):
+    """Rows as another version could have left them."""
+    connection = sqlite3.connect(ws / ".creatio-index" / store.STORE_NAME)
+    with connection:
+        [connection.execute(statement) for statement in statements]
+    connection.close()
 
 
 def write(path, text):
@@ -78,36 +109,36 @@ def bind(package, name, descriptor, **files):
 def test_the_index_follows_the_disk():
     with workspace(UsrPkg=PAGES) as ws:
         package = ws / "packages/UsrPkg"
-        first = index_workspace(ws, kinds, kinds)
+        first = index_workspace(ws)
         assert "UsrPkg: 5 schemas" in first and "+5 added" in first and (ws / ".creatio-index/crt-ep.sqlite").is_file()
-        assert "up to date" in index_workspace(ws, kinds, kinds)
+        assert "up to date" in index_workspace(ws)
         shutil.copytree(RULES / "Schemas/UsrPkgBusinessRule", package / "Schemas/UsrPkgBusinessRule")  # as after a pull
-        again = index_workspace(ws, kinds, kinds)
+        again = index_workspace(ws)
         assert "+1 added" in again and "UsrPkgBusinessRule" in again
         path = package / "Schemas/UsrOrder/metadata.json"
         path.write_bytes(path.read_bytes() + b" ")
-        assert "~1 changed" in index_workspace(ws, kinds, kinds)
-        where = find_schema(ws, kinds, "UsrPkg")
+        assert "~1 changed" in index_workspace(ws)
+        where = find_schema(ws, "UsrPkg")
         assert "object in UsrPkg" in where and "Schemas/UsrPkg/metadata.json" in where and "UsrTests_FormPage (page)" in where and "UsrPkgBusinessRule (rules)" in where
         assert "cultures" in where  # the resource files are one line
-        assert "UsrOrderStatus" in PackageIndex(package, kinds).schemas["UsrOrder"]["refs"]  # a lookup column refers by UId
-        assert "no schema named Nope" in find_schema(ws, kinds, "Nope")
+        assert "UsrOrderStatus" in stored(package).entries["UsrOrder"]["refs"]  # a lookup column refers by UId
+        assert "no schema named Nope" in find_schema(ws, "Nope")
 
 
 def test_an_unchanged_package_is_not_loaded_and_every_change_is_seen():
     with workspace(UsrPkg=PAGES) as ws:
         package = ws / "packages/UsrPkg"
         (package / "Data/UsrEmpty").mkdir(parents=True)  # a binding folder without files is up to date too
-        assert refreshed(package)[1]["added"]
+        assert refreshed(package)[1]["added"] and refreshed(package)[1] == SAME
         files = "select node, path, size, mtime from files order by node, path"
         assert any(path.startswith("Resources/UsrOrder.Entity/") for node, path, _, _ in rows(ws, files)[0] if node == "UsrOrder")
-        with patch.object(store, "load_package", side_effect=store.load_package) as load:
-            assert refreshed(package)[1] == SAME and find_schema(ws, kinds, "UsrOrder").startswith("UsrOrder  object in UsrPkg") and not load.called
-            resource = next((package / "Resources/UsrOrder.Entity").glob("*.xml"))
-            resource.write_bytes(resource.read_bytes() + b"\n")  # a resource file is a file of its item
-            shutil.copytree(package / "Schemas/UsrOrderStatus", package / "Schemas/UsrOrderStatus2")
-            shutil.rmtree(package / "Schemas/UsrTests_FormPage")
-            assert refreshed(package)[1] == {"added": ["UsrOrderStatus2"], "changed": ["UsrOrder"], "removed": ["UsrTests_FormPage"]} and load.call_count == 1
+        with patch.object(store.SqliteStore, "entries", side_effect=AssertionError("loaded")):
+            assert find_schema(ws, "UsrOrder").startswith("UsrOrder  object in UsrPkg")
+        resource = next((package / "Resources/UsrOrder.Entity").glob("*.xml"))
+        resource.write_bytes(resource.read_bytes() + b"\n")  # a resource file is a file of its item
+        shutil.copytree(package / "Schemas/UsrOrderStatus", package / "Schemas/UsrOrderStatus2")
+        shutil.rmtree(package / "Schemas/UsrTests_FormPage")
+        assert refreshed(package)[1] == {"added": ["UsrOrderStatus2"], "changed": ["UsrOrder"], "removed": ["UsrTests_FormPage"]}
         after = rows(ws, files)
         refreshed(package, rebuild=True)
         assert rows(ws, files) == after
@@ -117,28 +148,28 @@ def test_two_calls_in_one_process_both_see_an_edit():
     """An improvement on purpose: an edit inside a descriptor moves no folder time, and the current tree does not see it in the same process."""
     with workspace(UsrPkg=PAGES, UsrNext=PROCESSES) as ws:
         package = ws / "packages/UsrPkg"
-        for number, ask in enumerate((lambda: index_workspace(ws, kinds, kinds), lambda: Indexed(ws, kinds))):
-            ask()
+        for number, call in enumerate((lambda: index_workspace(ws), lambda: ask(ws))):
+            call()
             path, uid = package / "Schemas/UsrOrderStatus/descriptor.json", f"5d2a1c3e-0000-4000-8000-00000000000{number}"
             before = json.loads(path.read_text(encoding="utf-8-sig"))["Descriptor"]["UId"].lower()
-            assert all(before in [s["uid"] for s in scan(package).schemas] for scan in (Workspace, OldWorkspace))  # both are remembered now
+            assert all(before in uids_of(scan(package)) for scan in (Workspace, OldWorkspace))  # both are remembered now
             path.write_bytes(path.read_bytes().replace(before.encode(), uid.encode()))
             os.utime(path, (1_900_000_000 + number,) * 2)  # the size is the same, and the clock of the file may stand still between two writes
-            assert all(before in [s["uid"] for s in scan(package).schemas] for scan in (Workspace, OldWorkspace))
-            ask()
+            assert all(before in uids_of(scan(package)) for scan in (Workspace, OldWorkspace))
+            call()
             for scan in (Workspace, OldWorkspace):
-                uids = [s["uid"] for s in scan(package).schemas]
+                uids = uids_of(scan(package))
                 assert uid in uids and before not in uids, scan
-        with patch.object(Workspace, "forget") as ours, patch.object(kinds, "forget") as theirs:
-            Indexed(ws, kinds)
+        with patch.object(Workspace, "forget") as ours, patch.object(kinds.CurrentKinds, "forget") as theirs:
+            ask(ws)
             assert ours.call_count == theirs.call_count == 1  # once a call, not once a package
 
 
 def test_side_by_side_with_the_current_tree():
     with workspace(UsrPkg=PAGES) as ws:
         for _ in range(2):  # neither takes the store of the other for a broken one of its own
-            assert "rebuilt" not in index_workspace(ws, kinds, kinds) + old_index.index_workspace(ws)
-        assert "up to date" in index_workspace(ws, kinds, kinds) and "up to date" in old_index.index_workspace(ws)
+            assert "rebuilt" not in index_workspace(ws) + old_index.index_workspace(ws)
+        assert "up to date" in index_workspace(ws) and "up to date" in old_index.index_workspace(ws)
         assert {"crt-ep.sqlite", "index.sqlite"} <= {path.name for path in (ws / ".creatio-index").iterdir()}
 
 
@@ -147,7 +178,7 @@ def test_a_store_outside_the_workspace_leaves_it_untouched():
         write(ws / "packages/UsrData/Data/UsrStatus/data.json", " ")  # an error, so the log is written as well
         before = sorted(ws.rglob("*"))
         db = ws.parent / "elsewhere/x.sqlite"
-        out = index_workspace(ws, kinds, kinds, stats=True, db=db)
+        out = index_workspace(ws, stats=True, db=db)
         assert f"-> {db}" in out and sorted(ws.rglob("*")) == before and {path.name for path in db.parent.iterdir()} >= {"x.sqlite", store.LOG_NAME}, out
 
 
@@ -161,7 +192,7 @@ def rebuilt(ws, name):
     """The rows of a new index over the same files."""
     fresh = ws.parent / name
     shutil.copytree(ws, fresh, ignore=shutil.ignore_patterns(".creatio-index"))
-    Indexed(fresh, kinds)
+    ask(fresh)
     return rows(fresh, *TABLES)
 
 
@@ -187,16 +218,16 @@ def test_a_column_read_through_a_child_follows_its_base():
             if name == "UsrLabBase":
                 schema.add_column("UsrInherited", "ShortText")
             schema.save()
-        Indexed(origin, kinds)
+        ask(origin)
         assert "UsrInherited" in str(rows(origin, TABLES[1])) and "UsrInherited?" not in str(rows(origin, TABLES[1]))
         for change, edit in (("rename", renamed), ("delete", shutil.rmtree)):
             for first, call in (("workspace", lambda ws: None), ("base package", one("UsrBasePkg")), ("both packages", one("UsrBasePkg", "UsrOtherPkg")),
-                                ("index", lambda ws: index_workspace(ws / "packages", kinds, kinds))):
+                                ("index", lambda ws: index_workspace(ws / "packages"))):
                 ws = Path(temp) / f"{change}-{first}"
                 shutil.copytree(origin, ws)
                 edit(ws / "packages/UsrBasePkg/Schemas/UsrLabBase")
                 call(ws)
-                Indexed(ws, kinds)
+                ask(ws)
                 found = rows(ws, *TABLES)
                 assert found == rebuilt(ws, f"{change}-{first}-fresh"), (change, first)
                 assert change == "delete" or str(found[1]).count("UsrInherited?") == 2, (first, found[1])  # the reader of each package
@@ -220,7 +251,41 @@ def test_two_writers_on_one_workspace():
         assert not failed, failed
         for name in ("UsrPkg", "UsrProc"):
             found, changes = refreshed(ws / "packages" / name)
-            assert found.schemas and changes == SAME
+            assert found.entries and changes == SAME
+
+
+def test_a_new_version_of_the_platform_beside_any_other_change():
+    """On purpose: the packages that hear of a change are not built whole a second time. The rows are those of a rebuild, whichever package changed,
+    whichever comes first, and also when a change of an earlier call is still owed to the others."""
+    def renamed(folder):
+        path = folder / "Schemas/UsrOrderStatus/descriptor.json"
+        path.write_bytes(path.read_bytes().replace(b'"UsrOrderStatus"', b'"UsrOrderState"'))
+
+    def another(folder):
+        shutil.copytree(folder / "Schemas/UsrOrder", folder / "Schemas/UsrOrder9")
+
+    def gone(folder):
+        shutil.rmtree(folder / "Schemas/UsrOrderStatus")
+
+    for order in (("UsrA", "UsrB", "UsrC"), ("UsrC", "UsrA", "UsrB"), ("UsrB", "UsrC", "UsrA")):
+        fixtures = dict(zip(order, (PAGES, DATA, PROCESSES)))
+        objects = next(name for name, source in fixtures.items() if source == PAGES)
+        for change in (renamed, another, gone):
+            for owed in (False, True):
+                with workspace(**fixtures) as ws:
+                    write(ws / f"packages/{order[2]}/Files/cs/UsrReader.cs", 'class UsrReader { void Run() { var s = new Select(uc).Column("Id").From("UsrOrderStatus") as Select; UsrOrder9 o; } }')
+                    ask(ws)
+                    if owed:  # one package alone: the others have not heard of it
+                        shutil.copytree(ws / f"packages/{objects}/Schemas/UsrOrderStatus", ws / f"packages/{objects}/Schemas/UsrOrder8")
+                        ask(ws / "packages" / objects)
+                        assert "touched" in stored(ws / "packages" / objects).head
+                    change(ws / "packages" / objects)
+                    write(ws / "project.json", '{"environment": {"platformVersion": "8.2.3.1"}}')
+                    index_workspace(ws, project=str(ws / "project.json"))
+                    found = rows(ws, *TABLES)
+                    index_workspace(ws, project=str(ws / "project.json"), rebuild=True)
+                    assert found == rows(ws, *TABLES), (order, change.__name__, owed)
+                    assert all("touched" not in stored(ws / "packages" / name).head for name in order)
 
 
 # ---------- what an entry holds ----------
@@ -228,26 +293,25 @@ def test_two_writers_on_one_workspace():
 def test_bindings_resources_and_an_older_format():
     with workspace(UsrPkg=DATA) as ws:
         package = ws / "packages/UsrPkg"
-        assert [key["value"] for key in refreshed(package)[0].data["data"]["UsrStatus"]["keys"]] == ["New", "In progress", "Done"]
+        assert [key["value"] for key in refreshed(package)[0].entries["Data/UsrStatus"]["keys"]] == ["New", "In progress", "Done"]
         columns = [{"ColumnName": "Code", "ColumnUId": "usr-code"}, {"ColumnName": "Name", "ColumnUId": "usr-name"}]
         values = [{"Row": [{"SchemaColumnUId": "usr-code", "Value": value}]} for value in ("UsrFirst", "UsrSecond")]
         bind(package, "UsrStatus", {"Schema": {"Name": "UsrOrderStatus"}, "Columns": columns}, data=values)
         write(package / "Data/UsrStatus/Localization/data.json", json.dumps({"PackageData": values}))  # no rows of its own
-        entry = refreshed(package)[0].data["data"]["UsrStatus"]
+        entry = refreshed(package)[0].entries["Data/UsrStatus"]
         assert (entry["rows"], entry["columns"], [key["value"] for key in entry["keys"]]) == (2, ["Code", "Name"], ["UsrFirst", "UsrSecond"])
         write(package / "Resources/UsrOrderStatus.Entity/resource.uk-UA.xml", strings("uk-UA", {"Caption": "x", "UsrOnlyHere": "y"}))
         found, _ = refreshed(package)
-        resources = found.schemas["UsrOrderStatus"]["resources"]
+        resources = found.entries["UsrOrderStatus"]["resources"]
         assert resources["cultures"][-1] == "uk-UA" and resources["missing"]["uk-UA"] == resources["keys"] - 1 > 0, resources
-        said = find_schema(package, kinds, "UsrOrderStatus")
+        said = find_schema(package, "UsrOrderStatus")
         assert "resources:" in said and "Data/UsrStatus (2 rows, UsrPkg)" in said
-        with patch.object(index, "read_text", side_effect=AssertionError("unexpected file read")):
-            assert "Data/UsrStatus (2 rows)" in lookups(package, kinds)
-        old = store.load_package(found.path, "UsrPkg")
-        old["format"], old["data"]["UsrStatus"]["rows"] = 1, 99
-        store.save_package(found.path, "UsrPkg", old)
+        with patch.object(Workspace, "text", side_effect=AssertionError("unexpected file read")):
+            assert "Data/UsrStatus (2 rows)" in lookups(package)
+        changed(ws, "update packages set head = replace(head, '\"format\": 9', '\"format\": 1')", "update nodes set entry = replace(entry, '\"rows\": 2', '\"rows\": 99')")
+        assert stored(package).head["format"] == 1 and stored(package).entries["Data/UsrStatus"]["rows"] == 99
         again, _ = refreshed(package)
-        assert again.data["format"] == index.INDEX_FORMAT and again.data["data"]["UsrStatus"]["rows"] == 2 and store.load_package(found.path, "UsrPkg") == again.data
+        assert again.head["format"] == 9 and again.entries["Data/UsrStatus"]["rows"] == 2
 
 
 def test_captions_in_the_culture_with_the_most_keys():
@@ -258,10 +322,10 @@ def test_captions_in_the_culture_with_the_most_keys():
         page.save()
 
         def captions(found):
-            field = next(element for element in found.schemas["UsrOrder_FormPage"]["elements"] if element["type"] == "crt.Input")
+            field = next(element for element in found.entries["UsrOrder_FormPage"]["elements"] if element["type"] == "crt.Input")
             assert field["parent"] and field["control"].startswith("$"), field
-            columns = found.schemas["UsrOrder"]["columns"]
-            return found.data["culture"], columns["UsrName"], columns["UsrDueDate"], field["caption"]
+            columns = found.entries["UsrOrder"]["columns"]
+            return found.head["culture"], columns["UsrName"], columns["UsrDueDate"], field["caption"]
 
         assert captions(refreshed(package)[0]) == ("en-US", "Name", "Due date", "Name")
         path = package / "Resources/UsrOrder.Entity/resource.uk-UA.xml"
@@ -273,15 +337,15 @@ def test_captions_in_the_culture_with_the_most_keys():
         assert captions(refreshed(package)[0]) == ("en-US", "Name", "Due date", "Name")
 
 
-def test_the_primary_culture():
+def test_the_culture_of_the_project_decides_a_tie():
     with workspace(UsrPkg=OBJECTS) as ws:
-        package, tie, primary = ws / "packages/UsrPkg", {"en-US": 5, "uk-UA": 5}, index.primary_culture
-        assert primary(tie, package) == "en-US" and primary({"de-DE": 5, "uk-UA": 5}, package) == "de-DE" and primary({}, package) == "en-US"
-        write(ws / "project.json", json.dumps({"culture": "uk-UA"}))
-        assert primary(tie, package) == "uk-UA" and primary({"en-US": 9, "uk-UA": 5}, package) == "en-US" and primary({}, package) == "uk-UA"
-        for broken in ("[]", "{", '{"culture": 7}'):
-            write(ws / "project.json", broken)
-            assert primary(tie, package) == "en-US"
+        package = ws / "packages/UsrPkg"
+        for path in sorted(package.glob("Resources/*/resource.en-US.xml")):
+            shutil.copy(path, path.with_name("resource.uk-UA.xml"))
+        assert refreshed(package)[0].head["culture"] == "en-US"
+        for settings, culture in (('{"culture": "uk-UA"}', "uk-UA"), ("{", "en-US")):
+            write(ws / "project.json", settings)
+            assert refreshed(package, rebuild=True)[0].head["culture"] == culture, settings
 
 
 def test_the_values_of_a_lookup_have_their_captions():
@@ -293,7 +357,7 @@ def test_the_values_of_a_lookup_have_their_captions():
             return {"Row": [{"SchemaColumnUId": "USR-CODE", "Value": code}] + ([{"SchemaColumnUId": "usr-name", "Value": name}] if name else [])}
 
         def keys():
-            return refreshed(package)[0].data["data"]["UsrStatus"]["keys"]
+            return refreshed(package)[0].entries["Data/UsrStatus"]["keys"]
 
         bind(package, "UsrStatus", {"Schema": {"Name": "UsrOrderStatus"}, "Columns": columns}, data=[row("new"), row("done", "Done")])
         for culture, found in (("en-US", [row("new", "New"), row("done", "Done")]), ("uk-UA", [row("new", "Novyi")])):
@@ -308,10 +372,10 @@ def test_the_version_of_the_platform_is_kept():
         package, project = ws / "packages/UsrPkg", ws / "project.json"
         for version, done in (("8.3.2.4199", "+5 added"), ("8.2.3", "~5 changed")):
             write(project, json.dumps({"environment": {"platformVersion": version}}))
-            assert done in index_workspace(package, kinds, kinds, project=str(project)) and PackageIndex(package, kinds).platform == version
-        assert "up to date" in index_workspace(package, kinds, kinds) and PackageIndex(package, kinds).head["platform"] == "8.2.3"
-        with patch.object(kinds, "stock_lookups", side_effect=kinds.stock_lookups) as asked:
-            lookups(package, kinds)
+            assert done in index_workspace(package, project=str(project)) and stored(package).head["platform"] == version
+        assert "up to date" in index_workspace(package) and stored(package).head["platform"] == "8.2.3"
+        with patch.object(kinds.CurrentKinds, "stock_lookups", return_value=frozenset()) as asked:
+            lookups(package)
             assert asked.call_args.args == ("8.2.3",)
 
 
@@ -327,19 +391,19 @@ def test_a_broken_item_costs_one_line():
         write(package / "Files/cs/UsrLegacy.cs", f"// {HELLO}\r\npublic class UsrLegacy {{ }}\r\n".encode("cp1251"))
         write(package / "Files/cs/UsrBroken.cs", b"public class UsrBroken { \x98\xff }")  # 0x98 is nothing in cp1251 either
         found, _ = refreshed(package)
-        assert found.schemas["Files/cs/UsrLegacy.cs"]["summary"].endswith(" (cp1251)") and found.lines("object") and not found.lines("page")
-        errors = found.lines("error")
+        assert found.entries["Files/cs/UsrLegacy.cs"]["summary"].endswith(" (cp1251)") and package_lines(package, "object") and not package_lines(package, "page")
+        errors = package_lines(package, "error").splitlines()
         assert len(errors) == 3 and "Files/cs/UsrBroken.cs" in errors[0] and "cannot read: UnicodeDecodeError: 'charmap'" in errors[0], errors
-        assert "Data/UsrEmpty/data.json: empty file (raised at index.py:" in errors[1] and "Data/UsrNoDescriptor/descriptor.json: missing" in errors[2], errors
+        assert "Data/UsrEmpty/data.json: empty file (raised at " in errors[1] and "Data/UsrNoDescriptor/descriptor.json: missing" in errors[2], errors
         tail = f"3 items unreadable (describe.py package {package} --kind error lists them)"
-        where = find_schema(package, kinds, "UsrOrderStatus")
-        assert "bindings: Data/UsrStatus (3 rows" in where and where.endswith(tail) and lookups(package, kinds).endswith(tail), where
-        assert find_schema(package, kinds, "UsrBroken.cs").startswith("Files/cs/UsrBroken.cs  cannot read, in UsrPkg: UnicodeDecodeError")
+        where = find_schema(package, "UsrOrderStatus")
+        assert "bindings: Data/UsrStatus (3 rows" in where and where.endswith(tail) and lookups(package).endswith(tail), where
+        assert find_schema(package, "UsrBroken.cs").startswith("Files/cs/UsrBroken.cs  cannot read, in UsrPkg: UnicodeDecodeError")
         log = (ws / ".creatio-index" / store.LOG_NAME).read_text(encoding="utf-8").splitlines()
         assert len(log) == 3 and any("\tUsrPkg\tdata\tData/UsrEmpty\t" in line for line in log), log
         write(package / "Data/UsrEmpty/data.json", '{"PackageData": []}')
-        assert "2 items unreadable" in find_schema(package, kinds, "UsrOrderStatus")
-        answer = index_workspace(package, kinds, kinds, rebuild=True)
+        assert "2 items unreadable" in find_schema(package, "UsrOrderStatus")
+        answer = index_workspace(package, rebuild=True)
         assert "    unreadable (2): Files/cs/UsrBroken.cs - UnicodeDecodeError" in answer and f"; errors.log: {ws / '.creatio-index' / store.LOG_NAME}" in answer, answer
 
 
@@ -351,11 +415,11 @@ def test_bindings_without_rows_are_no_errors():
         bind(package, "UsrNoKey", says, data="{}")
         bind(package, "UsrZero", says, data=b"")
         bind(package, "UsrNoFile", says)
-        found = refreshed(package)[0].data["data"]
-        assert {name: entry["rows"] for name, entry in found.items()} == {"UsrNoFile": 0, "UsrNoKey": 0, "UsrNull": 0, "UsrZero": 0}
-        assert "bindings: Data/UsrNoFile (0 rows)" in lookups(package, kinds)
+        found = refreshed(package)[0].entries
+        assert {key.removeprefix("Data/"): entry["rows"] for key, entry in found.items() if key.startswith("Data/")} == {"UsrNoFile": 0, "UsrNoKey": 0, "UsrNull": 0, "UsrZero": 0}
+        assert "bindings: Data/UsrNoFile (0 rows)" in lookups(package)
         bind(package, "UsrZero", says, data="{")
-        assert "skipped 1 unreadable items (UsrPkg/Data/UsrZero)" in lookups(package, kinds)
+        assert "skipped 1 unreadable items (UsrPkg/Data/UsrZero)" in lookups(package)
 
 
 def test_a_file_the_platform_refuses_makes_the_item_an_error():
@@ -371,25 +435,24 @@ def test_a_file_the_platform_refuses_makes_the_item_an_error():
         write(pages / "Schemas/UsrOrder_FormPage/UsrOrder_FormPage.less", b".a { content: '\x98'; }")  # no reader opens it
         write(pages / "Resources/UsrOrderStatus.Entity/resource.mk-MK.xml", strings("mk-MK", {"Caption": "x"}).encode("utf-16"))
         found, seen = refreshed(package)[0], refreshed(pages)[0]
-        assert found.schemas[name]["error"] == f"SqlScripts/{name}/{script.name}: {wide}" and found.schemas["Files/cs/UsrWide.cs"]["error"] == f"Files/cs/UsrWide.cs: {wide}"
-        assert found.schemas["UsrWideObject"]["error"] == f"Schemas/UsrWideObject/descriptor.json: {wide}"  # and not what a reader said of its nonsense
-        assert found.data["data"]["UsrStates"]["error"] == f"Data/UsrStates/filter.json: {wide}" and "(cp1251)" not in str(found.data)
-        assert seen.schemas["UsrOrderStatus"]["error"] == f"Resources/UsrOrderStatus.Entity/resource.mk-MK.xml: {wide}" and "mk-MK" not in seen.data["cultures"]
-        assert seen.schemas["UsrOrder_FormPage"]["error"].startswith("Schemas/UsrOrder_FormPage/UsrOrder_FormPage.less:15: UnicodeDecodeError: 'charmap'")
-        assert find_schema(ws, kinds, name).startswith(f"{name}  cannot read, in ")
+        assert found.entries[name]["error"] == f"SqlScripts/{name}/{script.name}: {wide}" and found.entries["Files/cs/UsrWide.cs"]["error"] == f"Files/cs/UsrWide.cs: {wide}"
+        assert found.entries["UsrWideObject"]["error"] == f"Schemas/UsrWideObject/descriptor.json: {wide}"  # and not what a reader said of its nonsense
+        assert found.entries["Data/UsrStates"]["error"] == f"Data/UsrStates/filter.json: {wide}" and "(cp1251)" not in str(found.entries)
+        assert seen.entries["UsrOrderStatus"]["error"] == f"Resources/UsrOrderStatus.Entity/resource.mk-MK.xml: {wide}" and "mk-MK" not in seen.head["cultures"]
+        assert seen.entries["UsrOrder_FormPage"]["error"].startswith("Schemas/UsrOrder_FormPage/UsrOrder_FormPage.less:15: UnicodeDecodeError: 'charmap'")
+        assert find_schema(ws, name).startswith(f"{name}  cannot read, in ")
         write(script, text)
-        assert "error" not in refreshed(package)[0].schemas[name]
+        assert "error" not in refreshed(package)[0].entries[name]
 
 
 def test_a_mended_file_loses_its_label_in_the_same_process():
     """On purpose: the current tree keeps `(cp1251)` for the life of the process."""
     with workspace(UsrPkg=PAGES) as ws:
         package = ws / "packages/UsrPkg"
-        path, found = package / "Files/cs/UsrOld.cs", PackageIndex(package, kinds)
+        path = package / "Files/cs/UsrOld.cs"
         for encoding, labelled, refused in (("cp1251", True, False), ("utf-16", False, True), ("utf-8", False, False)):
             write(path, f"// {HELLO}\nclass UsrOld {{ }}".encode(encoding))
-            found.refresh()  # one index object lives through all of them
-            entry = found.schemas["Files/cs/UsrOld.cs"]
+            entry = refreshed(package)[0].entries["Files/cs/UsrOld.cs"]
             assert (entry["summary"].endswith(" (cp1251)"), "error" in entry) == (labelled, refused), encoding
 
 
@@ -397,47 +460,67 @@ def test_what_a_reader_could_not_say():
     with workspace(UsrPkg=PAGES) as ws:
         package, path = ws / "packages/UsrPkg", "Files/cs/UsrOld.cs"
         write(package / path, f"// {HELLO}".encode("cp1251"))
-        with patch.object(kinds, "build_item", lambda *given: (Item("object", "Old", "2 columns", None, "M", "u", (), {}, "", "KeyError: 'a'", "ValueError: b"), None)):
-            entry = refreshed(package)[0].schemas[path]
+        with patch.object(kinds.CurrentKinds, "build_item", lambda *given: (Item("object", "Old", "2 columns", None, "M", "u", (), {}, "", "KeyError: 'a'", "ValueError: b"), None)):
+            entry = refreshed(package)[0].entries[path]
         assert (entry["deps"], entry["deps_error"], entry["captions_error"], entry["uid"]) == ([], "KeyError: 'a'", "ValueError: b", "u") and "error" not in entry
         log = (ws / ".creatio-index" / store.LOG_NAME).read_text(encoding="utf-8")
         assert f"\tUsrPkg\tdeps\t{path}\tKeyError: 'a'\n" in log and f"\tUsrPkg\tcaptions\t{path}\tValueError: b\n" in log, log
-        with patch.object(kinds, "build_item", lambda *given: (Item("csharp", summary="1 lines", error="x.cs:1: broken"), None)):
-            entry = refreshed(package, rebuild=True)[0].schemas[path]
+        with patch.object(kinds.CurrentKinds, "build_item", lambda *given: (Item("csharp", summary="1 lines", error="x.cs:1: broken"), None)):
+            entry = refreshed(package, rebuild=True)[0].entries[path]
         assert entry["error"] == "x.cs:1: broken" and entry["summary"] == "1 lines" and not {"deps", "manager", "uid", "resources"} & entry.keys(), entry
 
 
 def test_where_an_error_is():
-    with tempfile.TemporaryDirectory() as temp:
-        package = Path(temp)
-        write(package / "Schemas/UsrX/metadata.json", '\ufeff{"MetaData": {"\u0416": 1,, }}')
-        write(package / "Schemas/UsrX/body.js", b"var a = '\x98';")
-        files = ["Schemas/UsrX/gone.json", "Schemas/UsrX/body.js", "Schemas/UsrX/metadata.json"]
-        for fail, expected in ((lambda: json.loads((package / files[2]).read_text(encoding="utf-8-sig")), "Schemas/UsrX/metadata.json:25: JSONDecodeError: "),
-                               (lambda: json.loads("{,}"), "JSONDecodeError: "), (lambda: read_text(package / files[1]), "Schemas/UsrX/body.js:9: UnicodeDecodeError: 'charmap'")):
-            try:
-                fail()
-            except ValueError as error:
-                assert index.located(package, files, error).startswith(expected), index.located(package, files, error)
-        try:
-            {}["ManagerName"]
-        except KeyError as error:
-            assert index.located(package, [], error) == f"KeyError: 'ManagerName' (raised at {Path(__file__).name}:{error.__traceback__.tb_lineno})"
-        assert index.located(package, [], UnreadableFile(package / "x.sql", "UTF-16")) == "x.sql: UTF-16"
+    with workspace(UsrPkg=PAGES) as ws:
+        package = ws / "packages/UsrPkg"
+        write(package / "Schemas/UsrOrder/metadata.json", '\ufeff{"MetaData": {"\u0416": 1,, }}')  # the reader's own error: the byte in the file
+        write(package / "Schemas/UsrOrderStatus/note.js", b"var a = '\x98';")
+        bind(package, "UsrStates", {"Schema": {"Name": "UsrOrderStatus"}, "Columns": [{"IsKey": True}]})  # one of the index: the line that raised
+        entries = refreshed(package)[0].entries
+        assert re.match(r"Schemas/UsrOrder/metadata\.json:2\d: \w*DecodeError: ", entries["UsrOrder"]["error"]), entries["UsrOrder"]["error"]
+        assert entries["UsrOrderStatus"]["error"].startswith("Schemas/UsrOrderStatus/note.js:9: UnicodeDecodeError: 'charmap'")
+        assert re.fullmatch(r"KeyError: 'ColumnName' \(raised at build\.py:\d+\)", entries["Data/UsrStates"]["error"]), entries["Data/UsrStates"]["error"]
+
+
+def test_a_binding_with_two_broken_files_names_the_same_one_after_a_refresh():
+    """On purpose: after a refresh that matched the texts again it named the other one."""
+    with workspace(UsrPkg=PAGES) as ws:
+        package = ws / "packages/UsrPkg"
+        bind(package, "UsrStates", {"Schema": {"Name": "UsrOrderStatus"}, "Columns": []}, data="{", filter="{}".encode("utf-16"))
+        said = refreshed(package)[0].entries["Data/UsrStates"]["error"]
+        assert said.startswith("ValueError: Data/UsrStates/data.json: not JSON ("), said
+        shutil.copytree(package / "Schemas/UsrOrderStatus", package / "Schemas/UsrOrderStatus2")
+        path = package / "Schemas/UsrOrderStatus/metadata.json"
+        path.write_bytes(path.read_bytes() + b"\n")
+        for rebuild in (False, True):
+            assert refreshed(package, rebuild=rebuild)[0].entries["Data/UsrStates"]["error"] == said, rebuild
+
+
+def test_a_package_whose_dependencies_are_said_badly():
+    """On purpose: a refresh ended with a KeyError or a TypeError here. It equals a rebuild."""
+    with workspace(UsrPkg=PAGES) as ws:
+        path = ws / "packages/UsrPkg/descriptor.json"
+        says = json.loads(path.read_text(encoding="utf-8-sig"))
+        for number, (given, expected) in enumerate((([{"UId": "1"}, {"Name": "CrtBase"}], ["", "CrtBase"]), (None, []))):
+            says["Descriptor"]["DependsOn"] = given
+            write(path, json.dumps(says))
+            shutil.copytree(ws / "packages/UsrPkg/Schemas/UsrOrder", ws / f"packages/UsrPkg/Schemas/UsrOrder{number}")  # the head is written again when an item changed (M3)
+            assert refreshed(ws / "packages/UsrPkg")[0].head["depends_on"] == expected
+            assert rows(ws, *TABLES) == rebuilt(ws, f"fresh{number}")
 
 
 def test_folders_without_a_descriptor():
     with workspace(UsrPkg=PAGES) as ws:
         package = ws / "packages/UsrPkg"
-        before = find_schema(ws, kinds, "UsrOrder")
+        before = find_schema(ws, "UsrOrder")
         for folder in ("Data/UsrDraft/UsrEmpty", "Schemas/UsrDraft/UsrEmpty"):
             (package / folder).mkdir(parents=True)
-        assert find_schema(ws, kinds, "UsrOrder") == before and find_schema(ws, kinds, "UsrDraft").startswith("no schema named UsrDraft")
+        assert find_schema(ws, "UsrOrder") == before and find_schema(ws, "UsrDraft").startswith("no schema named UsrDraft")
         write(package / "Schemas/UsrDraft/metadata.json", "{")
-        said = find_schema(ws, kinds, "UsrDraft").splitlines()
+        said = find_schema(ws, "UsrDraft").splitlines()
         assert said[0] == f"skipped {package / 'Schemas/UsrDraft'}: no descriptor.json" and said[1].startswith("UsrDraft  cannot read, in UsrPkg: "), said
         write(package / "Schemas/UsrDraft/descriptor.json", '{"Descriptor": {"UId": "u", "Name": "UsrDraft"}}')
-        entry = refreshed(package)[0].schemas["UsrDraft"]
+        entry = refreshed(package)[0].entries["UsrDraft"]
         assert entry["kind"] == "?" and "missing ManagerName" in entry["error"] and "uid" not in entry, entry
 
 
@@ -446,38 +529,41 @@ def test_folders_without_a_descriptor():
 def test_a_store_that_cannot_be_written():
     with workspace(UsrPkg=PAGES) as ws:
         package, db = ws / "packages/UsrPkg", ws / ".creatio-index" / store.STORE_NAME
-        Indexed(ws, kinds)
+        ask(ws)
         shutil.copytree(package / "Schemas/UsrOrder", package / "Schemas/UsrOrder3")
         note = "(index stale: built from disk - the store cannot be written here: "
         if os.name == "nt" or os.geteuid():  # root writes a read-only file
             os.chmod(db, stat.S_IREAD)
             try:
-                said = find_schema(ws, kinds, "UsrOrder3").splitlines()
+                said = find_schema(ws, "UsrOrder3").splitlines()
                 assert said[0].startswith(note) and said[1].startswith(f"UsrOrder3  object in UsrPkg  ({package})"), said
-                assert "UsrOrder3" not in store.load_package(db, "UsrPkg")["schemas"]
+                assert "UsrOrder3" not in stored(package).entries
             finally:
                 os.chmod(db, stat.S_IREAD | stat.S_IWRITE)
-        real = store.save_package
+        real = store.SqliteStore.save
 
-        def refuses(path, *given):
-            if path == db:
+        def refuses(self, *given):
+            if self.path == db:
                 raise sqlite3.OperationalError("attempt to write a readonly database")
-            real(path, *given)  # the throwaway store of the call
+            real(self, *given)  # the throwaway store of the call
 
-        with patch.object(store, "save_package", refuses):
-            for said in (find_schema(ws, kinds, "UsrOrder3"), lookups(ws, kinds), find_text(ws, kinds, "UsrOrder")):
-                assert said.startswith(note), said
-        assert find_schema(ws, kinds, "UsrOrder3").startswith("UsrOrder3  object in UsrPkg")
+        with patch.object(store.SqliteStore, "save", refuses):
+            made = []
+            with patch.object(store.SqliteStore, "throwaway", side_effect=lambda packages, make=store.SqliteStore.throwaway: made.append(make(packages)) or made[-1]):
+                for said in (find_schema(ws, "UsrOrder3"), lookups(ws), find_text(ws, "UsrOrder")):
+                    assert said.startswith(note), said
+            assert len(made) == 3 and not any(one.path.parent.exists() for one in made)  # gone with their calls, and not when Python gets to it
+        assert find_schema(ws, "UsrOrder3").startswith("UsrOrder3  object in UsrPkg")
 
 
 def test_a_damaged_and_an_older_store_are_rebuilt():
     with workspace(UsrPkg=PAGES, UsrPkg2=PAGES) as ws:
-        out = index_workspace(ws, kinds, kinds, stats=True).splitlines()
+        out = index_workspace(ws, stats=True).splitlines()
         db = ws / ".creatio-index" / store.STORE_NAME
         assert sum(line.startswith(f"{db}: ") and f"format {store.STORE_FORMAT}, FTS5 " in line for line in out) == 1 and any(line.startswith("  UsrPkg2: built ") for line in out), out
         assert "packages 2, nodes " in next(line for line in out if line.startswith("  rows: "))
         with patch.object(store, "connect", side_effect=store.connect) as opened:  # one reader for a whole call, not one a package
-            assert find_schema(ws, kinds, "UsrOrder").startswith("UsrOrder  object in UsrPkg")
+            assert find_schema(ws, "UsrOrder").startswith("UsrOrder  object in UsrPkg")
             assert [call.kwargs for call in opened.call_args_list] == [{"write": False}]
 
         def damage():
@@ -485,60 +571,118 @@ def test_a_damaged_and_an_older_store_are_rebuilt():
                 path.unlink()
             db.write_bytes(b"not a database" * 100)
 
+        def damage_the_pages():
+            connection = sqlite3.connect(db)
+            connection.execute("pragma wal_checkpoint(truncate)")
+            connection.execute("pragma journal_mode = delete")
+            connection.close()
+            raw = db.read_bytes()
+            db.write_bytes(raw[:4096] + b"\x55" * (len(raw) - 4096))
+
         damage()
-        out = index_workspace(ws, kinds, kinds).splitlines()
+        out = index_workspace(ws).splitlines()
         assert out[0] == f"{db}: not a store this toolkit reads (file is not a database); rebuilt from disk" and "added" in out[1] and sum("not a store" in line for line in out) == 1, out
         damage()
-        assert find_schema(ws, kinds, "UsrOrder").startswith("UsrOrder  object in UsrPkg")  # a question mends it as well
+        assert find_schema(ws, "UsrOrder").startswith("UsrOrder  object in UsrPkg")  # a question mends it as well
+        for number, mends in enumerate((lambda: find_schema(ws, "UsrOrder"), lambda: index_workspace(ws))):  # a good header over damaged pages; a question gave up here before, on purpose
+            damage_the_pages()
+            said = mends()
+            assert said.startswith("UsrOrder  object in UsrPkg") if number == 0 else "(database disk image is malformed); rebuilt from disk" in said.splitlines()[0], said
+            assert "UsrOrder" in stored(ws / "packages/UsrPkg").entries
         connection = sqlite3.connect(db)
         connection.execute("update meta set value = '3' where key = 'format'")
         connection.commit()
         connection.close()
-        assert index_workspace(ws, kinds, kinds).splitlines()[0] == f"{db}: store format 3, this toolkit writes {store.STORE_FORMAT}; every package rebuilt"
+        assert index_workspace(ws).splitlines()[0] == f"{db}: store format 3, this toolkit writes {store.STORE_FORMAT}; every package rebuilt"
+
+
+# ---------- what lies outside the workspace ----------
+
+def test_the_captions_of_an_installation_are_read_once():
+    with workspace(UsrPkg=PAGES) as ws:
+        write(ws / "install/CrtBase/Resources/BaseEntity.Entity/resource.en-US.xml", strings("en-US", {"Columns.CreatedOn.Caption": "Created on"}))
+        write(ws / "install/CrtBase/Resources/BaseEntity.Entity/resource.uk-UA.xml", strings("uk-UA", {"Columns.CreatedOn.Caption": "x"}))  # no culture of the workspace
+        write(ws / "install/CrtCore/descriptor.json", '{"Descriptor": {"PackageVersion": "8.3.2.0"}}')
+        (ws / "install/CrtCore/Resources").mkdir()
+        write(ws / "project.json", '{"paths": {"platform": "install"}}')
+        said = index_workspace(ws).splitlines()
+        assert re.fullmatch(r"platform 8\.3\.2\.0: 1 captions of 1 packages \(en-US\) in \d+\.\d s", said[-1]), said
+        assert index_workspace(ws / "packages/UsrPkg").splitlines()[-1] == "platform 8.3.2.0: 1 captions, up to date"
+        write(ws / "project.json", '{"paths": {"platform": "nowhere"}}')
+        said = index_workspace(ws).splitlines()
+        assert said[0].startswith("UsrPkg: 5 schemas") and said[-1].startswith("platform: ") and "nowhere: no <Package>.gz archives" in said[-1], said
+
+
+def test_a_site_beyond_the_workspace():
+    def answers(sql):
+        if "information_schema" in sql:
+            return [{"object": "UsrOrder", "column": "UsrExtraId", "type": "uuid", "length": None}]
+        return [] if "with recursive" in sql else [{"name": "UsrFar", "uid": "AA", "manager": "EntitySchemaManager", "package": "UsrFarPkg", "caption": "Far"}]
+
+    def unknown(environment):
+        raise RuntimeError(f"no environment {environment}")
+
+    with workspace(UsrPkg=PAGES) as ws:
+        with patch.object(door, "site_rows", lambda environment: answers):
+            said = index_workspace(ws, env="dev").splitlines()
+        assert re.fullmatch(r"site dev \(\d{4}-\d\d-\d\d\): 1 columns beyond the workspace in 1 objects, 1 package not found; no table on the site: UsrOrderStatus, UsrPkg", said[-2]), said
+        assert re.fullmatch(r"site dev \(\d{4}-\d\d-\d\d\): 1 schemas beyond the workspace in 1 packages \(prefixes Usr\)", said[-1]), said
+        assert re.fullmatch(r"UsrFar  object 'Far'  site: UsrFarPkg \(not in workspace\)  \(dev, \d{4}-\d\d-\d\d\)", find_schema(ws, "usrfar"))
+        with patch.object(door, "site_rows", unknown):
+            assert index_workspace(ws, env="dev").splitlines()[-1] == "site dev: no environment dev"
+        assert find_schema(ws, "UsrFar").startswith("UsrFar  object 'Far'")  # what the last pass found stays
+
+
+def test_the_prefixes_of_a_flat_folder_of_packages():
+    """On purpose: they come from the project.json everything else is read from, and no longer from the folder above."""
+    with workspace(UsrPkg=PAGES) as ws:
+        flat = ws.parent / "flat"
+        shutil.copytree(ws / "packages", flat)
+        for folder, prefix in ((ws.parent, "Above"), (flat, "Beside")):
+            write(folder / "project.json", json.dumps({"prefixes": [prefix]}))
+        with patch.object(door, "site_rows", lambda environment: lambda sql: []):
+            assert index_workspace(flat, env="dev").endswith("(prefixes Beside)") and index_workspace(flat / "UsrPkg", env="dev").endswith("(prefixes Beside)")
 
 
 # ---------- answers ----------
 
 def test_lookups_follow_the_chain_of_parents():
     with workspace(UsrPkg=PAGES) as ws:
-        out = lookups(ws, kinds)
+        out = lookups(ws)
         assert out.splitlines()[0].startswith("1 lookups in UsrPkg") and "  UsrOrderStatus" in out and "parent BaseLookup" in out, out
         assert "0 own columns" in out and "bindings: none" in out and "used by 1" in out and "not decided" not in out, out
 
 
+def test_the_lines_of_one_package_or_of_all():
+    with workspace(UsrB=PAGES, UsrA=SCRIPTS) as ws:
+        one, other = (package_lines(ws / "packages" / name) for name in ("UsrA", "UsrB"))
+        assert one and other and package_lines(ws) == f"{one}\n{other}" and package_lines(ws, "page").count("\n") == 1 and package_lines(ws, "error") == ""
+        shutil.rmtree(ws / "packages/UsrB/Schemas/UsrOrder")
+        assert "  object    UsrOrder " in other and "  object    UsrOrder " not in package_lines(ws)  # it looks at the disk first, as every question
+
+
 def test_long_lists_are_cut_and_continued():
     with workspace(UsrPkg=PAGES) as ws:
-        found = refreshed(ws / "packages/UsrPkg")[0]
+        package = ws / "packages/UsrPkg"
+        found = refreshed(package)[0]
 
         def entry(kind, parent, *refs):
             return {"kind": kind, "parent": parent, "caption": "", "summary": "", "files": {}, "refs": list(refs)}
 
         schemas = {f"UsrLookup{n}": entry("object", "BaseLookup", "UsrA", "UsrB", "UsrC") for n in range(3)} | {f"UsrUnknown{n}": entry("object", "UsrExternal") for n in range(3)}
         schemas |= {f"UsrUser{n}": entry("page", None, *(f"UsrLookup{m}" for m in range(3))) for n in range(3)}
-        with patch.object(PackageIndex, "refresh"):
-            store.save_package(found.path, "UsrPkg", {**found.data, "schemas": schemas})
+        entries = {NodeId("UsrPkg", "Schemas", name): entry for name, entry in schemas.items()}
+        store.SqliteStore(ws / ".creatio-index" / store.STORE_NAME, ()).save("UsrPkg", found.head, entries)
+        states = [State("UsrPkg", found.head)]
+        with patch.object(door, "refresh", lambda parts, **given: Refreshed(states, states, parts.store)):  # the rows are made up: no disk has them
             more = "  ... 2 more; next: offset=1; add limit=0 for all"
-            first, whole = find_schema(ws, kinds, "UsrLookup0", 1), find_schema(ws, kinds, "UsrLookup0", 0)
+            first, whole = find_schema(ws, "UsrLookup0", 1), find_schema(ws, "UsrLookup0", 0)
             assert first.count(more) == 2 and "UsrB" not in first and "UsrUser1" not in first and "UsrC" in whole and "UsrUser2" in whole and "... " not in whole
-            page = find_schema(ws, kinds, "UsrLookup0", 1, 1)
+            page = find_schema(ws, "UsrLookup0", 1, 1)
             assert "refers to: UsrB" in page and "UsrA" not in page and page.count("  ... 1 more; next: offset=2") == 2, page
-            assert lookups(ws, kinds, 1).count(more) == 2 and "... " not in lookups(ws, kinds, 0)
-            page = lookups(ws, kinds, 1, 1).splitlines()
+            assert lookups(ws, 1).count(more) == 2 and "... " not in lookups(ws, 0)
+            page = lookups(ws, 1, 1).splitlines()
             assert page[1].startswith("  UsrLookup1 ") and page[2] == "  ... 1 more; next: offset=2; add limit=0 for all" and page[-2].strip().startswith("UsrUnknown1 "), page
-
-
-def test_cut():
-    lines = [str(number) for number in range(5)]
-    assert index.cut(lines, 0) == lines and index.cut(lines, 5) == lines and index.cut([], 1, offset=3) == []
-    assert index.cut(lines, 2) == ["0", "1", "  ... 3 more; add limit=0 for all"]
-    assert index.cut(lines, 2, offset=2) == ["2", "3", "  ... 1 more; next: offset=4; add limit=0 for all"] and index.cut(lines, 2, offset=4) == ["4"]
-    assert index.cut(lines, 2, offset=9) == ["  (offset 9 is past the end: 5 lines)"]
-    for wrong in ({"limit": -1}, {"offset": -1}):
-        try:
-            index.cut(lines, **wrong)
-        except QueryError:
-            continue
-        raise AssertionError(wrong)
 
 
 def test_text_in_the_indexed_files():
@@ -546,26 +690,26 @@ def test_text_in_the_indexed_files():
         package = ws / "packages/UsrPkg"
         script = package / "Schemas/UsrOrder_FormPage/UsrOrder_FormPage.js"
         write(script, script.read_bytes().replace(b"/**SCHEMA_HANDLERS*/[]", b'/**SCHEMA_HANDLERS*/[{request: "usr.ApproveOrderRequest"}]'))
-        said = find_text(ws, kinds, r"usr\.ApproveOrderRequest").splitlines()
+        said = find_text(ws, r"usr\.ApproveOrderRequest").splitlines()
         assert said[0] == r"1 lines match /usr\.ApproveOrderRequest/ in 1 items" and said[1].startswith("UsrPkg/UsrOrder_FormPage (page) 29: handlers: "), said
         amount = '"A2": "UsrAmount"'
-        assert find_text(ws, kinds, amount).splitlines()[1] == f"UsrPkg/UsrOrder (object) 56: {amount}," and find_text(ws, kinds, amount, "page").startswith("no line matches")
-        around = find_text(package, kinds, amount, "object", 1).splitlines()
+        assert find_text(ws, amount).splitlines()[1] == f"UsrPkg/UsrOrder (object) 56: {amount}," and find_text(ws, amount, "page").startswith("no line matches")
+        around = find_text(package, amount, "object", 1).splitlines()
         assert [line.split(") ", 1)[1][:3] for line in around[1:4]] == ["55-", "56:", "57-"], around
         resource = package / "Resources/UsrOrder.Entity/resource.en-US.xml"
         write(resource, resource.read_bytes().replace(b'Value="Order"', b'Value="UsrOnlyInResources"', 1))
-        assert find_text(ws, kinds, "UsrOnlyInResources").startswith("no line matches") and find_text(ws, kinds, "UsrOnlyInResources", "resource").startswith("1 lines match")
-        assert len(find_text(ws, kinds, '"A2"', "object", limit=2).splitlines()) == 4 and find_text(ws, kinds, r"^\s+handlers:", "page").startswith("2 lines match")
+        assert find_text(ws, "UsrOnlyInResources").startswith("no line matches") and find_text(ws, "UsrOnlyInResources", "resource").startswith("1 lines match")
+        assert len(find_text(ws, '"A2"', "object", limit=2).splitlines()) == 4 and find_text(ws, r"^\s+handlers:", "page").startswith("2 lines match")
         write(package / "Files/cs/UsrImage.cs", b"\0 UsrOnlyHere")  # binary: left alone
         write(package / "Files/cs/UsrLegacy.cs", f"// {HELLO} UsrOnlyHere".encode("cp1251"))
-        assert find_text(ws, kinds, f"{HELLO} UsrOnlyHere").startswith("1 lines match") and find_text(ws, kinds, "UsrOnlyHere").startswith("1 lines match")
+        assert find_text(ws, f"{HELLO} UsrOnlyHere").startswith("1 lines match") and find_text(ws, "UsrOnlyHere").startswith("1 lines match")
         write(package / "Files/cs/UsrBroken.cs", b"\x98 UsrOnlyHere")
-        said = find_text(ws, kinds, "UsrNowhere")
+        said = find_text(ws, "UsrNowhere")
         assert said.startswith("/UsrNowhere/ not found in what could be read") and "partial: skipped 1 unreadable items (UsrPkg/Files/cs/UsrBroken.cs)" in said, said
-        assert "outside scope: skipped 1" in find_text(ws, kinds, "UsrNowhere", "page")
+        assert "outside scope: skipped 1" in find_text(ws, "UsrNowhere", "page")
         for wrong in ({"pattern": "("}, {"pattern": "x", "context": -1}, {"pattern": "x", "limit": -1}):
             try:
-                find_text(ws, kinds, **wrong)
+                find_text(ws, **wrong)
             except QueryError:
                 continue
             raise AssertionError(wrong)

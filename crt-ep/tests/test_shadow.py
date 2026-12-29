@@ -54,7 +54,7 @@ def test_a_difference_is_counted_and_only_a_refused_file_is_a_reason():
     refused = compared(rows(), rows(error="Schemas/UsrOrder/x.sql: UTF-16; the platform reads UTF-8"))
     assert refused["nodes"] == (1, 2, 0) and refused["packages"] == (1, 0, 0), refused
     assert compared(rows(), rows(error="ValueError: x"))["nodes"] == (1, 0, 2)
-    assert compared(rows(error="x (raised at index.py:7)"), rows(error="x (raised at index.py:91)"))["nodes"] == (1, 0, 0)
+    assert compared(rows(error="x (raised at index.py:7)"), rows(error="x (raised at build.py:91)"))["nodes"] == (1, 0, 0)
     assert compared(rows(error="x (raised at files.py:7)"), rows(error="x (raised at files.py:91)"))["nodes"] == (1, 0, 2)
 
 

@@ -1,0 +1,96 @@
+"""The tables of the store, and an entry as their rows.
+
+    <workspace>/.creatio-index/crt-ep.sqlite       (next to the package when it is not in a clio workspace)
+
+    meta      (key, value)                              format of the store
+    packages  (name, uid, version, depends_on, culture, cultures, refreshed_at, unreadable, head)
+    nodes     (package, kind, name, uid, caption, summary, parent, entry)   one per schema; a binding is `Data/<name>`,
+                                                                           its object the parent
+    files     (package, node, path, size, mtime)
+    edges     (package, node, to_kind, to_name, to_uid, via, ref, detail)  the typed deps of an entry
+    refs      (package, node, to_name)                  the names an entry's text refers to; a binding refers to its object
+    captions  FTS5 (package, node, kind, key, culture, text)               what `resolve` searches: the schema's own
+              caption, its columns', elements', parameters', rules' captions, a binding's lookup values (key = the value)
+
+The tables the S31 passes fill (S26-T03; the rows are theirs, a package refresh never touches them):
+
+    platform_captions (package, schema, key, culture, text)   the captions of the local platform install (S31-T09);
+                                                              `meta.platform_version` is that install's version
+    site_columns (env, at, package_of_object, object, name, type, package, caption, missing)
+                                                              columns the site's table has and the workspace does not
+                                                              define (S31-T10); a table missing on the site is one row
+                                                              with `missing` = 1 and no name
+    site_schemas (env, at, name, uid, kind, package, caption) schemas of the workspace's prefixes on the site that no
+                                                              workspace package defines (S31-T11)
+
+`at` is the ISO time of the pass: a pass replaces the rows of its env.
+
+`entry` is the entry as JSON, unchanged; `head` the head of the package; the other columns are taken from them when it is saved, for the questions.
+Without FTS5 `captions` is a plain table.
+"""
+
+from __future__ import annotations
+
+import json
+
+from crt_ep.application.ports.store import Entry
+from crt_ep.domain.schema.identity import NodeId, key_of
+
+STORE_FORMAT = "4"  # a new table or column bumps it: every package is made anew
+DDL = (
+    "create table if not exists meta (key text primary key, value text)",
+    "create table if not exists packages (name text primary key, uid text, version text, depends_on text, culture text, "
+    "cultures text, refreshed_at text, unreadable integer, head text)",
+    "create table if not exists nodes (package text, kind text, name text, uid text, caption text, summary text, "
+    "parent text, entry text, primary key (package, name))",
+    "create table if not exists files (package text, node text, path text, size integer, mtime integer, primary key (package, path))",
+    "create table if not exists edges (package text, node text, to_kind text, to_name text, to_uid text, via text, ref text, detail text)",
+    "create index if not exists edges_to_name on edges (to_name collate nocase)",
+    "create index if not exists edges_to_uid on edges (to_uid)",
+    "create index if not exists nodes_name on nodes (name collate nocase)",
+    "create table if not exists refs (package text, node text, to_name text, primary key (package, node, to_name))",
+    "create index if not exists refs_to_name on refs (to_name)",
+    "create table if not exists platform_captions (package text, schema text, key text, culture text, text text)",
+    "create index if not exists platform_captions_schema on platform_captions (schema collate nocase, key)",
+    "create table if not exists site_columns (env text, at text, package_of_object text, object text, name text, type text, "
+    "package text, caption text, missing integer)",
+    "create index if not exists site_columns_object on site_columns (env, object collate nocase)",
+    "create table if not exists site_schemas (env text, at text, name text, uid text, kind text, package text, caption text)",
+    "create index if not exists site_schemas_name on site_schemas (env, name collate nocase)",
+)
+TABLES = ("packages", "nodes", "files", "edges", "refs", "captions", "platform_captions", "site_columns", "site_schemas")
+CAPTIONS_FTS = "create virtual table if not exists captions using fts5(package, node, kind, key, culture, text, tokenize='unicode61')"
+CAPTIONS_PLAIN = "create table if not exists captions (package text, node text, kind text, key text, culture text, text text)"
+CAPTION_GROUPS = (("columns", "column"), ("elements", "element"), ("parameters", "parameter"), ("rules", "rule"))
+CAPTION_KINDS = frozenset({"object", "page", "process", "dcm", "user-task", "rules", "classic"})  # the kinds `resolve` finds by their own caption
+
+
+def kind_of(node: NodeId, entry: Entry) -> str:
+    """As the store and its log name it: the entry of a binding does not say one."""
+    return "data" if node.collection == "Data" else entry.get("kind", "?")
+
+
+def rows_of(folder: str, culture: str, entries: dict[NodeId, Entry]):
+    """The rows of nodes, files, edges, captions and refs."""
+    nodes, files, edges, captions, refs = [], [], [], [], []
+    for node, e in entries.items():
+        name, kind = key_of(node), kind_of(node, e)
+        parent = e.get("schema") if kind == "data" else e.get("parent")  # a binding builds on its object
+        nodes.append((folder, kind, name, e.get("uid"), e.get("caption"), e.get("summary"), parent, json.dumps(e, ensure_ascii=False)))
+        refs += [(folder, name, to) for to in sorted(set(e.get("refs") or []) | ({parent} if kind == "data" and parent else set()))]
+        files += [(folder, name, rel, st[0], st[1]) for rel, st in (e.get("files") or {}).items()]
+        edges += [(folder, name, d.get("kind"), d.get("name"), d.get("uid"), d.get("via"), d.get("ref"),
+                   json.dumps(d["detail"], ensure_ascii=False) if d.get("detail") else None) for d in e.get("deps") or []]
+        if "error" in e:
+            continue
+        if kind in CAPTION_KINDS:  # the rows `resolve` searches, in its order; a row without a caption is found by its name
+            captions.append((folder, name, kind, "", culture, e.get("caption") or ""))
+        for group, ckind in CAPTION_GROUPS:
+            values = e.get(group)
+            if isinstance(values, dict):
+                captions += [(folder, name, ckind, key, culture, text if isinstance(text, str) else "") for key, text in values.items()]
+            elif isinstance(values, list):  # a page's elements: [{"name", "caption"}]
+                captions += [(folder, name, ckind, el["name"], culture, el.get("caption") or "") for el in values if isinstance(el, dict)]
+        if kind == "data":
+            captions += [(folder, name, "lookup", str(k.get("value")), culture, k.get("caption") or "") for k in e.get("keys") or [] if isinstance(k, dict)]
+    return nodes, files, edges, captions, refs
