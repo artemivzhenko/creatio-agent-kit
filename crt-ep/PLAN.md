@@ -53,6 +53,8 @@ crt-ep/
       site/             a site, clio, a local installation
       legacy/           the bridge, until stage 2
     interfaces/       how it is called
+      actions.py        the one table of what both doors offer, and the parts put together
+      index.py          the index put together; its calls join the table with S72-T01B
       cli/  mcp/        two equal doors to the same use cases
       text/             results as text, one renderer for both
     gates/            the check of this structure
@@ -131,7 +133,7 @@ Five points where the work can stop and still be worth something. Each has one c
 |---|---|---|---|
 | A. The ground | steps 0 and 1 | the rules are enforced, the ground equals the original, the pattern model / files stands on one example | the check, the parity |
 | B. The equal index | step 2 | a second index gives the same answers and reports its inputs | answer parity, the completeness test, **the first shadow run** |
-| C. The judge | steps 3 and 4 | every wrong answer of today is known by name; six parts, same answers | the list of known differences, the second shadow run |
+| C. The judge | steps 3 and 4 | every wrong answer of today is known by name; the index in its layers, same answers | the list of known differences, the second shadow run |
 | D. The correct index | step 5 | no unexplained difference after any change | the list is empty but for the fast mode, the hand-written list, the third shadow run |
 | E. The stage | step 6 | the cost is known and accepted | the exit of the stage |
 
@@ -213,7 +215,7 @@ Written **before** the index is taken apart, because it judges everything after.
 - *Detecting* a change and *propagating* it are tested apart, so a failure names its half.
 - Today's differences are listed as known. A new one fails the suite; the list may only shrink.
 
-**Exit:** every known difference is on the list; the run takes under 60 seconds and gives the same result twice.
+**Exit:** every known difference is on the list; the run takes under four minutes and gives the same result twice. (Planned were 60 seconds; the judge grew to generated sequences and stops, and takes three.)
 
 ### Step 4. The index in six parts
 

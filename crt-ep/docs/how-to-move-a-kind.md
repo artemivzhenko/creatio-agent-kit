@@ -106,9 +106,9 @@ for a dry run or the package-relative paths from `opened.save(now)`. Both call `
 against the original with `check_uid_unchanged`. A new model has no original.
 
 The facts are plain data the use case got from the index, a site or another reader: the parent's tree, `{object: columns}`, `{uid: name}`. Where the old class did
-`self.workspace.find(...)`, the new function has an argument. When a change needs a UId of another schema, the use case finds it first: `script_uids(packages, name)` reads every matching descriptor and raises if any is unreadable.
+`self.workspace.find(...)`, the new function has an argument. When a change needs a UId of another schema, the door finds it first and hands it in: `script_uids(packages, name)` reads every matching descriptor and raises if any is unreadable.
 It returns sorted, distinct logical UIds. Two layers of one schema are one logical UId and cause no ambiguity.
-A new kind gets no search over all packages of its own: the look-up will come from the names the index holds, and `script_uids` goes when it is there.
+A new kind gets no search over all packages of its own: it asks the index (`Facts.named`, `WorkspaceFiles.identities`). `script_uids` goes when the first kind after the SQL script moves.
 The caller decides. An empty list is a miss, one UId goes to `add_dependency`, and with several the caller asks and writes nothing.
 
 A **`ValueError`** says that the caller asked for something that does not exist: an unknown engine, a bad name. The model stays as it was. A **`Problem`** says that the model as it stands
@@ -123,7 +123,11 @@ Reading still works. The interruption is found, not repaired: compare the pendin
 A text renderer looks nothing up. It gets what it shows: `describe(script, problems)`; for an object also `{uid: name}` of the objects its lookups lead to, and where the parent came from.
 A name it was not given is shown as the UId.
 
-### 7. Tables and templates?
+### 7. A schema in another package?
+
+Nothing here needs one yet. The first kind whose parent lies in another package gets its repository from `infrastructure/files/workspace.py`, which knows all packages; it makes no scan of its own.
+
+### 8. Tables and templates?
 
 A small table is Python data in the domain, as the data types in `domain/schema/constants.py`. A large one, such as the stock objects, stays a file that `infrastructure` reads and hands in.
 A caption that stands in two places is changed by one function: `set_caption(schema, text, cultures)` writes the resource string and, for en-US, the descriptor.
