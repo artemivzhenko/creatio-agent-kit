@@ -35,22 +35,8 @@ class NodeId:
 
 
 def key_of(node: NodeId) -> str:
-    """The item inside its package as one text, for the store and for people. An object and a script of one name share it (S72-T02)."""
+    """The item inside its package as one text: the name column of the store, and what people read. A schema and a script of one name have the same."""
     return f"Data/{node.name}" if node.collection == "Data" else node.name
-
-
-def node_of(package: str, key: str, files: Iterable[str]) -> NodeId:
-    """The way back from `key_of`. The key does not say the collection of a schema or a script; any file of the item does, but its resources, which lie
-    elsewhere."""
-    collection = next((top for file in files if (top := file.partition("/")[0]) != "Resources"), "")
-    return NodeId(package, collection, key.removeprefix("Data/") if collection == "Data" else key)
-
-
-def as_on_disk[Value](stored: dict[NodeId, Value], disk: Iterable[NodeId]) -> dict[NodeId, Value]:
-    """What the store holds, under the items of the disk: where a script takes the place of an object of its name, or gives it back, the store still
-    knows one item under one key (S72-T02)."""
-    here = {key_of(node): node for node in disk}
-    return {here.get(key_of(node), node): value for node, value in stored.items()}
 
 
 @dataclass(frozen=True)

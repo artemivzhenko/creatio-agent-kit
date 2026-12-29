@@ -60,7 +60,8 @@ class Kinds(Protocol):
         ...
 
     def build_item(self, node: NodeId, files: Iterable[str], culture: str, platform: str) -> tuple[Item, Inputs]:
-        """`files` are the item's own, from the package: an error is found again in them. A failure is in the item, never raised."""
+        """The collection of the node decides the reader, never its name: another item can have the same. `files` are the item's own, from the package: an
+        error is found again in them. A failure is in the item, never raised."""
         ...
 
     def object_named(self, name: str, platform: str) -> tuple[tuple[str, str | None], Inputs]:

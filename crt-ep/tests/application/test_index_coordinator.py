@@ -182,15 +182,17 @@ def test_an_item_that_went_takes_the_references_to_it_along():
     assert world.store.rows["B"][1][code("B", "UsrReader")]["refs"] == [] and world.kinds.built == [("B", "Files/UsrReader.cs")]
 
 
-def test_a_script_that_takes_the_place_of_an_object_is_the_same_item_changed():
+def test_an_object_and_a_script_of_one_name_are_two_items():
     world = World()
     world.refresh()
-    script = NodeId("A", "SqlScripts", "UsrOrder")
+    order, script = schema("A", "UsrOrder"), NodeId("A", "SqlScripts", "UsrOrder")
+    world.disk["A"] = {script: "x", order: "x"}
+    assert world.refresh().first[0].changes == Changes(added=(script,)) and list(world.store.rows["A"][1]) == [order, script]
+    assert world.kinds.built == [("A", "UsrOrder"), ("B", "Files/UsrReader.cs")]  # the name means something else now: who says it is read again
+    world.disk["A"][order] = "xy"
+    assert world.refresh().first[0].changes == Changes(changed=(order,))
     world.disk["A"] = {script: "x"}
-    assert world.refresh().first[0].changes == Changes(changed=(script,))
-    assert world.kinds.built == [("A", "UsrOrder"), ("B", "Files/UsrReader.cs")]  # an object it was: who named it is read again
-    world.disk["A"] = {schema("A", "UsrOrder"): "x"}
-    assert world.refresh().first[0].changes == Changes(changed=(schema("A", "UsrOrder"),))
+    assert world.refresh().first[0].changes == Changes(removed=(order,)) and list(world.store.rows["A"][1]) == [script]
 
 
 def test_a_version_a_registry_and_a_culture_make_everything_anew():

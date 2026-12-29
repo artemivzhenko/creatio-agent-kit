@@ -13,7 +13,7 @@ from datetime import datetime
 from crt_ep.application.ports.files import WorkspaceFiles
 from crt_ep.application.ports.kinds import Kinds
 from crt_ep.application.ports.store import Entry, Head, Store, WholeStore
-from crt_ep.domain.schema.identity import NodeId, as_on_disk
+from crt_ep.domain.schema.identity import NodeId
 
 from .build import build, matched_again
 from .plan import INDEX_FORMAT, Changes, by_place, complete, first_look, primary_culture, read_again
@@ -103,10 +103,10 @@ def _update(parts: Parts, was: State, rebuild: bool, platform: str | None, told:
     registry = "|".join(parts.kinds.names())
     disk = files.snapshot(was.package)
     stored = {node: entry["files"] for node, entry in was.entries.items()} if was.entries is not None else parts.store.files(was.package) if head else {}
-    look = first_look(disk, as_on_disk(stored, disk), head, told, registry, platform, rebuild)
+    look = first_look(disk, stored, head, told, registry, platform, rebuild)
     if look.is_empty:
         return None
-    entries = as_on_disk(_entries(parts.store, was), disk)
+    entries = _entries(parts.store, was)
     counts = files.cultures(was.package)
     culture = primary_culture(counts, parts.culture)
     names = symbols(files)

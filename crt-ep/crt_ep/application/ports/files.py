@@ -48,7 +48,7 @@ class WorkspaceFiles(Protocol):
         ...
 
     def resources(self, node: NodeId) -> list[tuple[str, str]] | None:
-        """(culture, path) of an item's resource files; None when it has no resource folder."""
+        """(culture, path) of an item's resource files; None when no resource folder belongs to it."""
         ...
 
     def rows_of(self, node: NodeId) -> tuple[list[str], list[str]]:

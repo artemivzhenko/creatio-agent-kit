@@ -93,6 +93,6 @@ def read_again(todo: Plan, before: dict[NodeId, Entry], after: dict[NodeId, Entr
     return {node for node, entry in after.items() if todo.names & {name.lower() for name in before[node].get("refs", []) + entry.get("refs", [])}}
 
 
-def by_place(node: NodeId) -> tuple[bool, str]:
-    """Bindings after everything else, as the store has them."""
-    return node.collection == "Data", node.name
+def by_place(node: NodeId) -> tuple[bool, str, str]:
+    """Bindings after everything else, a schema before the script of its name, as the store has them."""
+    return node.collection == "Data", node.name, node.collection

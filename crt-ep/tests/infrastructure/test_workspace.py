@@ -88,10 +88,34 @@ def test_the_snapshot_of_a_package():
         assert [node.collection for node in found] == ["Schemas", "Schemas", "SqlScripts", "Files", "Files", "Data"] and {node.package for node in found} == {"UsrPkg"}
         size, time = found[NodeId("UsrPkg", "Files", "Files/cs/UsrA.cs")]["Files/cs/UsrA.cs"]
         assert (size, time) == (16, (folder / "Files/cs/UsrA.cs").stat().st_mtime_ns)
-        write(folder / "SqlScripts/UsrOrder/descriptor.json")  # a script takes the place of the schema of its name
-        found = Workspace(folder).snapshot("UsrPkg")
-        assert NodeId("UsrPkg", "Schemas", "UsrOrder") not in found
-        assert list(found[NodeId("UsrPkg", "SqlScripts", "UsrOrder")]) == ["SqlScripts/UsrOrder/descriptor.json", *order[-2:]]
+
+
+def test_who_a_resource_folder_belongs_to():
+    """The snapshot and `resources` say the same: of the names that claim a folder the longest, of a schema and a script the schema."""
+    order, script, longer, view = (NodeId("UsrPkg", *item) for item in (("Schemas", "UsrOrder"), ("SqlScripts", "UsrOrder"), ("SqlScripts", "UsrOrder.Entity"), ("SqlScripts", "UsrView")))
+    with tempfile.TemporaryDirectory() as temp:
+        folder = package(Path(temp))
+        for path in ("Schemas/UsrOrder/metadata.json", "SqlScripts/UsrOrder/descriptor.json", "SqlScripts/UsrOrder.Entity/descriptor.json", "SqlScripts/UsrView/descriptor.json", "SqlScripts/UsrOrder.X/x.sql",
+                     *(f"Resources/{name}/resource.en-US.xml" for name in ("UsrOrder.Entity", "UsrOrder.X.Entity", "UsrOrder.Entity.Sql", "UsrView.Sql", "UsrOrders.Entity", "UsrOrder"))):
+            write(folder / path)
+        (folder / "Schemas/UsrView").mkdir()  # without a file it is no schema
+
+        def owned():
+            found = Workspace(folder)
+            said = {node: [path.split("/")[1] for path in files if path.startswith("Resources/")] for node, files in found.snapshot("UsrPkg").items()}
+            assert said == {node: [path.split("/")[1] for _, path in found.resources(node) or ()] for node in said}
+            return said
+
+        assert owned() == {order: ["UsrOrder.Entity", "UsrOrder.X.Entity"], script: [], longer: ["UsrOrder.Entity.Sql"], view: ["UsrView.Sql"]}
+        assert Workspace(folder).resources(script) is None
+        shutil.rmtree(folder / "SqlScripts/UsrOrder.Entity")
+        assert owned() == {order: ["UsrOrder.Entity", "UsrOrder.Entity.Sql", "UsrOrder.X.Entity"], script: [], view: ["UsrView.Sql"]}
+        shutil.rmtree(folder / "Schemas/UsrOrder")
+        assert owned() == {script: ["UsrOrder.Entity", "UsrOrder.Entity.Sql", "UsrOrder.X.Entity"], view: ["UsrView.Sql"]}
+        write(folder / "Schemas/UsrOrder/metadata.json")
+        write(folder / "SqlScripts/UsrOrder.Entity/Descriptor.json")  # another name than the scan asks for, which Windows finds all the same: no item
+        write(folder / "Resources/UsrOrder..Entity/resource.en-US.xml")  # `UsrOrder.` is no name in the listing, and `UsrOrder` for Windows
+        assert owned() == {order: ["UsrOrder..Entity", "UsrOrder.Entity", "UsrOrder.Entity.Sql", "UsrOrder.X.Entity"], script: [], view: ["UsrView.Sql"]}
 
 
 def test_the_text_of_a_file():
@@ -124,6 +148,8 @@ def test_the_resources():
             write(folder / "Resources" / path, strings.format('<Item Name="k" Value="v" />' * keys))
         write(folder / "Resources/UsrA.Entity/resource.fr-FR.xml", "x".encode("utf-16"))  # it is not counted
         (folder / "Resources/UsrC.Entity").mkdir()
+        for number, name in enumerate(("UsrA", "UsrC", "UsrD")):
+            schema(folder, name, number)
         found = Workspace(folder)
         assert found.cultures("UsrPkg") == {"en-US": 3, "uk-UA": 0, "de-DE": 1}
         assert found.resources(NodeId("UsrPkg", "Schemas", "UsrA")) == [(culture, f"Resources/{path}/resource.{culture}.xml") for path, culture in (

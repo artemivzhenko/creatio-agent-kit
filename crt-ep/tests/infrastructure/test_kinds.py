@@ -141,6 +141,27 @@ def test_every_item_says_what_it_was_made_from():
             assert count >= 50 and foreign >= 10 and misses >= 100 and (errors >= 4) == broken, (count, foreign, misses, errors)
 
 
+def test_the_collection_chooses_the_reader():
+    """An object, a script and a binding of one name; then the object without its descriptor, which is nothing else of its name."""
+    with tempfile.TemporaryDirectory() as temp:
+        package = small(temp)
+        for folder, root in (("SqlScripts", "SqlScript"), ("Data", "Descriptor")):
+            (package / folder / "UsrOrder").mkdir(parents=True)
+            (package / folder / "UsrOrder/descriptor.json").write_text(json.dumps({root: {"UId": "5d2a1c3e-0000-4000-8000-000000000003", "Name": "UsrOrder"}}))
+        (package / "Schemas/UsrOrder/metadata.json").write_text('{"MetaData": {"Schema": {}}}')
+
+        def read(collection):
+            return kinds.CurrentKinds(*around(package)).build_item(NodeId("UsrPkg", collection, "UsrOrder"), [], "en-US", "")[0]
+
+        assert (read("Schemas").kind, read("Schemas").uid[-1]) == ("object", "1") and (read("SqlScripts").kind, read("SqlScripts").uid[-1]) == ("sql", "3")
+        (package / "Schemas/UsrOrder/descriptor.json").unlink()
+        assert read("SqlScripts").kind == "sql"
+        for gone in ("SqlScripts", "Data"):
+            assert read("Schemas").kind == "?" and "no schema named UsrOrder" in read("Schemas").error
+            shutil.rmtree(package / gone)
+        assert "has no schema, SQL script, data binding or C# file named UsrOrder" in read("Schemas").error  # the words of the current tree
+
+
 def test_a_reader_past_the_recorder_is_found():
     with tempfile.TemporaryDirectory() as temp:
         workspace = fixture_workspace(Path(temp).resolve() / "ws")

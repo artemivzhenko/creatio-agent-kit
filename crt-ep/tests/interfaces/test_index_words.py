@@ -1,9 +1,9 @@
 """The words of the index, from values."""
 
-from crt_ep.application.index.queries import Hits, Line, QueryError
+from crt_ep.application.index.queries import Found, Hits, Line, QueryError, Whereabouts
 from crt_ep.domain.schema.identity import NodeId
 from crt_ep.domain.schema.references import SchemaEdge
-from crt_ep.interfaces.text.index import Place, cut, edge_line, hits, package
+from crt_ep.interfaces.text.index import Place, cut, edge_line, hits, package, whereabouts
 
 ORDER, BINDING, VIEW = NodeId("UsrPkg", "Schemas", "UsrOrder"), NodeId("UsrPkg", "Data", "UsrRows"), NodeId("UsrFar", "SqlScripts", "UsrView")
 PLACES = {"UsrPkg": Place("UsrShown", "C:\\ws\\packages\\UsrPkg"), "UsrFar": Place("UsrFar", "/ws/packages/UsrFar")}
@@ -34,6 +34,20 @@ def test_the_lines_of_a_package():
     whole, view, rows = f"  object    {'UsrOrder':<36} {repr('Order'):<34} 2 columns", f"  ?         {'UsrView':<36} {'':<34} cannot read: broken", f"  data      {'Data/UsrRows':<36} {'':<34} cannot read: empty"
     for kind, expected in (("", [whole, view, rows]), ("error", [view, rows]), ("schema", [view]), ("object", [whole]), ("page", []), ("data", [])):
         assert package(entries, kind) == expected, kind
+
+
+def test_a_schema_and_a_script_of_one_name():
+    script, line = NodeId("UsrPkg", "SqlScripts", "UsrOrder"), "UsrOrder is both a schema and an SQL script. Bindings, dependents and users are found by name, so both show the same ones."
+
+    def said(*found):
+        return whereabouts("usrorder", Whereabouts([Found(node, {"kind": "x", "summary": "", "caption": "", "files": {}, **entry}, [], [], []) for node, entry in found], [], [], {}), PLACES, 0, 0)
+
+    both = said((ORDER, {}), (script, {}))
+    assert both[0] == line and [text for text in both if text.startswith("UsrOrder  ")] == ["UsrOrder  x in UsrShown  (C:\\ws\\packages\\UsrPkg)"] * 2
+    for one in (((ORDER, {}),), ((ORDER, {}), (VIEW, {})), ((ORDER, {}), (script, {"error": "x"})), ((ORDER, {}), (NodeId("UsrFar", "SqlScripts", "usrorder"), {}))):  # another spelling has users of its own
+        assert not any("both" in text for text in said(*one)), one
+    assert said((ORDER, {}), (NodeId("UsrFar", "SqlScripts", "UsrOrder"), {}))[0] == line
+    assert hits("x", Hits([Line(node, "x", 1, True, "x") for node in (ORDER, script)], {}, {}), PLACES, "", 40)[0] == "2 lines match /x/ in 2 items"
 
 
 def test_a_search_says_what_it_could_not_read():

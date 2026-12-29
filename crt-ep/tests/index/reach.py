@@ -88,7 +88,8 @@ def _strip_ws_value(value, variants: tuple[str, ...]):
 
 
 def read_store(db: Path, workspace: Path | None = None) -> dict:
-    """Read every compared table directly with plain sqlite3, leaving out refreshed_at, built, seconds and the workspace path."""
+    """Read every compared table directly with plain sqlite3, leaving out refreshed_at, built, seconds, the format of the store and the workspace path.
+    A script beside a schema of its name is called `SqlScripts/<name>` in every table."""
     db = Path(db)
     empty = {table: [] for table in TABLES} | {"touched": {}}
     if not db.is_file():
@@ -110,6 +111,7 @@ def read_store(db: Path, workspace: Path | None = None) -> dict:
                 head = json.loads(raw_head) if raw_head else {}
                 head.pop("built", None)
                 head.pop("seconds", None)
+                head.pop("store", None)
                 pending = head.pop("touched", [])
                 touched[name] = list(pending) if isinstance(pending, list) else []
                 head = _strip_ws_value(head, variants)
@@ -117,33 +119,38 @@ def read_store(db: Path, workspace: Path | None = None) -> dict:
                     name, uid, version, depends_on, culture, cultures, unreadable,
                     json.dumps(head, sort_keys=True, ensure_ascii=False),
                 ])
+        shared = set(con.execute("select package, name from nodes group by package, name having count(*) > 1")) if "nodes" in have else set()
+
+        def label(package: str, collection: str, name: str) -> str:
+            return f"SqlScripts/{name}" if collection == "SqlScripts" and (package, name) in shared else name
+
+        def named(rows) -> list[list]:
+            return [[package, label(package, collection, node), *rest] for package, collection, node, *rest in rows]
+
         if "nodes" in have:
-            for package, kind, name, uid, caption, summary, parent, raw_entry in con.execute(
-                "select package, kind, name, uid, caption, summary, parent, entry from nodes"
+            for package, collection, kind, name, uid, caption, summary, parent, raw_entry in con.execute(
+                "select package, collection, kind, name, uid, caption, summary, parent, entry from nodes"
             ):
                 entry = _strip_ws_value(json.loads(raw_entry), variants) if raw_entry else {}
                 out["nodes"].append([
-                    package, kind, name, uid,
+                    package, kind, label(package, collection, name), uid,
                     _strip_workspace_path(caption, None, variants) if isinstance(caption, str) else caption,
                     _strip_workspace_path(summary, None, variants) if isinstance(summary, str) else summary,
                     parent,
                     json.dumps(entry, sort_keys=True, ensure_ascii=False),
                 ])
         if "files" in have:
-            out["files"] = [list(row) for row in con.execute("select package, node, path, size, mtime from files")]
+            out["files"] = named(con.execute("select package, collection, node, path, size, mtime from files"))
         if "edges" in have:
-            out["edges"] = [
-                list(row)
-                for row in con.execute("select package, node, to_kind, to_name, to_uid, via, ref, detail from edges")
-            ]
+            out["edges"] = named(con.execute("select package, collection, node, to_kind, to_name, to_uid, via, ref, detail from edges"))
         if "refs" in have:
-            out["refs"] = [list(row) for row in con.execute("select package, node, to_name from refs")]
+            out["refs"] = named(con.execute("select package, collection, node, to_name from refs"))
         if "captions" in have:
             out["captions"] = [
                 [package, node, kind, key, culture, _strip_workspace_path(text, None, variants) if isinstance(text, str) else text]
-                for package, node, kind, key, culture, text in con.execute(
-                    "select package, node, kind, key, culture, text from captions"
-                )
+                for package, node, kind, key, culture, text in named(con.execute(
+                    "select package, collection, node, kind, key, culture, text from captions"
+                ))
             ]
         out["touched"] = touched
         return out

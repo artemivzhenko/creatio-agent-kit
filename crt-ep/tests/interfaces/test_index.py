@@ -21,6 +21,7 @@ TOOLS = ROOT.parent / "creatio-knowledge-base/no-code/tools"
 sys.path.append(str(TOOLS))  # the bridge needs the current tree
 
 from creatio_schemas.describe import index as old_index  # noqa: E402
+from creatio_schemas.describe import store as old_store  # noqa: E402
 from creatio_schemas.entity import EntitySchema  # noqa: E402
 from creatio_schemas.page import PageSchema  # noqa: E402
 from creatio_schemas.workspace import Workspace as OldWorkspace  # noqa: E402
@@ -589,11 +590,87 @@ def test_a_damaged_and_an_older_store_are_rebuilt():
             said = mends()
             assert said.startswith("UsrOrder  object in UsrPkg") if number == 0 else "(database disk image is malformed); rebuilt from disk" in said.splitlines()[0], said
             assert "UsrOrder" in stored(ws / "packages/UsrPkg").entries
-        connection = sqlite3.connect(db)
-        connection.execute("update meta set value = '3' where key = 'format'")
-        connection.commit()
-        connection.close()
-        assert index_workspace(ws).splitlines()[0] == f"{db}: store format 3, this toolkit writes {store.STORE_FORMAT}; every package rebuilt"
+        old_index.index_workspace(ws)
+        for mends in (find_schema, index_workspace):  # a real store of format 4: that of the current tree has the same tables
+            for path in db.parent.glob(db.name + "*"):
+                path.unlink()
+            shutil.copyfile(db.with_name("index.sqlite"), db)
+            said = mends(ws, "UsrOrder").splitlines() if mends is find_schema else mends(ws).splitlines()
+            assert said[0].startswith("UsrOrder  object in UsrPkg") if mends is find_schema else said[0] == f"{db}: store format 4, this toolkit writes {store.STORE_FORMAT}; every package rebuilt", said
+            assert "up to date" in index_workspace(ws).splitlines()[0] and "UsrOrder" in stored(ws / "packages/UsrPkg2").entries, mends
+        old_store.connect(db).close()  # a program of format 4 that was not restarted writes its number, and nothing else changes
+        said = index_workspace(ws, stats=True).splitlines()
+        assert "up to date" in said[0] and any(f"KB, format {store.STORE_FORMAT}, FTS5 " in line for line in said) and not any("rebuil" in line for line in said), said
+
+
+def test_an_object_and_a_script_of_one_name():
+    """Both are answers, each with what is its own; who uses the name is the same for both, and the answer says so."""
+    with workspace(UsrPkg=PAGES) as ws:
+        package = ws / "packages/UsrPkg"
+        alone = find_schema(ws, "UsrOrder", 0).splitlines()
+        write(package / "SqlScripts/UsrOrder/descriptor.json", '{"SqlScript": {"UId": "5d2a1c3e-0000-4000-8000-000000000001", "Name": "UsrOrder", "DBEngineType": 2, "InstallType": 1}}')
+        write(package / "SqlScripts/UsrOrder/UsrOrder.sql", 'select 1 from "UsrOrderStatus";')
+        assert "added: UsrOrder" in index_workspace(ws)
+        said = find_schema(ws, "UsrOrder", 0).splitlines()
+        script = next(at for at, line in enumerate(said) if line.startswith("UsrOrder  sql in UsrPkg"))
+        assert said[0].startswith("UsrOrder is both a schema and an SQL script. ") and said[1:script] == alone  # the object as if it were alone
+        used = [line for line in alone if line.startswith(("  dependents: ", "  used by: "))]
+        own = [line.strip() for line in said[script + 1:] if line not in used]
+        assert len(used) == 2 and all(line in said[script:] for line in used) and "refers to: UsrOrderStatus" in own and not any("Schemas/" in line or line.startswith("resources") for line in own), own
+        assert len([line for line in own if "/SqlScripts/UsrOrder/" in line]) == 2
+        shutil.rmtree(package / "SqlScripts")
+        assert "removed: UsrOrder" in index_workspace(ws) and find_schema(ws, "UsrOrder", 0).splitlines() == alone
+
+
+def test_a_name_that_begins_another_one():
+    """On purpose: a folder of resources that two items claim ends the refresh of the current tree."""
+    with workspace(UsrPkg=PAGES) as ws:
+        package = ws / "packages/UsrPkg"
+        write(package / "SqlScripts/UsrOrder.Entity/descriptor.json", '{"SqlScript": {"UId": "5d2a1c3e-0000-4000-8000-000000000001", "Name": "UsrOrder.Entity"}}')
+        write(package / "Resources/UsrOrder.Entity.Sql/resource.uk-UA.xml", strings("uk-UA", {"UsrA": "a"}))
+        index_workspace(ws)
+        entries = stored(package).entries
+        assert entries["UsrOrder.Entity"]["resources"]["cultures"] == ["uk-UA"] and "uk-UA" not in entries["UsrOrder"]["resources"]["cultures"]
+        assert {node for node, path in rows(ws, "select node, path from files where path like 'Resources/UsrOrder.Entity%'")[0]} == {"UsrOrder", "UsrOrder.Entity"} and "up to date" in index_workspace(ws)
+
+
+def test_the_scan_and_the_store_name_the_same_schemas():
+    """One process, whatever happens to the packages: the schemas a look-up finds are those of the store, with the same UIds."""
+    def says(package, name, number, **more):
+        write(package / "Schemas" / name / "descriptor.json", json.dumps({"Descriptor": {"UId": f"5D2A1C3E-0000-4000-8000-0000000000{number:02}", "Name": name, "ManagerName": "EntitySchemaManager", **more}}))
+        write(package / "Schemas" / name / "metadata.json", '{"MetaData": {"Schema": {}}}')
+
+    def same(ws, *names):
+        index_workspace(ws)
+        scanned = sorted((schema.name, schema.uid.lower()) for schema in Workspace(ws).identities())
+        assert scanned == rows(ws, "select name, uid from nodes where collection = 'Schemas' order by 1, 2")[0] and [name for name, _ in scanned] == sorted(names), scanned
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+        first, second = Path(temp) / "ws", Path(temp) / "other"
+        package, far = first / "packages/UsrPkg", first / "packages/UsrFar"
+        for folder in (package, far):
+            write(folder / "descriptor.json", json.dumps({"Descriptor": {"UId": "u", "Name": folder.name}}))
+        says(package, "UsrOrder", 1)
+        says(far, "UsrFarOne", 2)
+        same(first, "UsrOrder", "UsrFarOne")
+        before = Workspace(first).identities()
+        says(package, "UsrOrder", 3, Caption="Order")  # in place: no time of a folder moves
+        same(first, "UsrOrder", "UsrFarOne")
+        assert Workspace(first).identities() != before
+        says(package, "UsrLine", 4)
+        same(first, "UsrOrder", "UsrLine", "UsrFarOne")
+        shutil.rmtree(package / "Schemas/UsrOrder")
+        same(first, "UsrLine", "UsrFarOne")
+        (package / "Schemas/UsrLine").rename(package / "Schemas/UsrRow")
+        says(package, "UsrRow", 4)
+        same(first, "UsrRow", "UsrFarOne")
+        shutil.copytree(first, second, ignore=shutil.ignore_patterns(".creatio-index"))
+        shutil.rmtree(far / "Schemas")  # the folder of a package replaced, as a pull does
+        says(far, "UsrFarOne", 5)
+        says(far, "UsrFarTwo", 6)
+        same(first, "UsrRow", "UsrFarOne", "UsrFarTwo")
+        same(second, "UsrRow", "UsrFarOne")  # another workspace with the same names, one with another UId
+        same(first, "UsrRow", "UsrFarOne", "UsrFarTwo")
 
 
 # ---------- what lies outside the workspace ----------

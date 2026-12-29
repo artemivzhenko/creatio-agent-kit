@@ -5,6 +5,9 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S72-T02 (step 1): an object and an SQL script of one name are two items of the index of `crt-ep`, each with its own files, facts and edges, and `find_schema` answers with both; before, one item had the facts of the object and the files of
+  the script. Who uses the name is found by name and shown for both, and the answer says so. A folder of resources has one owner, so a script `UsrOrder.Entity` beside an object `UsrOrder` no longer ends the refresh.
+  The store has format 5: an older one gets its new tables at the next refresh, in one transaction, and keeps what the passes over a site and an installation brought. Restart a server that ran before the update.
 - S72-T04 (run 2) takes the index of `crt-ep` apart into its layers: the packages on the disk, the store and the two passes are adapters behind ports, the plan of a refresh is a pure function of values, one refresh serves every
   caller, and the words stand apart. The tables and the answers stay equal to the current tree's; no exception of the architecture check is left. Nine known differences are gone with the direct refresh of one package. On purpose:
   a question makes a store with damaged pages anew; a `project.json` in cp1251 is read, and a broken one given by name says its path; the prefixes of a flat folder of packages come from the `project.json` inside it; a package

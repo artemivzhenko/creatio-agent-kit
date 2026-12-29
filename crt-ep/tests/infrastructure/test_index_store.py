@@ -1,18 +1,27 @@
 """The store of the index: one SQLite file for a workspace."""
 
+import shutil
 import sqlite3
+import sys
 import tempfile
+import threading
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
+
+sys.path.append(str(Path(__file__).resolve().parents[3] / "creatio-knowledge-base/no-code/tools"))  # the program of format 4
+
+from creatio_schemas.describe import store as old  # noqa: E402
 
 from crt_ep.application.ports.site import SiteColumn, SiteSchema
 from crt_ep.application.ports.store import Binding, Dependent, ItemFiles, ObjectFact, Referrer
 from crt_ep.domain.schema.identity import NodeId
 from crt_ep.domain.schema.references import SchemaEdge
-from crt_ep.infrastructure.index import store
+from crt_ep.infrastructure.index import store, tables
 from crt_ep.infrastructure.index.store import SqliteStore
 
 BROKEN, ORDER, STATES = NodeId("UsrPkg", "Schemas", "UsrBroken"), NodeId("UsrPkg", "Schemas", "UsrOrder"), NodeId("UsrPkg", "Data", "UsrStates")
+SCRIPT = NodeId("UsrPkg", "SqlScripts", "UsrOrder")
 HEAD = {"format": 9, "package": "UsrPkg", "version": "1.0", "depends_on": ["UsrBase"], "culture": "en-US", "cultures": {"en-US": 2}, "built": "2026-12-27T00:00:00"}
 ENTRIES = {
     BROKEN: {"kind": "?", "caption": "", "summary": "", "parent": None, "files": {"Schemas/UsrBroken/metadata.json": [1, 2]}, "refs": [], "error": "ValueError: x"},
@@ -20,6 +29,8 @@ ENTRIES = {
             "refs": ["UsrStatus"], "deps": [{"kind": "object", "name": "UsrStatus", "via": "lookup", "ref": "uid", "uid": "u2", "detail": ["UsrState"]}],
             "columns": {"UsrState": "State", "UsrNote": None}, "uid": "u1"},
     STATES: {"schema": "UsrStatus", "columns": ["Name"], "rows": 1, "keys": [{"value": "new", "caption": "New"}], "files": {"Data/UsrStates/data.json": [3, 4]}, "refs": [], "deps": []}}
+SQL = {"kind": "sql", "caption": "", "summary": "postgresql", "parent": None, "files": {"SqlScripts/UsrOrder/UsrOrder.sql": [5, 6]}, "refs": ["UsrStatus"],
+       "deps": [{"kind": "object", "name": "UsrStatus", "via": "table", "ref": "text", "uid": "u2"}]}
 
 
 def rows(path, sql):
@@ -57,6 +68,7 @@ def test_a_package_comes_back_as_it_was_saved():
             assert found.files("UsrPkg") == {node: entry["files"] for node, entry in ENTRIES.items()}
         assert rows(path, "select name, version, depends_on, culture, cultures, refreshed_at, unreadable from packages") == [
             ("UsrPkg", "1.0", '["UsrBase"]', "en-US", '{"en-US": 2}', "2026-12-27T00:00:00", 1)]
+        assert rows(path, "select json_extract(head, '$.store') from packages") == [("5",)]
         assert rows(path, "select name, kind, parent, uid from nodes order by rowid") == [("UsrBroken", "?", None, None), ("UsrOrder", "object", "BaseEntity", "u1"), ("Data/UsrStates", "data", "UsrStatus", None)]
         assert rows(path, "select node, to_name, to_uid, via, detail from edges") == [("UsrOrder", "UsrStatus", "u2", "lookup", '["UsrState"]')]
         assert rows(path, "select node, to_name from refs order by node") == [("Data/UsrStates", "UsrStatus"), ("UsrOrder", "UsrStatus")]  # a binding refers to its object
@@ -67,15 +79,40 @@ def test_a_package_comes_back_as_it_was_saved():
         assert [rows(path, f"select count(*) from {table}") for table in ("nodes", "files", "edges", "refs", "captions")] == [[(0,)]] * 5
 
 
-def test_an_item_is_known_whatever_the_order_of_its_files():
-    """The resources may come first: the collection is read from any other file."""
-    script = NodeId("UsrPkg", "SqlScripts", "UsrOrder")
-    files = {"SqlScripts/UsrOrder/UsrOrder.sql": [1, 1], "SqlScripts/UsrOrder/descriptor.json": [1, 1], "Resources/UsrOrder.Sql/resource.en-US.xml": [1, 1]}
-    for given in (files, dict(reversed(files.items()))):
-        with tempfile.TemporaryDirectory() as temp:
-            path = stored(temp, entries={script: {"kind": "sql", "caption": "", "summary": "", "files": given, "refs": []}})
-            with opened(path) as found:
-                assert list(found.entries("UsrPkg")) == list(found.files("UsrPkg")) == [node for node, _, _ in found.files_of()] == [script]
+def test_the_columns_of_an_item():
+    for node, columns in ((ORDER, ("UsrPkg", "Schemas", "UsrOrder")), (SCRIPT, ("UsrPkg", "SqlScripts", "UsrOrder")), (STATES, ("UsrPkg", "Data", "Data/UsrStates")),
+                          (NodeId("UsrPkg", "Files", "Files/Data/x.cs"), ("UsrPkg", "Files", "Files/Data/x.cs")), (NodeId("UsrPkg", "Schemas", "Data/x"), ("UsrPkg", "Schemas", "Data/x"))):
+        assert tables.columns_of(node) == columns and tables.node_of(*columns) == node
+
+
+def test_a_schema_and_a_script_of_one_name():
+    """Two items in every table; what names them finds both, and what they name is their own."""
+    with tempfile.TemporaryDirectory() as temp:
+        path = stored(temp, entries=ENTRIES | {SCRIPT: SQL})
+        with opened(path) as found:
+            assert found.entries("UsrPkg") == ENTRIES | {SCRIPT: SQL} and list(found.entries("UsrPkg")) == [BROKEN, ORDER, SCRIPT, STATES]
+            assert found.files("UsrPkg") == {node: entry["files"] for node, entry in (ENTRIES | {SCRIPT: SQL}).items()}
+            assert [(node, entry["kind"]) for node, entry in found.named("UsrOrder")] == [(ORDER, "object"), (SCRIPT, "sql")]
+            status = NodeId("", "Schemas", "UsrStatus")
+            assert [(user.node, user.kind, user.edge.via) for user in found.dependents(status)] == [(ORDER, "object", "lookup"), (SCRIPT, "sql", "table")]
+            assert found.referrers(status) == [Referrer(ORDER, "object"), Referrer(SCRIPT, "sql"), Referrer(STATES, "data")]
+            assert [item.node for item in found.files_of()] == [BROKEN, ORDER, SCRIPT, STATES]
+        assert all(rows(path, f"select distinct collection from {table} where {name} = 'UsrOrder' order by 1") == [("Schemas",), ("SqlScripts",)]
+                   for table, name in (("nodes", "name"), ("files", "node"), ("edges", "node"), ("refs", "node")))
+        assert rows(path, "select collection, node from captions where kind in ('object', 'lookup')") == [("Schemas", "UsrOrder"), ("Data", "Data/UsrStates")]
+
+
+def test_the_two_joins_go_by_their_indexes():
+    """They run once for every item found."""
+    plans = {}
+    with tempfile.TemporaryDirectory() as temp, opened(stored(temp)) as found:
+        def explained(self, sql, **given):
+            plans[len(plans)] = [row[3] for row in self._reader().execute("explain query plan " + sql.replace("{pkgs}", "package in (select value from json_each(:pkgs))"), {"pkgs": "[]", **given})]
+            return []
+        with patch.object(SqliteStore, "_ask", explained):
+            assert found.dependents(ORDER) == found.referrers(ORDER) == []
+    for plan, index in zip(plans.values(), ("e USING INDEX edges_to_name (to_name=?)", "r USING INDEX refs_to_name (to_name=?)"), strict=True):
+        assert f"SEARCH {index}" in plan and "SEARCH n USING INDEX sqlite_autoindex_nodes_1 (package=? AND collection=? AND name=?)" in plan, plan
 
 
 def test_a_write_that_dies_leaves_the_package_as_it_was():
@@ -113,12 +150,12 @@ def test_an_older_store_and_no_store():
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / "none.sqlite"
         with opened(path) as found:
-            assert (found.formats(), found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ((None, "4"), {}, {}, None) and not path.exists()
+            assert (found.formats(), found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ((None, "5"), {}, {}, None) and not path.exists()
         path = stored(temp)
         with opened(path) as found:
-            assert found.formats() == ("4", "4") and found.reset == ""
+            assert found.formats() == ("5", "5") and found.reset == ""
         connection = sqlite3.connect(path)
-        connection.execute("update packages set head = replace(head, '\"store\": \"4\"', '\"store\": \"3\"')")
+        connection.execute("update packages set head = replace(head, '\"store\": \"5\"', '\"store\": \"3\"')")
         connection.commit()
         connection.close()
         with opened(path) as found:
@@ -129,6 +166,107 @@ def test_an_older_store_and_no_store():
             with opened(foreign) as found:
                 ask(found)
                 assert found.reset == "file is not a database" and not foreign.exists()  # said, and made anew
+
+
+def old_store(path):
+    """What the program of format 4 left: a package of ours, one that is gone, the rows of both passes, and an index of another shape."""
+    assert old.STORE_FORMAT == "4" and int(store.STORE_FORMAT) > 4
+    for package, entries in (("UsrPkg", {"UsrOrder": ENTRIES[ORDER]}), ("UsrGone", {"UsrOld": ENTRIES[ORDER]})):
+        old.save_package(path, package, {**HEAD, "schemas": entries, "data": {}})
+    connection = old.connect(path)
+    with connection:
+        connection.execute("insert into platform_captions values ('CrtBase', 'UsrBase', 'Caption', 'en-US', 'Base')")
+        connection.execute("insert into site_schemas values ('dev', '2026-12-01T00:00:00Z', 'UsrFar', 'aa', 'object', 'UsrFarPkg', null)")
+        connection.execute("insert into meta values ('platform_version', '8.3.2')")
+        connection.execute("drop index site_schemas_name")  # no format has changed an index of a pass yet: this one stands for it
+        connection.execute("create index site_schemas_name on site_schemas (caption)")
+    connection.close()
+
+
+def everything(path):
+    """The shape of a store and its rows, but for what the passes brought and the number a program writes for people."""
+    connection = sqlite3.connect(path)
+    try:
+        shape = sorted(connection.execute("select type, name, sql from sqlite_master where name not like 'captions_%'"))
+        return shape, {table: sorted(map(repr, connection.execute(f"select * from {table}"))) for table in tables.OF_PACKAGES}
+    finally:
+        connection.close()
+
+
+def test_an_older_store_becomes_a_new_one():
+    with tempfile.TemporaryDirectory() as temp:
+        path, new = Path(temp) / "old.sqlite", Path(temp) / "new.sqlite"
+        old_store(path)
+        for at in (path, new):
+            with opened(at) as found:
+                assert found.head("UsrPkg") == {} and found.formats() == (("4" if at == path else None), "5")
+                found.save("UsrPkg", HEAD, ENTRIES | {SCRIPT: SQL})
+                assert found.entries("UsrPkg") == ENTRIES | {SCRIPT: SQL} and found.formats() == ("5", "5")
+        assert everything(path) == everything(new)  # the columns, every index, the rows: the package that is gone is gone here too
+        with opened(path) as found:  # the disk could not give these back
+            assert found.platform() == ({"platform_version": "8.3.2"}, 1) and found.platform_caption("UsrBase", "Caption", "en-US") == "Base" and [hit.schema.package for hit in found.on_sites("UsrFar")] == ["UsrFarPkg"]
+
+
+def test_two_writers_over_an_older_store():
+    """The first makes the tables; between any two of its statements another program opens the store: this one, or one of format 4 that was not restarted.
+    Nobody finds a store without tables, and at the end nothing tells it from a new one."""
+    def ours(path):
+        with opened(path, "UsrNext") as other:
+            other.save("UsrNext", HEAD, {NodeId("UsrNext", "Schemas", "UsrOther"): ENTRIES[ORDER]})
+
+    def theirs(path):
+        old.connect(path).close()
+
+    make, first_thread = store._make_tables, threading.current_thread()
+    with tempfile.TemporaryDirectory() as temp:
+        kept, new = Path(temp) / "kept.sqlite", Path(temp) / "new.sqlite"
+        old_store(kept)
+
+        def first(path, at, other):
+            """How many moments there were."""
+            moments, threads, trouble = [], [], []
+
+            def moment(sql):
+                moments.append(sql)
+                try:
+                    rows(path, "select count(*) from nodes")
+                except sqlite3.Error as error:  # an exception here would be lost
+                    trouble.append(f"a reader before {sql}: {error}")
+                if len(moments) == at:
+                    threads.append(threading.Thread(target=other, args=(path,)))
+                    threads[0].start()
+                    threads[0].join(0.02)  # it is through, or it waits for the lock
+
+            def traced(connection):
+                if threading.current_thread() is first_thread:
+                    connection.set_trace_callback(moment)
+                make(connection)
+                connection.set_trace_callback(None)
+
+            with patch.object(store, "_make_tables", traced), opened(path) as found:
+                found.save("UsrPkg", HEAD, {ORDER: ENTRIES[ORDER]})
+                [thread.join() for thread in threads]
+                with patch.object(store, "_make_tables", make):
+                    theirs(path) if other is theirs else None  # and once more between two packages
+                    found.save("UsrFar", HEAD, {NodeId("UsrFar", "Schemas", "UsrOther"): ENTRIES[ORDER]})
+            assert not trouble, trouble[:3]
+            return len(moments)
+
+        for other in (ours, theirs):
+            new.unlink(missing_ok=True)
+            with opened(new) as found:
+                found.save("UsrPkg", HEAD, {ORDER: ENTRIES[ORDER]})
+                found.save("UsrFar", HEAD, {NodeId("UsrFar", "Schemas", "UsrOther"): ENTRIES[ORDER]})
+            if other is ours:
+                ours(new)
+            at, count = 1, 2
+            while at <= count:
+                path = Path(temp) / f"{other.__name__}{at}.sqlite"
+                shutil.copyfile(kept, path)
+                count = first(path, at, other)
+                assert everything(path) == everything(new), (other.__name__, at)
+                at += 1
+            assert count > 20, count
 
 
 def test_a_store_that_is_locked_or_empty_is_not_thrown_away():
@@ -147,7 +285,7 @@ def test_a_store_that_is_locked_or_empty_is_not_thrown_away():
         empty = Path(temp) / "empty.sqlite"
         empty.write_bytes(b"")
         with opened(empty) as found:
-            assert found.head("UsrPkg") == {} and found.formats() == (None, "4") and found.reset == "" and empty.is_file()
+            assert found.head("UsrPkg") == {} and found.formats() == (None, "5") and found.reset == "" and empty.is_file()
 
 
 def test_a_reader_that_was_closed_stays_closed():
@@ -256,7 +394,7 @@ def test_what_a_site_brought():
 def test_the_size_of_a_store():
     with tempfile.TemporaryDirectory() as temp, opened(stored(temp)) as found:
         size = found.statistics()
-        assert (size.format, size.own_format, size.fts5, size.platform, size.packages) == ("4", "4", store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
+        assert (size.format, size.own_format, size.fts5, size.platform, size.packages) == ("5", "5", store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
         assert size.kilobytes > 1 and size.rows == {"packages": 1, "nodes": 3, "files": 3, "edges": 1, "refs": 2, "captions": 4, "platform_captions": 0, "site_columns": 0, "site_schemas": 0}
 
 

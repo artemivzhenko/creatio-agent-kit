@@ -26,17 +26,18 @@ PASSES = ("site_columns", "site_schemas", "platform_captions")
 TYPE = re.compile(r"\b(?:class|interface|struct|enum|record)\s+(\w+)")
 TEXT_COLUMN = "8b3f29bb-ea14-4ce5-a5c5-293a929b6ba2"
 CP1251 = " (cp1251)"
+BOTH = "{} is both a schema and an SQL script. Bindings, dependents and users are found by name, so both show the same ones."
 CHANGING = {  # what differs without a meaning -> what stands there on both sides; each is counted, and the counts are compared as well
     "store": (re.compile(r"\b(?:index|crt-ep)\.sqlite\b"), "<store>"), "log": (re.compile(r"\b(?:crt-ep-)?errors\.log\b(?!:)"), "<log>"),
     "raised in the index": (re.compile(r"\(raised at (?:index|build)\.py:\d+\)"), "(raised)"), "seconds": (re.compile(r"\bin [\d.]+ s\b"), "in <s>"),
-    "built": (re.compile(r"\bbuilt \d\S+"), "built <at>"), "size": (re.compile(r"<store>: \d+ KB"), "<store>: <n> KB"),
+    "built": (re.compile(r"\bbuilt \d\S+"), "built <at>"), "format of the store": (re.compile(r"(?<=KB, format )\d+\b"), "<format>"), "size": (re.compile(r"<store>: \d+ KB"), "<store>: <n> KB"),
     "time of a pass": (re.compile(r"\d{4}-\d\d-\d\dT[\d:]+Z"), "<at>"), "day of a pass": (re.compile(r"(?<=[( ])\d{4}-\d\d-\d\d(?=\))"), "<day>")}
 
 
 class Current:
     """The current tree."""
 
-    STORE = "index.sqlite"
+    STORE, FORMAT = "index.sqlite", "4"
 
     def __init__(self):
         sys.modules["orjson"] = None  # its errors have other words than those of `json`, which `crt_ep` reads with
@@ -70,6 +71,35 @@ class Current:
             said.append(repr([read.referrers(name), read.bindings(name), edges]))
         return said
 
+    def with_a_script(self, alone: dict, script: dict, package: str, name: str) -> dict:
+        """What is said of the object alone, and in its place what is the script's own. Who uses the name is the same for both."""
+        rows, used = list(alone["rows"]), ("  bindings: ", "  dependents: ", "  used by: ")
+
+        def of(row: dict) -> tuple:
+            """As the store orders the items of a package: the bindings last."""
+            item = row.get("node", row.get("name"))
+            return row["table"], row.get("package"), item.startswith("Data/"), item
+
+        for row in script["rows"]:
+            if of(row)[1:] == (package, False, name):
+                rows.insert(1 + max(at for at, other in enumerate(rows) if of(other)[:2] == of(row)[:2] and of(other) <= of(row)), row)
+                self.named["a row of a script beside the object of its name"] += 1
+
+        def blocks(lines: list[str]) -> list[list[str]]:
+            starts = [at for at, line in enumerate(lines) if not line.startswith(" ")]
+            return [lines[start:end] for start, end in zip(starts, [*starts[1:], len(lines)])]
+
+        found = blocks(alone["answer"])
+        at = next(at for at, block in enumerate(found) if package in block[0])
+        users = {line[:12]: line for line in found[at] if line.startswith(used)}
+        own = next(block for block in blocks(script["answer"]) if package in block[0])
+        found.insert(at + 1, [users.pop(line[:12]) if line.startswith(used) else line for line in own])
+        assert own[0].startswith(f"{name}  sql in ") and not users
+        self.named["an answer about both"] += 1
+        lookups = [re.sub(r"\d+$", lambda users: str(int(users[0]) + 1), line) if line.startswith("  UsrOrderStatus ") else line for line in alone["lookups"]]
+        self.named["a lookup the script uses as well"] += lookups != alone["lookups"]
+        return {"rows": rows, "answer": [BOTH.format(name), *(line for block in found for line in block)], "lookups": lookups}
+
     def without_label(self, said: list[str]) -> list[str]:
         """The answers after the file is mended; no other file of the workspaces has the label."""
         self.named["the label of a mended file, in an answer"] += sum(text.count(CP1251) for text in said)
@@ -79,7 +109,7 @@ class Current:
 class New:
     """`crt_ep`, with the current tree behind the bridge."""
 
-    STORE = "crt-ep.sqlite"
+    STORE, FORMAT = "crt-ep.sqlite", "5"
 
     def __init__(self):
         sys.modules["orjson"] = None
@@ -215,7 +245,8 @@ def uid(name: str) -> str:
 # ---------- what is compared ----------
 
 def tables(tree, names=TABLES) -> list[dict]:
-    """Every row in the order it was written, with all its columns but the time of the refresh."""
+    """Every row in the order it was written, with all its columns but the time of the refresh, the format of the store, and what only the new side has:
+    the collection. That is held against the files of the item here."""
     connection = sqlite3.connect(WS / ".creatio-index" / tree.STORE)
     rows = []
     for table in names:
@@ -226,10 +257,17 @@ def tables(tree, names=TABLES) -> list[dict]:
             row.pop("refreshed_at", None)
             if "head" in row:
                 head = json.loads(row["head"])
-                assert head.pop("built") and head.pop("seconds") >= 0
+                assert head.pop("built") and head.pop("seconds") >= 0 and head.pop("store") == tree.FORMAT
                 row["head"] = json.dumps(head, ensure_ascii=False)
             rows.append(row)
     connection.close()
+    if isinstance(tree, New) and names is TABLES:
+        items = {(row["package"], row["name"], row["collection"]) for row in rows if row["table"] == "nodes"}
+        for row in rows:
+            if row["table"] == "nodes":
+                assert {path.split("/")[0] for path in json.loads(row["entry"])["files"]} - {"Resources"} == {row["collection"]}, row
+            if row["table"] != "packages":
+                assert (row["package"], row.get("node", row.get("name")), row.pop("collection")) in items, row
     return rows
 
 
@@ -249,7 +287,7 @@ def told(named: dict | None, tree, states: dict[str, list]) -> bytes:
         assert named is None or tree.named == named, f"on purpose: {dict(tree.named)}, expected {named}"
     counts, text = Counter(), {}
     for state, lines in states.items():
-        text[state] = "\n".join(line if isinstance(line, str) else json.dumps(line, ensure_ascii=False) for line in lines)
+        text[state] = "\n".join(line if isinstance(line, str) else json.dumps(line, ensure_ascii=False, sort_keys=True) for line in lines)
         for label, (pattern, stays) in CHANGING.items():
             text[state], count = pattern.subn(stays, text[state])
             counts[label] += count
@@ -341,6 +379,56 @@ def with_a_project(tree) -> dict:
     return states
 
 
+def with_one_name(tree) -> dict:
+    """An object and a script of one name in one package. The current tree makes one item of them: the facts of the object with the files of the script. It is
+    right about each of them alone, so what is expected of both is its answer about the object, and the script's own part of its answer about the script."""
+    fixture_workspace(WS, "pages_UsrPkg", "objects_UsrPkg", "data_UsrPkg")
+    package, name, kept = WS / "packages/pages_UsrPkg", "UsrOrder", Path("kept")
+    script, parts = package / "SqlScripts" / name, [package / "Schemas" / name, *sorted((package / "Resources").glob(f"{name}.*"))]
+    alone, only_script = {}, {}
+
+    def add_script():
+        script.mkdir(parents=True)
+        says = {"UId": uid("script"), "Name": name, "DBEngineType": 2, "InstallType": 1}
+        for file, text in (("descriptor.json", json.dumps({"SqlScript": says})), (f"{name}.sql", 'select 1 from "UsrOrderStatus";')):
+            (script / file).write_text(text, encoding="utf-8")
+            os.utime(script / file, (BROKEN_AT, BROKEN_AT))
+
+    def move(folders, target):
+        for folder in folders:
+            (target / folder.parent.name).mkdir(parents=True, exist_ok=True)
+            folder.rename(target / folder.parent.name / folder.name)
+
+    def seen() -> dict:
+        tree.index.index_workspace(WS)
+        return {"rows": sorted(tables(tree), key=lambda row: (TABLES.index(row["table"]), row.get("package", row.get("name")))),  # a package saved again comes last
+                "answer": tree.index.find_schema(WS, name, 0).splitlines(), "lookups": tree.index.lookups(WS, limit=0).splitlines()}
+
+    def both() -> dict:
+        found = seen()
+        return tree.with_a_script(alone, only_script, package.name, name) if isinstance(tree, Current) else found
+
+    states = {}
+    alone |= seen()
+    add_script()
+    if isinstance(tree, Current):  # it has to see the script alone first
+        move(parts, kept)
+        only_script |= seen()
+        move([kept / part.parent.name / part.name for part in parts], package)
+    states["both"] = both()
+    move(parts, kept)
+    states["the script alone"] = seen()
+    if isinstance(tree, Current):  # another package has an object of the name
+        states["the script alone"]["answer"].insert(0, BOTH.format(name))
+        tree.named["an answer about both"] += 1
+    move([kept / part.parent.name / part.name for part in parts], package)
+    states["both again"] = both()
+    shutil.rmtree(package / "SqlScripts")
+    states["the object alone"] = seen()
+    assert states["the object alone"] == alone and states["both"] == states["both again"]
+    return {f"{state}, {what}": lines for state, found in states.items() for what, lines in found.items()}
+
+
 class MadeUpSite:
     """The same rows for the same statement."""
 
@@ -379,6 +467,7 @@ CASES = [
     index_case("index of broken files", broken, {}),
     index_case("index of files in UTF-16", utf_16, {"UTF-16 is not cp1251": 2, "UTF-16 is an error": 2}),
     index_case("index with a project", with_a_project, {}),
+    index_case("index of an object and a script of one name", with_one_name, {"a row of a script beside the object of its name": 10, "an answer about both": 3, "a lookup the script uses as well": 2}),
     index_case("site and installation of the index", two_passes, {}),
 ]
 if TRAINING.is_dir():

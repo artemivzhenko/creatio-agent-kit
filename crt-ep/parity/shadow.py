@@ -67,11 +67,12 @@ def rows_of(db: Path) -> dict[str, Counter]:
         for values in connection.execute(f"select * from {table}"):
             row = dict(zip(columns, values))
             row.pop("refreshed_at", None)
+            row.pop("collection", None)  # only the new store has it; the parity cases hold it against the files
             if "head" in row:  # a culture without a key counts as none: the current tree reads a UTF-16 file as an empty one, the copy does not read it
-                head = {key: value for key, value in json.loads(row["head"]).items() if key not in ("built", "seconds")}
+                head = {key: value for key, value in json.loads(row["head"]).items() if key not in ("built", "seconds", "store")}
                 head["cultures"], cultures = ({culture: keys for culture, keys in counts.items() if keys} for counts in (head["cultures"], json.loads(row["cultures"])))
                 row |= {"head": json.dumps(head), "cultures": json.dumps(cultures)}
-            found[table][json.dumps(row)] += 1
+            found[table][json.dumps(row, sort_keys=True)] += 1
     connection.close()
     return found
 
@@ -81,30 +82,39 @@ def raised_apart(row: str) -> str:
     return re.sub(r"\(raised at (?:index|build)\.py:\d+\)", "(raised in the index)", row)
 
 
-def compared(current: dict[str, Counter], new: dict[str, Counter]) -> dict[str, tuple[int, int, int]]:
-    """{table: (rows, rows that differ for a named reason, rows that differ for none)}; a changed row counts on both sides."""
-    refused = Counter()  # {package: items that are an error only on the new side}
+def compared(current: dict[str, Counter], new: dict[str, Counter]) -> dict[str, tuple[int, int, int, int]]:
+    """{table: (rows, rows that differ for a refused file, for a script beside a schema of its name, for no named reason)}; a changed row counts on both sides."""
+    refused = Counter()  # {package: errors that only the new side has}
     items, entries = set(), {}
+    times = Counter((row["package"], row["name"]) for row in map(json.loads, new["nodes"].elements()))
+    shared = {item for item, count in times.items() if count > 1}  # the current tree makes one item of the two
     for row in map(json.loads, current["nodes"]):
         entries[row["package"], row["name"]] = json.loads(row["entry"])
     for row in map(json.loads, new["nodes"]):
         item, error = (row["package"], row["name"]), json.loads(row["entry"]).get("error", "")
-        if error != entries.get(item, {}).get("error", "") and any(text in error for text in REFUSED):
+        if item in shared:
+            refused[row["package"]] += bool(error)
+        elif error != entries.get(item, {}).get("error", "") and any(text in error for text in REFUSED):
             items.add(item)
             refused[row["package"]] += "error" not in entries.get(item, {})
+    for item in shared:
+        refused[item[0]] -= "error" in entries.get(item, {})
     found = {}
     for table in TABLES:
         sides = [Counter({raised_apart(row): count for row, count in rows[table].items()}) for rows in (current, new)]
-        named, unnamed = 0, 0
+        named, beside, unnamed = 0, 0, 0
         if table == "packages":  # the number of errors follows from the items
-            sides[0] = Counter(json.dumps(row | {"unreadable": row["unreadable"] + refused[row["name"]]}) for row in map(json.loads, sides[0]))
+            sides[0] = Counter(json.dumps(row | {"unreadable": row["unreadable"] + refused[row["name"]]}, sort_keys=True) for row in map(json.loads, sides[0]))
         for row in [*(sides[0] - sides[1]).elements(), *(sides[1] - sides[0]).elements()]:
             about = json.loads(row)
-            if (about.get("package"), about.get("node", about.get("name"))) in items:
+            item = about.get("package"), about.get("node", about.get("name"))
+            if item in items:
                 named += 1
+            elif item in shared:
+                beside += 1
             else:
                 unnamed += 1
-        found[table] = (sum(new[table].values()), named, unnamed)
+        found[table] = (sum(new[table].values()), named, beside, unnamed)
     return found
 
 
@@ -124,12 +134,13 @@ def shadow(workspace: Path) -> bool:
         stores = {tree: Path(temp) / tree / "store.sqlite" for tree in SIDES}
         seconds = {tree: side(tree, False, "built", workspace, db)["seconds"] for tree, db in stores.items()}
         tables = compared(*(rows_of(db) for db in stores.values()))
-    for table, (rows, named, unnamed) in tables.items():
-        print(f"  {table:<9} {rows:>8} rows, differ: {unnamed}" + (f", and {named} for a file the platform refuses" if named else ""))
+    for table, (rows, named, beside, unnamed) in tables.items():
+        print(f"  {table:<9} {rows:>8} rows, differ: {unnamed}" + (f", and {named} for a file the platform refuses" if named else "")
+              + (f", and {beside} for a script beside a schema of its name" if beside else ""))
     print("  seconds   " + ", ".join(f"{tree} {value:.1f}" for tree, value in seconds.items()))
     untouched = files_of(workspace) == before
     print(f"  the workspace: {len(before)} files, {'unchanged' if untouched else 'CHANGED during the run'}")
-    return untouched and not any(unnamed for _, _, unnamed in tables.values())
+    return untouched and not any(unnamed for *_, unnamed in tables.values())
 
 
 # ---------- the baseline ----------

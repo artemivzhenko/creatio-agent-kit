@@ -25,6 +25,7 @@ from creatio_schemas.describe.core import _caption, kind_of, open_item, summary
 from creatio_schemas.describe.deps import Resolver, deps_of
 from creatio_schemas.describe.index import _parent_of, captions_of, located
 from creatio_schemas.entity.catalog import stock
+from creatio_schemas.sqlscript import SqlScript
 from creatio_schemas.workspace import Workspace
 
 from crt_ep.application.ports.kinds import Hit, Inputs, Item
@@ -49,7 +50,7 @@ class CurrentKinds:
 
     def build_item(self, node: NodeId, files: Iterable[str], culture: str, platform: str) -> tuple[Item, Inputs]:
         with recording(self.workspace, self.packages) as recorder:
-            item = _item(self.packages / node.package, node.name, files, culture, platform)
+            item = _item(self.packages / node.package, node, files, culture, platform)
         return item, recorder.inputs()
 
     def object_named(self, name: str, platform: str) -> tuple[tuple[str, str | None], Inputs]:
@@ -72,10 +73,10 @@ def _resolver(package: Path, platform: str) -> Resolver:
     return Resolver(Workspace(package), platform)
 
 
-def _item(package: Path, name: str, files: Iterable[str], culture: str, platform: str) -> Item:
+def _item(package: Path, node: NodeId, files: Iterable[str], culture: str, platform: str) -> Item:
     found = {}
     try:
-        item = open_item(package, name)
+        item = _opened(package, node)
         found["kind"] = kind_of(item)
         found["caption"] = _caption(item)
         found["summary"] = summary(item)
@@ -98,6 +99,16 @@ def _item(package: Path, name: str, files: Iterable[str], culture: str, platform
     except Exception as error:  # noqa: BLE001 - one broken schema must not stop the index
         found["error"] = located(package, files, _without_hook(error))
     return Item(**found)
+
+
+def _opened(package: Path, node: NodeId):
+    """By the collection. `open_item` goes by the name: it takes the object for a script of its name, and for a schema without a descriptor whatever else
+    has the name."""
+    if node.collection == "SqlScripts":
+        return SqlScript(package, node.name)
+    if node.collection == "Schemas" and not (package / "Schemas" / node.name / "descriptor.json").is_file() and registry.find_kind(package, node.name, None):
+        raise FileNotFoundError(f"{package} has no schema named {node.name}: its folder has no descriptor.json")
+    return open_item(package, node.name)
 
 
 def _without_hook(error: Exception) -> Exception:

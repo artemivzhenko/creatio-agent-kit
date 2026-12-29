@@ -7,7 +7,7 @@ from pathlib import Path
 from crt_ep.domain.schema import constants
 from crt_ep.domain.schema.captions import Captions, Culture, captions_in, caption_of, missing, remove, remove_prefix, rename_prefix, set_text
 from crt_ep.domain.schema.diff import SchemaDiff
-from crt_ep.domain.schema.identity import Identity, NodeId, Reference, as_on_disk, is_uid, key_of, logical_uid, matches, node_of, resolve, with_descendants
+from crt_ep.domain.schema.identity import Identity, NodeId, Reference, is_uid, key_of, logical_uid, matches, resolve, with_descendants
 from crt_ep.domain.schema.model import Schema, effective, identity_of, set_caption, set_value
 from crt_ep.domain.schema.names import check_name, is_name
 from crt_ep.domain.schema.rules import Problem, check_identity, check_uid_unchanged, errors, is_at_least, is_known_type, repeated, without_caption
@@ -88,19 +88,9 @@ def test_a_parent_that_says_half_of_itself():
         assert (found.parent, logical_uid(found)) == (expected, logical), parent
 
 
-def test_an_item_and_its_key():
-    """Both ways, in whatever order the files of the item come."""
-    for node, key, files in ((NodeId("UsrA", "Schemas", "UsrOrder"), "UsrOrder", ["Schemas/UsrOrder/metadata.json", "Resources/UsrOrder.Entity/resource.en-US.xml"]),
-                             (NodeId("UsrA", "SqlScripts", "UsrOrder"), "UsrOrder", ["SqlScripts/UsrOrder/UsrOrder.sql", "Resources/UsrOrder.Sql/resource.en-US.xml"]),
-                             (NodeId("UsrA", "Data", "UsrOrder"), "Data/UsrOrder", ["Data/UsrOrder/data.json"]),
-                             (NodeId("UsrA", "Files", "Files/cs/UsrOrder.cs"), "Files/cs/UsrOrder.cs", ["Files/cs/UsrOrder.cs"])):
-        assert key_of(node) == key and node_of("UsrA", key, files) == node_of("UsrA", key, reversed(files)) == node
-    assert node_of("UsrA", "Data/UsrX", []) == NodeId("UsrA", "", "Data/UsrX") and key_of(node_of("UsrA", "Data/UsrX", [])) == "Data/UsrX"
-
-
-def test_an_object_and_a_script_of_one_name_are_one_item_of_the_store():
-    schema, script, binding = (NodeId("UsrA", collection, "UsrOrder") for collection in ("Schemas", "SqlScripts", "Data"))
-    assert as_on_disk({schema: 1, binding: 2}, [script, binding]) == {script: 1, binding: 2} and as_on_disk({script: 1, binding: 2}, [schema]) == {schema: 1, binding: 2}
+def test_the_key_of_an_item():
+    for collection, name, key in (("Schemas", "UsrOrder", "UsrOrder"), ("SqlScripts", "UsrOrder", "UsrOrder"), ("Data", "UsrOrder", "Data/UsrOrder"), ("Files", "Files/cs/UsrOrder.cs", "Files/cs/UsrOrder.cs")):
+        assert key_of(NodeId("UsrA", collection, name)) == key
 
 
 def test_descendants_by_uid_and_by_name():

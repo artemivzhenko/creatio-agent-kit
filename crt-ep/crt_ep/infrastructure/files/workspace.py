@@ -72,7 +72,7 @@ class Workspace:
 
     def resources(self, node: NodeId) -> list[tuple[str, str]] | None:
         package = self.folder / node.package
-        folders = sorted(path for path in (package / "Resources").glob(f"{node.name}.*") if path.is_dir())
+        folders = scan.resource_folders(package, node)
         return [(_culture(path), path.relative_to(package).as_posix()) for folder in folders for path in sorted(folder.glob("resource.*.xml"))] if folders else None
 
     def rows_of(self, node: NodeId) -> tuple[list[str], list[str]]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 from crt_ep.application.ports.files import Snapshot, Stats
@@ -25,59 +26,76 @@ def packages_of(path: Path | str) -> list[Path]:
 
 def snapshot(package: Path) -> Snapshot:
     """Schema and binding folders with files in them, SQL scripts with a descriptor, and the C# under Files, each file an item of its own. The files
-    of an item are those of its folder, then those of each `Resources/<name>.*` folder."""
+    of an item are those of its folder, then those of each folder of Resources that belongs to it."""
     walked = _walk(package)
-    found: dict[str, tuple[str, Stats]] = {}  # a script takes the place of a schema of the same name (S72-T02)
-    for collection in ("Schemas", "SqlScripts"):
-        for name, files in walked[collection].items():
-            if collection == "Schemas" or f"{collection}/{name}/descriptor.json" in files:
-                found[name] = collection, files
-    resources: dict[str, list[Stats]] = {}  # a name as compared -> the files of each Resources/<name>.* folder
-    for child, files in walked["Resources"].items():
-        for at, letter in enumerate(child):
-            if letter == ".":
-                resources.setdefault(_norm(child[:at]), []).append(files)
-    items = {}
-    for name, (collection, files) in found.items():
-        for more in resources.get(_norm(name), []):
-            files = {**files, **more}
-        items[NodeId(package.name, collection, name)] = files
+    items = {NodeId(package.name, "Schemas", name): files for name, files in walked["Schemas"].items()}
+    items |= {NodeId(package.name, "SqlScripts", name): files for name, files in walked["SqlScripts"].items() if _is_item("SqlScripts", name, files)}
+    named = {(node.collection, _norm(node.name)): files for node, files in items.items()}
+    for folder, files in walked["Resources"].items():
+        owner = owner_of(folder, lambda collection, name: (collection, _norm(name)) in named)
+        if owner:
+            named[owner].update(files)
     for path in csharp_files(package):
         name, stat = path.relative_to(package).as_posix(), path.stat()
         items[NodeId(package.name, "Files", name)] = {name: [stat.st_size, stat.st_mtime_ns]}
     return items | {NodeId(package.name, "Data", name): files for name, files in walked["Data"].items()}
 
 
+def owner_of(folder: str, is_item: Callable[[str, str], bool]) -> tuple[str, str] | None:
+    """(collection, name as `_norm` has it) of the item a folder of Resources belongs to. A file has one owner: of the names that claim the folder, each of its
+    beginnings up to a dot, the longest; of a schema and a script the schema."""
+    names = [folder[:at] for at, letter in enumerate(folder) if letter == "."][::-1]
+    return next(((collection, _norm(name)) for name in names for collection in ("Schemas", "SqlScripts") if is_item(collection, name)), None)
+
+
+def resource_folders(package: Path, node: NodeId) -> list[Path]:
+    """Those that belong to the item, with files or without, sorted."""
+    own = node.collection, _norm(node.name)
+
+    def is_item(collection: str, name: str) -> bool:
+        """By the names that are there, as the snapshot: a system may find a file under a name it does not have. The item itself needs no look."""
+        return (collection, _norm(name)) == own or any(_is_item(collection, child.name, _files(child.path, f"{collection}/{child.name}"))
+                                                       for child in _children(package / collection) if _norm(child.name) == _norm(name))
+
+    return sorted(folder for folder in (package / "Resources").glob(f"{node.name}.*") if folder.is_dir() and owner_of(folder.name, is_item) == own)
+
+
+def _is_item(collection: str, name: str, files: Stats) -> bool:
+    """A schema needs a file, a script its descriptor."""
+    return bool(files) if collection == "Schemas" else f"{collection}/{name}/descriptor.json" in files
+
+
 def _walk(package: Path) -> dict[str, dict[str, Stats]]:
-    """{top folder: {child folder: its files}}, the children sorted by name (a folder's own order differs between file systems), the files of each in
-    the order `sorted(rglob)` gives them. A child without files is left out."""
-    found = {}
-    for top in ("Schemas", "SqlScripts", "Resources", "Data"):
-        children = found[top] = {}
-        try:
-            tops = sorted(os.scandir(package / top), key=lambda e: e.name)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        for child in tops:
-            if not child.is_dir():
-                continue
-            files, stack = [], [(child.path, f"{top}/{child.name}")]
-            while stack:  # rglob does not follow a linked folder; is_file follows a linked file
-                folder, rel = stack.pop()
-                for e in sorted(os.scandir(folder), key=lambda e: e.name):
-                    if e.is_dir(follow_symlinks=False):
-                        stack.append((e.path, f"{rel}/{e.name}"))
-                    elif e.is_file():
-                        st = e.stat()
-                        files.append((f"{rel}/{e.name}", [st.st_size, st.st_mtime_ns]))
-            files.sort(key=lambda f: _path_key(f[0]))
-            if files:
-                children[child.name] = dict(files)
-    return found
+    """{top folder: {child folder: its files}}, the children sorted by name (a folder's own order differs between file systems). A child without files is
+    left out."""
+    return {top: {child.name: files for child in sorted(_children(package / top), key=lambda e: e.name) if (files := _files(child.path, f"{top}/{child.name}"))}
+            for top in ("Schemas", "SqlScripts", "Resources", "Data")}
+
+
+def _children(folder: Path) -> list[os.DirEntry]:
+    try:
+        return [child for child in os.scandir(folder) if child.is_dir()]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def _files(folder: str, rel: str) -> Stats:
+    """The files below, in the order `sorted(rglob)` gives them."""
+    files, stack = [], [(folder, rel)]
+    while stack:  # rglob does not follow a linked folder; is_file follows a linked file
+        folder, rel = stack.pop()
+        for e in sorted(os.scandir(folder), key=lambda e: e.name):
+            if e.is_dir(follow_symlinks=False):
+                stack.append((e.path, f"{rel}/{e.name}"))
+            elif e.is_file():
+                st = e.stat()
+                files.append((f"{rel}/{e.name}", [st.st_size, st.st_mtime_ns]))
+    return dict(sorted(files, key=lambda f: _path_key(f[0])))
 
 
 def _norm(name: str) -> str:
-    """A file name as this system compares it (Windows: case-insensitive, as a glob does)."""
+    """A file name as this system compares it (Windows: case-insensitive, as a glob does). The owner of a resource folder is found by it, not by the rule
+    of names: a system that tells `UsrOrder` from `usrorder` has a folder for each."""
     return os.path.normcase(name) if os.name == "nt" else name
 
 
