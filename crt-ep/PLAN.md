@@ -119,8 +119,8 @@ workspace (965 items): 1,008 reads of files that belong to another item, and **4
 share a cache, because the file was opened for an earlier item. So the bridge is designed for this in step 2:
 
 1. An item comes back as `(entry, inputs)`. Inputs are files read, files looked for and **absent**, folders listed, look-ups with their result
-   **or their miss**, a fetched parent present or absent.
-2. No cache of results is shared between items. The price is real: on the two largest real workspaces (2026-12-27) a full build takes 19 to 24 % longer than the current tree, a refresh after one change 18 to 23 %, and most of it is this rule. A shared cache may
+   **or their miss**. A fetched parent is a path like any other. A file is read whole when it is opened, so a failure is always one of the opening; two answers about one path are none.
+2. No cache of results is shared between items. The price is real: on the two largest real workspaces (2026-12-27) a full build took 19 to 24 % longer than the current tree, most of it by this rule. Since step 5 (2026-12-30, two other real workspaces) it takes 28 % less to 3 % less, and a refresh after one change a third to a quarter of the time, because only the items that change are built. A shared cache may
    return later only if it hands over the inputs together with the value.
 3. An independent test: every item is built with all caches dropped, and everything it opened must be in its record.
 4. What cannot be recorded is said: such an item is marked and computed again at every change of the workspace.
@@ -239,9 +239,10 @@ In this order:
    | semantic equality | the facts a given consumer reads |
 
    One place, not one comparison. Case is one rule inside resolution and search, not an identity.
-2. The entry of a C# file says which types it declares, so a type that arrives in an existing file or moves to another one is seen. The table of names is still read from the disk: it takes milliseconds.
-3. Each entry records what it was computed from: files, look-ups with their results **and their misses**, a fetched parent present or
-   absent, the culture. It is computed again when any of these changed. The record is saved even when the result stayed equal.
+2. The table of names, schemas and C# types, is read from the disk at every refresh that has work. The head of each package keeps the digest of the table its texts were matched with: with another one they are matched again, so a type that
+   arrives in an existing file or moves to another one is seen. No package tells another one anything.
+3. Each entry records what it was computed from: files, what was not there, lists, look-ups with their results **and their misses**. It is computed again when any of these changed. An entry is made from the disk and never from another entry, so
+   one round is all. The culture is that of the whole package and is in its head. The head also keeps the digest of the look at the disk that all its items are in line with; what a head promises stands above `Head` in `application/ports/store.py`.
 4. An answer that skipped something unreadable says so. This one is also fixed in the current tree. An answer built from other answers inherits
    their gaps, but only those that could change **this** answer: an unreadable page does not make "which processes write this column" partial, an
    unreadable process does. What could not even be recognised counts for every question.
@@ -268,7 +269,8 @@ green. An optimisation without a clear gain is dropped.
 2. The architecture check is at zero, with the bridge as its only exception.
 3. **The last shadow run**, after those of steps 2, 4 and 5 and after every large change: every difference is explained by a named fix.
 4. A refresh is not slower than the baseline of step 2, or the owner has accepted the number. Known so far for 965 items: nothing changed
-   175 ms; one item 837 ms before the two fixes of 2026-12-25 and 866 ms after; a full build 9.0 s and 9.9 s.
+   175 ms; one item 837 ms before the two fixes of 2026-12-25 and 866 ms after; a full build 9.0 s and 9.9 s. After step 5 (2026-12-30), two real workspaces, current tree / `crt_ep`: one object changed 3.87 and 3.98 s / 1.25 and 1.03 s;
+   nothing changed 0.23 and 0.24 s / 0.20 and 0.22 s; a full build 9.1 and 8.6 s / 8.9 and 6.2 s.
 5. A refresh that was killed in the middle, a failed write, two refreshes at once and a file edited during the analysis all end in a correct index
    after the next refresh. No reader ever sees new facts with old inputs. A refused operation leaves the source files unchanged.
 6. An answer that could not read everything says it is partial, and never states "nobody uses it" as a fact.

@@ -136,10 +136,6 @@ def check_store_consistency(snap: dict, side: str, *, packages: set[str] | None 
             elif hraw is None:
                 issues.append(("consistency", f"{tag}{side} packages.{name}.head.{col} is null while column holds {parsed_col!r}"))
 
-    for pkg in sorted(snap.get("touched", {})):
-        if keep(pkg) and pkg not in known_pkgs:
-            issues.append(("consistency", f"{tag}{side} touched references foreign package {pkg}"))
-
     node_counts: Counter[tuple[str, str]] = Counter()
     known_nodes: set[tuple[str, str]] = set()
     exp_files: Counter[tuple] = Counter()
@@ -313,9 +309,9 @@ def _number_occurrences(diffs: list[tuple[str, str]]) -> list[tuple[str, str]]:
 
 
 def compare_snapshots(inc: dict, ref: dict, *, packages: set[str] | None = None,
-                      check_touched: bool = True, step: str = "") -> list[tuple[str, str]]:
+                      check_marks: bool = True, step: str = "") -> list[tuple[str, str]]:
     """Compare two stores by proving each side's tables consistent with its heads/entries and comparing ONLY
-    heads and entries whole via `_diff_values` (plus pending `touched` work when checked)."""
+    heads and entries whole via `_diff_values` (plus, when checked, whether every package says of itself that it is in line)."""
     tag = f"{step}: " if step else ""
     diffs: list[tuple[str, str]] = []
     diffs.extend(check_store_consistency(inc, "inc", packages=packages, step=step))
@@ -333,10 +329,11 @@ def compare_snapshots(inc: dict, ref: dict, *, packages: set[str] | None = None,
         diffs.append(("packages", f"{tag}- {pkg} {_canon(ref_pkgs[pkg])}"))
     for pkg in sorted(set(inc_pkgs) & set(ref_pkgs)):
         diffs.extend(_diff_values(tag, "packages", pkg, inc_pkgs[pkg], ref_pkgs[pkg]))
-    if check_touched:
-        for pkg, pending in sorted(inc.get("touched", {}).items()):
-            if keep(pkg) and pending:
-                diffs.append(("packages", f"{tag}+ {pkg}.touched={pending!r}"))
+    for pkg in sorted(set(inc_pkgs) & set(ref_pkgs)) if check_marks else ():
+        if not inc["marks"][pkg]["seen"]:
+            diffs.append(("packages", f"{tag}~ {pkg} is not in line with the disk"))
+        if inc["marks"][pkg]["names"] != ref["marks"][pkg]["names"]:
+            diffs.append(("packages", f"{tag}~ {pkg} was matched with other names"))
 
     # 2. nodes entries (whole JSON after workspace path; mtime never printed)
     inc_nodes = {(r[0], r[2]): json.loads(r[7]) for r in inc["nodes"] if keep(r[0])}
@@ -408,7 +405,7 @@ class OracleContext:
             glob_folder=glob_folder,
             glob_order=ref_glob_order,
         )
-        self.findings.extend(compare_snapshots(inc_snap, ref_out["snapshot"], check_touched=True, step=step))
+        self.findings.extend(compare_snapshots(inc_snap, ref_out["snapshot"], check_marks=True, step=step))
         return {"result": res, "snapshot": inc_snap}, ref_out
 
     def step_one_package(self, ws: Path, pkg_name: str, step: str) -> tuple[dict, dict]:
@@ -418,7 +415,7 @@ class OracleContext:
         inc_snap = reach.read_store(reach.store_path(ws), ws)
         ref_out = self.ref_worker.rebuild(ws)
         self.findings.extend(
-            compare_snapshots(inc_snap, ref_out["snapshot"], packages={pkg_name}, check_touched=False, step=step)
+            compare_snapshots(inc_snap, ref_out["snapshot"], packages={pkg_name}, check_marks=False, step=step)
         )
         return {"result": res, "snapshot": inc_snap}, ref_out
 
@@ -429,7 +426,7 @@ class OracleContext:
         inc_snap = reach.read_store(reach.store_path(ws), ws)
         ref_out = self.ref_worker.rebuild(ws)
         self.findings.extend(
-            compare_snapshots(inc_snap, ref_out["snapshot"], packages={pkg_name}, check_touched=False, step=step)
+            compare_snapshots(inc_snap, ref_out["snapshot"], packages={pkg_name}, check_marks=False, step=step)
         )
         return {"result": res, "snapshot": inc_snap}, ref_out
 
@@ -1033,6 +1030,39 @@ def s35_first_of_two_edges_rewritten_dependents_order(ctx: OracleContext) -> Non
     ctx.hand("rewrite_first", after == before == ref_out["dependents"], f"dependents order changed: before={before} after={after} ref={ref_out['dependents']}")
 
 
+def s36_one_package_alone_after_its_base_changed(ctx: OracleContext) -> None:
+    """36. A column of a base goes; the package of a child in another package is refreshed alone, then the workspace."""
+    ws = ctx.clone_indexed()
+    W.sub_raw(ws / "packages" / "UsrBase" / "Schemas" / "UsrOrder" / "metadata.json", '"UsrCode"', '"UsrCodeChanged"')
+    ctx.step_one_package(ws, "UsrThird", "alone")
+    ctx.step_workspace(ws, "workspace")
+
+
+def s37_two_schemas_exchange_their_uids(ctx: OracleContext) -> None:
+    """37. Two pages exchange their UIds; C# in another package names one by its UId."""
+    ws = ctx.clone()
+    base, folder = ws / "packages" / "UsrBase", ws / "packages" / "UsrThird" / "Files" / "cs"
+    body = 'define("x", [], function() { return {}; });'
+    uids = [W.create_page(base, name, name, parent_name="BasePage", parent_uid=W.uid("s37:base"), js_body=body) for name in ("UsrOnePage", "UsrTwoPage")]
+    W.write_text_raw(folder / "UsrUidReader.cs", f"namespace Usr {{ public class UsrUidReader {{ /* {uids[0]} */ }} }}\n")
+    ctx.init_ws(ws)
+    for name, uid in zip(("UsrOnePage", "UsrTwoPage"), reversed(uids)):
+        W.change_uid(base, name, uid)
+    ctx.step_workspace(ws, "exchanged")
+
+
+def s38_a_descriptor_comes_back(ctx: OracleContext) -> None:
+    """38. A schema folder that lost its descriptor gets it back; C# in another package names the schema."""
+    ws = ctx.clone()
+    path = ws / "packages" / "UsrBase" / "Schemas" / "UsrGhost" / "descriptor.json"
+    W.create_object(ws / "packages" / "UsrBase", "UsrGhost", "Ghost", columns=[("UsrCode", W.SHORT_TEXT_UID)])
+    kept = W.read_text_raw(path)
+    path.unlink()
+    ctx.init_ws(ws)
+    W.write_text_raw(path, kept)
+    ctx.step_workspace(ws, "back")
+
+
 SCENARIOS = [
     s01_add_object_named_by_csharp,
     s02_delete_and_restore_object_same_uid,
@@ -1069,6 +1099,9 @@ SCENARIOS = [
     s33_platform_version_changes,
     s34_two_copies_of_workspace_in_turns,
     s35_first_of_two_edges_rewritten_dependents_order,
+    s36_one_package_alone_after_its_base_changed,
+    s37_two_schemas_exchange_their_uids,
+    s38_a_descriptor_comes_back,
 ]
 ISOLATED = {s17_two_page_scripts_both_listing_orders}
 DEFAULT_SEEDS = tuple(range(20))
@@ -1533,10 +1566,13 @@ def _run_suite(
     return actual, seen, plans, replay_missing, replay_unlisted, replay_visited
 
 
+def _card_of(cause: str) -> str:
+    """`CAUSES` says which card a cause belongs to, for every line."""
+    return K.CAUSES.get(cause, ("?", ""))[0]
+
+
 def _merge_actual(actual: Counter[tuple[str, str, str, str]]) -> list[tuple[str, str, str, str, str, str]]:
-    old_meta: dict[tuple[str, str, str, str], tuple[str, str]] = {}
-    for sc, proc, tbl, fact, card, cause in K.KNOWN:
-        old_meta[(sc, proc, tbl, fact)] = (card, cause)
+    old_meta = {(sc, proc, tbl, fact): cause for sc, proc, tbl, fact, _, cause in K.KNOWN}
 
     by_fact: dict[tuple[str, str, str], Counter[str]] = {}
     for (sc, proc, tbl, fact), count in actual.items():
@@ -1546,20 +1582,18 @@ def _merge_actual(actual: Counter[tuple[str, str, str, str]]) -> list[tuple[str,
     for (sc, tbl, fact), procs in sorted(by_fact.items()):
         both_n = min(procs["server"], procs["cli"])
         for _ in range(both_n):
-            card, cause = old_meta.get((sc, "both", tbl, fact), ("?", "?"))
-            rows.append((sc, "both", tbl, fact, card, cause))
+            cause = old_meta.get((sc, "both", tbl, fact), "?")
+            rows.append((sc, "both", tbl, fact, _card_of(cause), cause))
         for proc in ("server", "cli"):
             for _ in range(procs[proc] - both_n):
-                card, cause = old_meta.get((sc, proc, tbl, fact), ("?", "?"))
-                rows.append((sc, proc, tbl, fact, card, cause))
+                cause = old_meta.get((sc, proc, tbl, fact), "?")
+                rows.append((sc, proc, tbl, fact, _card_of(cause), cause))
     return rows
 
 
 def _merge_generated(shrunk: dict[tuple[str, str, str], tuple]) -> list[tuple[tuple, str, str, str, str, str]]:
-    """Merge shrunk generated findings; preserve `(card, cause)` ONLY on an exact `(seq, proc, tbl, fact)` match."""
-    old_exact: dict[tuple[tuple, str, str, str], tuple[str, str]] = {}
-    for seq, proc, tbl, fact, card, cause in K.GENERATED_KNOWN:
-        old_exact[(seq, proc, tbl, fact)] = (card, cause)
+    """Merge shrunk generated findings; preserve the cause ONLY on an exact `(seq, proc, tbl, fact)` match."""
+    old_exact = {(seq, proc, tbl, fact): cause for seq, proc, tbl, fact, _, cause in K.GENERATED_KNOWN}
 
     grouped: dict[tuple[tuple, str, str], set[str]] = {}
     for (mode, tbl, fact), seq in shrunk.items():
@@ -1568,8 +1602,8 @@ def _merge_generated(shrunk: dict[tuple[str, str, str], tuple]) -> list[tuple[tu
     rows: list[tuple[tuple, str, str, str, str, str]] = []
     for (seq, tbl, fact), modes in sorted(grouped.items()):
         proc = "both" if modes == {"server", "cli"} else next(iter(modes))
-        card, cause = old_exact.get((seq, proc, tbl, fact), ("?", "?"))
-        rows.append((seq, proc, tbl, fact, card, cause))
+        cause = old_exact.get((seq, proc, tbl, fact), "?")
+        rows.append((seq, proc, tbl, fact, _card_of(cause), cause))
     return rows
 
 
@@ -1577,12 +1611,14 @@ def render_known_py(
     actual: Counter[tuple[str, str, str, str]] | None,
     gen_shrunk: dict[tuple[str, str, str], tuple],
 ) -> str:
-    """Render the exact content of `known.py`, keeping header/CAUSES and `STOP_KNOWN` intact."""
+    """Render the exact content of `known.py`, keeping header/CAUSES and `STOP_KNOWN` intact but for the card of a cause."""
     src = (HERE / "known.py").read_text(encoding="utf-8")
     marker_known = "\nKNOWN: list[tuple[str, str, str, str, str, str]] = ["
     marker_stop = "\n# Stop and concurrency findings:"
     head = src.split(marker_known, 1)[0]
     tail = marker_stop + src.split(marker_stop, 1)[1] if marker_stop in src else "\n"
+    for row in K.STOP_KNOWN:
+        tail = tail.replace(repr(row), repr((*row[:4], _card_of(row[5]), row[5])))
 
     known_rows = list(K.KNOWN) if actual is None else _merge_actual(actual)
     gen_rows = _merge_generated(gen_shrunk)

@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from crt_ep.application.ports.files import Look, Stats, Text, WorkspaceFiles
 from crt_ep.application.ports.kinds import Inputs, Readers
 from crt_ep.application.ports.store import Entry, Resources
-from crt_ep.domain.schema.identity import Identity, NodeId
+from crt_ep.domain.schema.identity import NodeId
 from crt_ep.domain.schema.references import SchemaEdge
+from crt_ep.shared.text import digest
 
-from .inputs import Reading, made_from, with_unread
+from .inputs import Now, Reading, made_from, with_unread
 from .symbols import mentioned
 
 _SEARCHED = re.compile(r".*[^/]\.(?:json|cs|js|sql|less|css)", re.I | re.S)  # resource XML is captions, not references
@@ -24,41 +25,45 @@ MOST_KEYS = 40
 @dataclass(frozen=True)
 class Around:
     """What the whole workspace says, for the items of every package."""
-    look: Look
-    schemas: Mapping[str, Identity]  # by their place
+    now: Now
     readers: Readers  # over the same schemas
     names: dict[str, str]
-    types: dict[NodeId, list[str]]  # of every plain C# file
-    unread: frozenset[str] = frozenset()  # what did not open for the names or the culture: its own item says so, though it may open a moment later
+    names_digest: str
+    unread: frozenset[str]  # what did not open for the schemas or the names, files and whole packages: something is missing in every package
 
 
 def matched_again(files: WorkspaceFiles, around: Around, node: NodeId, entry: Entry) -> Entry:
     """The entry of an item that did not change, after the names did: only what its texts refer to is found anew."""
-    reading = _reading(files, around, node, entry["files"])
+    if node.collection == "Data" and "rows" not in entry:  # they cannot be read: such a binding refers to nothing
+        return entry
+    reading = Reading(files, around.now.look)
     texts = _texts(reading, node, filter(_SEARCHED.fullmatch, entry["files"]))
     return {**entry, "refs": mentioned((text.text for text in texts.values()), around.names, node.name), "made_from": with_unread(entry["made_from"], reading)}
 
 
-def build(files: WorkspaceFiles, around: Around, node: NodeId, culture: str, platform: str, declared: list[str] | None = None) -> Entry:
+def build(files: WorkspaceFiles, around: Around, node: NodeId, culture: str, platform: str) -> Entry:
     """An item that cannot be read is an entry with its error; it never stops the build. `made_from` says what it was made from."""
-    reading, inputs = _reading(files, around, node, around.look.snapshot(node.package)[node]), []
-    if node.collection == "Data":
-        entry = _binding(reading, around, node, culture, platform, inputs)
-    else:
-        entry = _schema(reading, around, node, culture, platform, declared, inputs)
+    reading, inputs = Reading(files, around.now.look), []
+    entry = (_binding if node.collection == "Data" else _schema)(reading, around, node, culture, platform, inputs)
     return entry | {"made_from": made_from(node, entry["files"], inputs, reading)}
 
 
-def _reading(files: WorkspaceFiles, around: Around, node: NodeId, own: Iterable[str]) -> Reading:
-    return Reading(files, around.look, {where for path in own if (where := around.look.path(node.package, path)) in around.unread} if around.unread else set())
+def _strings(look: Look, package: str) -> list[str]:
+    """The resource files of a package, those of no item as well."""
+    return [f"Resources/{path}" for path in look.listed(look.path(package, "Resources"), "*/resource.*.xml")]
+
+
+def digest_of_strings(look: Look, package: str) -> str:
+    """Another one when the cultures have to be counted again."""
+    return digest([[path, look.stamp(look.path(package, path))] for path in _strings(look, package)])
 
 
 def cultures(reading: Reading, package: str) -> dict[str, int]:
     """The number of resource strings of a package by culture. A file the platform refuses has none."""
     counts: dict[str, int] = {}
-    for path in reading.look.listed(reading.look.path(package, "Resources"), "*/resource.*.xml"):
+    for path in _strings(reading.look, package):
         try:
-            file = reading.text(package, f"Resources/{path}")
+            file = reading.text(package, path)
         except OSError:
             continue
         if not file.refused:
@@ -77,12 +82,10 @@ def _texts(reading: Reading, node: NodeId, paths: Iterable[str]) -> dict[str, Te
     return found
 
 
-def _schema(reading: Reading, around: Around, node: NodeId, culture: str, platform: str, declared: list[str] | None, inputs: list[Inputs]) -> Entry:
+def _schema(reading: Reading, around: Around, node: NodeId, culture: str, platform: str, inputs: list[Inputs]) -> Entry:
     stats = reading.look.snapshot(node.package)[node]
     texts = _texts(reading, node, filter(_SEARCHED.fullmatch, stats))
     entry: Entry = {"kind": "?", "caption": "", "summary": "", "parent": None, "files": stats, "refs": mentioned((text.text for text in texts.values()), around.names, node.name)}
-    if node.collection == "Files":
-        entry["types"] = list(declared or ())
     strings = reading.look.resources(node)
     texts |= _texts(reading, node, (path for _, path in strings or ()))
     item, asked = around.readers.build_item(node, stats, culture, platform)

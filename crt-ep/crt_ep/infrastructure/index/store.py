@@ -10,12 +10,14 @@ from __future__ import annotations
 import json
 import sqlite3
 import tempfile
-from collections.abc import Iterable
+import uuid
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from crt_ep.application.ports.files import OWN_FOLDER, Stats
 from crt_ep.application.ports.site import SiteColumn, SiteSchema
-from crt_ep.application.ports.store import Binding, Dependent, Entry, Head, ItemFiles, ObjectFact, Referrer, SiteHit, Statistics
+from crt_ep.application.ports.store import Binding, Dependent, Entry, Head, ItemFiles, MadeFrom, ObjectFact, Referrer, SiteHit, Statistics
 from crt_ep.domain.schema.identity import NodeId, key_of
 from crt_ep.domain.schema.names import folded
 from crt_ep.domain.schema.references import SchemaEdge
@@ -92,6 +94,7 @@ class SqliteStore:
         self.log = str(self.path.with_name(LOG_NAME))
         self.rank = {package: at for at, package in enumerate(packages)}
         self.con: sqlite3.Connection | None = None
+        self.is_absent = False  # while a reading lasts that began without a store
         self.folder: tempfile.TemporaryDirectory | None = None
 
     @classmethod
@@ -110,7 +113,7 @@ class SqliteStore:
 
     def _reader(self) -> sqlite3.Connection | None:
         """None when there is no store yet."""
-        if self.con is None and self.path.is_file():
+        if self.con is None and not self.is_absent and self.path.is_file():
             self.con = connect(self.path, write=False)
         return self.con
 
@@ -119,13 +122,17 @@ class SqliteStore:
         con = self._reader()
         if con is None:
             return []
-        return con.execute(sql.replace("{pkgs}", "package in (select value from json_each(:pkgs))"), {"pkgs": json.dumps(list(self.rank)), **given}).fetchall()
+        if "{pkgs}" in sql:
+            sql, given = sql.replace("{pkgs}", "package in (select value from json_each(:pkgs))"), given | {"pkgs": json.dumps(list(self.rank))}
+        return con.execute(sql, given).fetchall()
 
     def _ask_first(self, sql: str, **given) -> list[tuple]:
         """What is asked before anything is trusted. A file that is no store of ours, or a damaged one, is deleted: every package is made anew."""
         try:
             return self._ask(sql, **given)
-        except sqlite3.OperationalError:  # locked, or a store with no tables yet (created by a writer that has not committed)
+        except sqlite3.OperationalError as error:  # locked, or a store with no tables yet (created by a writer that has not committed)
+            if self.con and self.con.in_transaction and not str(error).startswith("no such table"):
+                raise  # in a reading a package that could not be asked for is not one that is not there
             return []
         except sqlite3.DatabaseError as error:
             self.con.close()  # an open file cannot be deleted
@@ -138,6 +145,25 @@ class SqliteStore:
         return sorted(self._ask(sql, **given), key=lambda row: self.rank[row[0]])  # stable
 
     # ---------- the refresh ----------
+
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        if self.con is None:
+            try:
+                self.path.stat()
+            except (FileNotFoundError, NotADirectoryError):  # any other error does not say that there is none
+                self.is_absent = True
+        con = self._reader()
+        if con is None and not self.is_absent:  # it is there, and does not let us ask
+            raise PermissionError(f"{self.path} is closed to us")
+        if con:
+            con.execute("begin")
+        try:
+            yield
+        finally:
+            self.is_absent = False
+            if con and con is self.con:  # else it was a damaged one, and is closed
+                con.execute("commit")
 
     def head(self, package: str) -> Head:
         found = self._ask_first("select head from packages where name = :p", p=package)
@@ -154,6 +180,9 @@ class SqliteStore:
         found = self._ask(f"select {NODE}, n.entry, n.made_from from nodes n where n.package = :p order by n.kind = 'data', n.name, n.collection", p=package)
         return {node_of(*node): json.loads(entry) | ({"made_from": json.loads(inputs)} if inputs else {}) for *node, entry, inputs in found}
 
+    def made_from(self, package: str) -> dict[NodeId, MadeFrom]:
+        return {node_of(*node): json.loads(inputs) for *node, inputs in self._ask("select package, collection, name, made_from from nodes where package = :p", p=package)}
+
     def save(self, package: str, head: Head, entries: dict[NodeId, Entry]) -> None:
         """Replace one package's rows in one transaction, then write its errors to the log beside the store."""
         nodes, files, edges, captions, refs = rows_of(head.get("culture") or "", entries)
@@ -165,7 +194,7 @@ class SqliteStore:
                 con.execute("insert or replace into packages values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             (package, None, head.get("version"), json.dumps(head.get("depends_on") or []), head.get("culture"),
                              json.dumps(head.get("cultures") or {}), head.get("built"), sum("error" in e for e in entries.values()),
-                             json.dumps({**head, "store": STORE_FORMAT}, ensure_ascii=False)))
+                             json.dumps({**head, "save": uuid.uuid4().hex, "store": STORE_FORMAT}, ensure_ascii=False)))
                 con.executemany("insert into nodes values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", nodes)
                 con.executemany("insert into files values (?, ?, ?, ?, ?, ?)", files)
                 con.executemany("insert into edges values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", edges)
@@ -188,20 +217,15 @@ class SqliteStore:
             except OSError:  # a read-only checkout: the entries still carry the errors
                 pass
 
-    def acknowledge(self, package: str, names: frozenset[str]) -> None:
-        """A name another process added meanwhile stays. A store that cannot be written keeps them all: the next call tells the others again."""
+    def confirm(self, heads: dict[str, Head]) -> None:
         try:
             con = connect(self.path)
         except (OSError, sqlite3.OperationalError):
             return
         try:
             with con:
-                con.execute("begin immediate")
-                row = con.execute("select head from packages where name = ?", (package,)).fetchone()
-                head = json.loads(row[0]) if row else {}
-                left = sorted(set(head.pop("touched", ())) - names)
-                if row:
-                    con.execute("update packages set head = ? where name = ?", (json.dumps(head | ({"touched": left} if left else {}), ensure_ascii=False), package))
+                con.executemany("update packages set head = ? where name = ? and json_extract(head, '$.save') = ?",
+                                [(json.dumps({**head, "store": STORE_FORMAT}, ensure_ascii=False), package, head["save"]) for package, head in heads.items()])
         except sqlite3.OperationalError:
             pass
         finally:

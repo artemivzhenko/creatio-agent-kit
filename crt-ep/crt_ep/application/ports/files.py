@@ -50,6 +50,10 @@ class Look(Protocol):
         """[size, time in ns] of a file, "" for a folder, None when nothing is there."""
         ...
 
+    def is_hidden(self, path: str) -> bool:
+        """Does it lie in a closed folder? Then nothing says whether it is there."""
+        ...
+
     def listed(self, folder: str, pattern: str) -> list[str]:
         """What `glob` finds, from the folder. In one order, which says nothing. ValueError for a pattern that `is_answered` refuses."""
         ...
@@ -92,9 +96,9 @@ class WorkspaceFiles(Protocol):
 
     def package(self, package: str) -> Package: ...
 
-    def schemas(self, look: Look) -> dict[str, Identity]:
+    def schemas(self, look: Look) -> tuple[dict[str, Identity], frozenset[str]]:
         """`<folder>/Schemas/<name>` -> what its descriptor says, over all folders, in the order of the paths. One that is no JSON, or says no
-        name or no UId, is not here: nothing can refer to it, and its own item says so. OSError when one is closed to us."""
+        name or no UId, is not here: nothing can refer to it, and its own item says so. And the paths of those that did not open."""
         ...
 
     def without_descriptor(self, name: str) -> list[str]:

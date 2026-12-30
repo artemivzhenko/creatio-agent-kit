@@ -10,6 +10,7 @@ these only `Path.stat`, for the size of an item's own files. `tests/infrastructu
 
 from __future__ import annotations
 
+import io
 import os
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -250,6 +251,8 @@ def _install() -> None:
 
 
 def _opening(real: Callable) -> Callable:
+    """An opened file is read whole at once, so that whatever fails about it fails here and is written down, also when a reader goes on without it.
+    Of text only `readline` with a `newline` that is given can differ from a file; no reader asks so."""
     @wraps(real)
     def opened(path, *args, **kwargs):
         recorder = getattr(_HERE, "recorder", None)
@@ -257,8 +260,15 @@ def _opening(real: Callable) -> Callable:
             return real(path, *args, **kwargs)
         try:
             result = real(path, *args, **kwargs)
+            if isinstance(result, io.IOBase) and result.readable():
+                with result:
+                    content = result.read()
+                result = io.BytesIO(content) if isinstance(content, bytes) else io.StringIO(content, newline="")
         except OSError as error:
             recorder.refused(path, error, recorder.folders)
+            raise
+        except ValueError:  # it was given, and is no text
+            recorder.note(path, recorder.files)
             raise
         recorder.note(path, recorder.files)
         return result
@@ -310,12 +320,16 @@ def _written_down(recorder: _Recorder, folder: Path, pattern: str, found: list[P
     if found or os.path.isdir(folder):
         name = recorder.path(folder)
         if name is not None:
+            if not found:  # the look finds nothing in a folder that is not there as well
+                recorder.folders.add(name)
             if not recorder.base:  # the folder of the store lies in the one that is looked at
                 own = os.path.join(recorder.root, OWN_FOLDER)
                 found = [path for path in found if _below(os.path.abspath(path), own) is None]
             found = sorted(found)  # a reader takes the last of two answers: which one that is may not hang on the file system
             if is_answered(pattern):
-                recorder.listed[name, pattern] = frozenset(path.relative_to(folder).as_posix() for path in found)
+                names = frozenset(path.relative_to(folder).as_posix() for path in found)
+                if recorder.listed.setdefault((name, pattern), names) != names:  # another answer than a moment before
+                    recorder.failed.add(name)
             else:
                 recorder.complete = False
     else:

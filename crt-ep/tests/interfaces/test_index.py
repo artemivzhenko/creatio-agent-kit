@@ -25,7 +25,6 @@ from creatio_schemas.describe import store as old_store  # noqa: E402
 from creatio_schemas.entity import EntitySchema  # noqa: E402
 from creatio_schemas.page import PageSchema  # noqa: E402
 from creatio_schemas.workspace import Workspace as OldWorkspace  # noqa: E402
-from shadow import items_behind  # noqa: E402
 from workspaces import add_nameless, break_files, fixture_workspace, shapes_workspace  # noqa: E402
 
 from crt_ep.application.index.coordinator import Refreshed, State  # noqa: E402
@@ -56,7 +55,7 @@ def workspace(**packages):
 
 def schemas_of(ws):
     found = Workspace(ws)
-    return list(found.schemas(found.look()).values())
+    return list(found.schemas(found.look())[0].values())
 
 
 def ask(ws):
@@ -84,6 +83,12 @@ def rows(ws, *selects):
         return [connection.execute(select).fetchall() for select in selects]
     finally:
         connection.close()
+
+
+def in_line(ws):
+    """Every package says that it is in line with the disk as it is now, and with the same names."""
+    heads = [json.loads(head) for (head,) in rows(ws, "select head from packages")[0]]
+    return {head["seen"] for head in heads} == {Workspace(ws).look().digest} and len({head["names"] for head in heads}) == 1
 
 
 def changed(ws, *statements):
@@ -204,7 +209,9 @@ def test_no_item_is_behind_right_after_its_build():
             ws = Path(temp) / "ws" / folder
             for _ in range(2):  # the folder of the store is there the second time
                 index_workspace(ws, rebuild=True)
-                assert items_behind(ws) == [] and rows(ws, "select count(*), count(made_from) from nodes")[0] == [(count, count)], folder
+                assert in_line(ws) and rows(ws, "select count(*), count(made_from) from nodes")[0] == [(count, count)], folder
+            with patch.object(kinds.CurrentReaders, "build_item", side_effect=AssertionError("built")), patch.object(kinds.CurrentReaders, "object_named", side_effect=AssertionError("built")):
+                assert "up to date" in index_workspace(ws)
 
 
 def test_a_package_typed_in_another_case_is_the_same_package():
@@ -225,7 +232,7 @@ def test_a_package_typed_in_another_case_is_the_same_package():
             names, held = rows(ws, "select name from packages order by 1", "select distinct package from nodes union select distinct package from files union select distinct package from refs order by 1")
             assert names == held == ([("UsrBase",), ("UsrNext",)] if is_known else [("UsrBase",)]), (names, held)
             entries = stored(ws / "packages/UsrBase").entries
-            assert entries["Files/cs/UsrProvider.cs"]["types"] == ["usrprovided"] and entries["Files/cs/UsrReader.cs"]["refs"] == ["Files/cs/UsrProvider.cs"]
+            assert entries["Files/cs/UsrReader.cs"]["refs"] == ["Files/cs/UsrProvider.cs"]
             index_workspace(ws)
             assert rows(ws, "select name from packages order by 1")[0] == [("UsrBase",), ("UsrNext",)]
 
@@ -261,16 +268,52 @@ def test_a_closed_folder_the_index_has_no_use_for_stops_nothing():
 
 def test_an_empty_folder_of_resources_is_an_input_whatever_its_suffix():
     with workspace(UsrPkg=PAGES) as ws:
-        index_workspace(ws)
         for name in ("UsrOrder.Entity", "UsrOrder.Unknown", "UsrOrder.Other.Entity"):
             shutil.rmtree(ws / "packages/UsrPkg/Resources" / name, ignore_errors=True)
-        index_workspace(ws, rebuild=True)
-        assert items_behind(ws) == []
+        index_workspace(ws)
+        assert "resources" not in stored(ws / "packages/UsrPkg").entries["UsrOrder"]
         for name in ("UsrOrder.Unknown", "UsrOrder.Other.Entity"):
             (ws / "packages/UsrPkg/Resources" / name).mkdir(parents=True)
-            assert [(node.name, what) for node, what in items_behind(ws)] == [("UsrOrder", "its folders of Resources")], name
-            index_workspace(ws, rebuild=True)
-            assert items_behind(ws) == [] and stored(ws / "packages/UsrPkg").entries["UsrOrder"]["resources"] == {"cultures": [], "keys": 0, "missing": {}}
+            index_workspace(ws)
+            assert in_line(ws) and stored(ws / "packages/UsrPkg").entries["UsrOrder"]["resources"] == {"cultures": [], "keys": 0, "missing": {}}, name
+            (ws / "packages/UsrPkg/Resources" / name).rmdir()
+            index_workspace(ws)
+            assert "resources" not in stored(ws / "packages/UsrPkg").entries["UsrOrder"], name
+
+
+def test_what_is_not_in_line_is_said():
+    """By `index`, with the path; by a question when a package cannot be seen at all: it is named, and the store is not to blame."""
+    with workspace(UsrPkg=PAGES, UsrNext=PROCESSES) as ws:
+        write(ws / "packages/UsrPkg/Files/cs/UsrMade.cs", "class UsrMade { }")
+        real, scandir = Workspace.text, os.scandir
+
+        def text(self, package, path):
+            if path.endswith("UsrMade.cs"):
+                raise PermissionError("closed")
+            return real(self, package, path)
+
+        note = "(index incomplete: 1 file could not be read, so references to what they declare may be missing: packages/UsrPkg/Files/cs/UsrMade.cs)"
+        with patch.object(Workspace, "text", text):
+            for asked in (ws, ws, ws / "packages/UsrNext"):  # one package that has no such file as well
+                said = index_workspace(asked).splitlines()
+                assert said[0] == note and said.count(note) == 1, said
+                assert find_schema(asked, "UsrOrder").splitlines()[0] == note == lookups(asked).splitlines()[0]
+        assert "incomplete" not in find_schema(ws, "UsrOrder")
+        assert "in line" not in index_workspace(ws) and in_line(ws)
+
+        def closing(path="."):
+            if Path(path) == ws / "packages/UsrPkg/Schemas":
+                raise PermissionError("Access is denied")
+            return scandir(path)
+
+        with patch.object(os, "scandir", closing):
+            first, second, *_ = find_schema(ws, "UsrOrder").splitlines()
+        assert first == "(index stale: UsrPkg is as it was last seen - it cannot be looked at: Access is denied)" and second.startswith("UsrOrder  object in UsrPkg"), (first, second)
+        assert find_schema(ws, "UsrOrder").startswith("UsrOrder  object in UsrPkg")
+        (ws / "packages/UsrPkg/SqlScripts").mkdir()
+        ask(ws)
+        with patch.object(os, "scandir", lambda path=".": closing(ws / "packages/UsrPkg/Schemas") if Path(path) == ws / "packages/UsrPkg/SqlScripts" else scandir(path)):
+            assert find_schema(ws / "packages/UsrPkg", "UsrOrder").startswith("(index stale: UsrPkg is as it was last seen")  # nothing of it is gone, and nobody knows what came
 
 
 def test_a_descriptor_that_says_nobody_is_an_error_of_its_own_item_alone():
@@ -337,7 +380,7 @@ def test_a_column_read_through_a_child_follows_its_base():
                 found = rows(ws, *TABLES)
                 assert found == rebuilt(ws, f"{change}-{first}-fresh"), (change, first)
                 assert change == "delete" or str(found[1]).count("UsrInherited?") == 2, (first, found[1])  # the reader of each package
-                assert "touched" not in str(rows(ws, "select head from packages")), (change, first)  # told once, not at every later call
+                assert in_line(ws), (change, first)
 
 
 def test_two_writers_on_one_workspace():
@@ -361,8 +404,7 @@ def test_two_writers_on_one_workspace():
 
 
 def test_a_new_version_of_the_platform_beside_any_other_change():
-    """On purpose: the packages that hear of a change are not built whole a second time. The rows are those of a rebuild, whichever package changed,
-    whichever comes first, and also when a change of an earlier call is still owed to the others."""
+    """The rows are those of a rebuild, whichever package changed, whichever comes first, and also when a package was refreshed alone before."""
     def renamed(folder):
         path = folder / "Schemas/UsrOrderStatus/descriptor.json"
         path.write_bytes(path.read_bytes().replace(b'"UsrOrderStatus"', b'"UsrOrderState"'))
@@ -377,21 +419,20 @@ def test_a_new_version_of_the_platform_beside_any_other_change():
         fixtures = dict(zip(order, (PAGES, DATA, PROCESSES)))
         objects = next(name for name, source in fixtures.items() if source == PAGES)
         for change in (renamed, another, gone):
-            for owed in (False, True):
+            for is_alone in (False, True):
                 with workspace(**fixtures) as ws:
                     write(ws / f"packages/{order[2]}/Files/cs/UsrReader.cs", 'class UsrReader { void Run() { var s = new Select(uc).Column("Id").From("UsrOrderStatus") as Select; UsrOrder9 o; } }')
                     ask(ws)
-                    if owed:  # one package alone: the others have not heard of it
+                    if is_alone:
                         shutil.copytree(ws / f"packages/{objects}/Schemas/UsrOrderStatus", ws / f"packages/{objects}/Schemas/UsrOrder8")
                         ask(ws / "packages" / objects)
-                        assert "touched" in stored(ws / "packages" / objects).head
                     change(ws / "packages" / objects)
                     write(ws / "project.json", '{"environment": {"platformVersion": "8.2.3.1"}}')
                     index_workspace(ws, project=str(ws / "project.json"))
                     found = rows(ws, *TABLES)
                     index_workspace(ws, project=str(ws / "project.json"), rebuild=True)
-                    assert found == rows(ws, *TABLES), (order, change.__name__, owed)
-                    assert all("touched" not in stored(ws / "packages" / name).head for name in order)
+                    assert found == rows(ws, *TABLES), (order, change.__name__, is_alone)
+                    assert in_line(ws)
 
 
 # ---------- what an entry holds ----------
@@ -893,7 +934,7 @@ def test_long_lists_are_cut_and_continued():
         entries = {NodeId("UsrPkg", "Schemas", name): entry for name, entry in schemas.items()}
         store.SqliteStore(ws / ".creatio-index" / store.STORE_NAME, ()).save("UsrPkg", found.head, entries)
         states = [State("UsrPkg", found.head)]
-        with patch.object(door, "refresh", lambda parts, **given: Refreshed(states, states, parts.store)):  # the rows are made up: no disk has them
+        with patch.object(door, "refresh", lambda parts, **given: Refreshed(states, parts.store)):  # the rows are made up: no disk has them
             more = "  ... 2 more; next: offset=1; add limit=0 for all"
             first, whole = find_schema(ws, "UsrLookup0", 1), find_schema(ws, "UsrLookup0", 0)
             assert first.count(more) == 2 and "UsrB" not in first and "UsrUser1" not in first and "UsrC" in whole and "UsrUser2" in whole and "... " not in whole

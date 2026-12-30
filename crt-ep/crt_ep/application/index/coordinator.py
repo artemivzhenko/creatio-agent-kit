@@ -1,23 +1,25 @@
-"""One refresh of a workspace: every package against the disk, then what one changed is told to the others.
+"""One refresh of a workspace: one look at the disk, then each package against it.
 
-The steps of a package are detect and plan (`plan.py`), build (`build.py`) and commit (the store). A `State` is a value: the one after the first pass stays
-as it was.
+The steps of a package are detect and plan (`plan.py`), build (`build.py`) and commit (the store). Nobody is told anything: a package keeps what its items were
+made from (`inputs.py`), the digest of the names its texts were matched with, and that of the look all of it is in line with. So it sees by itself that it is
+behind, also when it was refreshed alone, saved late, or not at all.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from crt_ep.application.ports.files import Look, WorkspaceFiles
 from crt_ep.application.ports.kinds import Kinds
 from crt_ep.application.ports.store import Entry, Head, Store, WholeStore
-from crt_ep.domain.schema.identity import NodeId
+from crt_ep.domain.schema.identity import NodeId, key_of
+from crt_ep.shared.text import digest
 
-from .build import Around, build, cultures, matched_again
-from .inputs import Reading
-from .plan import INDEX_FORMAT, Changes, FirstLook, by_place, complete, first_look, primary_culture, read_again
+from .build import Around, build, cultures, digest_of_strings, matched_again
+from .inputs import Now, Reading, behind
+from .plan import INDEX_FORMAT, Changes, Known, by_place, complete, detect, must_rebuild, primary_culture
 from .symbols import symbols
 
 
@@ -38,118 +40,130 @@ class State:
     head: Head = field(default_factory=dict)
     entries: dict[NodeId, Entry] | None = None  # None: still in the store
     changes: Changes = Changes()
-
-    @property
-    def touched(self) -> frozenset[str]:
-        """What the other packages have not heard of yet."""
-        return frozenset(self.head.get("touched", ()))
+    unsettled: tuple[str, ...] = ()  # what is not as the look has it, though this call made it: the next one tries again
 
 
 @dataclass(frozen=True)
 class Refreshed:
-    first: list[State]  # after the first pass: what each package changed by itself
     states: list[State]
     store: WholeStore  # where the rows are: the store, or the spare one
     stale: str = ""  # why the store could not take them
+    unseen: dict[str, str] = field(default_factory=dict)  # package -> why it is as it was last seen
+    unread: tuple[str, ...] = ()  # files that did not open for the schemas or the names: what they declare is missing in every package
+
+
+class _Closed(Exception):
+    """The descriptor of a package did not open. The store has refusals of its own, and they can be of the same type."""
 
 
 def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None, whole: bool = False, spare: Callable[[], WholeStore] | None = None) -> Refreshed:
     """`platform`: another version than the stored one makes every entry anew; None keeps it. `whole`: the entries of an unchanged package are
-    loaded as well. `spare` makes a store for this call when nothing can be written in the workspace; without it the error goes to the caller."""
-    files, store, stale = parts.files, parts.store, ""
+    loaded as well. `spare` makes a store for this call when a package cannot be seen or nothing can be written in the workspace; without it the error goes to
+    the caller."""
+    files, store, stale, unseen = parts.files, parts.store, "", {}
     states = [State(package, store.head(package)) for package in files.packages]
     registry = "|".join(parts.kinds.names())
 
-    def refused(error: Exception) -> None:
-        nonlocal stale
+    def said(error: Exception) -> str:
         if spare is None:
             raise error
-        stale = str(error) or type(error).__name__
+        return str(error) or type(error).__name__
 
-    def first(state: State, look: Look, told: frozenset[str], rebuild: bool) -> FirstLook:
-        stored = {node: entry["files"] for node, entry in state.entries.items()} if state.entries is not None else store.files(state.package) if state.head else {}
-        return first_look(look.snapshot(state.package), stored, state.head, told, registry, platform, rebuild)
+    def is_good(head: Head) -> bool:
+        return not rebuild and bool(head.get("seen")) and not must_rebuild(head, registry, platform)
 
-    # One look, older than everything that is read: a later edit is always a change next time. For a package alone the others are looked at when it has work.
-    is_whole = files.all_packages() <= set(files.packages)
-    look = files.look(None if is_whole else files.packages)
-    if not is_whole and any(not first(state, look, frozenset(), rebuild).is_empty for state in states):
-        look = files.look()
-    for error in look.unseen.values():
-        refused(error)
-    unseen = frozenset(look.unseen)
-    if unseen:  # as they were last seen, or their names would be gone
-        look = look.remembering({package: store.files(package) if store.head(package) else {} for package in unseen})
-    workspace: Around | None = None
-
-    def around() -> Around:
-        nonlocal workspace
-        if workspace is None:
-            schemas = files.schemas(look)
-            reading = Reading(files, look)
-            workspace = Around(look, schemas, parts.kinds.over(schemas), *symbols(reading, schemas), frozenset(reading.unread))
-        return workspace
-
-    def step(at: int, told: frozenset[str] = frozenset(), rebuild: bool = False) -> None:
-        if states[at].package in unseen:
-            return
-        try:
-            found = first(states[at], look, told, rebuild)
-            if not found.is_empty:
-                states[at] = _update(parts, states[at], found, around(), registry, platform)
-                store.save(states[at].package, states[at].head, states[at].entries)
-        except store.refusals as error:
-            refused(error)
-
-    for at, state in enumerate(states):
-        step(at, rebuild=rebuild)
-        if whole:
-            states[at] = replace(states[at], entries=_entries(store, states[at]))
-    alone = list(states)
-    for at, state in enumerate(alone):
-        told = frozenset().union(*(other.touched for other in alone if other is not state))
-        if told:
-            step(at, told)
-    owed = [state for state in alone if state.touched]
-    if owed and not stale and is_whole:
-        for state in owed:
-            store.acknowledge(state.package, state.touched)
-    if not stale:
-        return Refreshed(alone, states, store)
-    other = spare()
+    work, unread, other = _work(parts, states, is_good), (), None
+    if work:
+        look, closed = work
+        unseen = {package: said(error) for package, error in closed.items()}
+        around, stand = _around(parts, look, unseen), {}
+        unread = tuple(sorted(path for path in around.unread if not any(f"{path}/".startswith(f"{look.path(package)}/") for package in unseen)))
+        for at, state in enumerate(states):
+            if state.package in unseen:
+                continue
+            try:
+                try:
+                    states[at] = made = _update(parts, state, around, registry, platform, rebuild)
+                    if made.entries is not None:
+                        store.save(state.package, made.head, made.entries)
+                    elif made.head["seen"] != state.head.get("seen"):
+                        stand[state.package] = made.head
+                except store.refusals as error:
+                    stale = said(error)
+                    if states[at] is state:  # its rows could not be asked for: this answer is made from the disk, for the version that is known
+                        other = other or spare()
+                        states[at] = _update(replace(parts, store=other), state, around, registry, state.head.get("platform") if platform is None else platform, True)
+            except _Closed as error:  # from the second one as well: then both are said, and the package stays as it was last seen
+                unseen[state.package] = said(error.__cause__)
+        if stand:
+            store.confirm(stand)
+    if whole:
+        states = [replace(state, entries=_entries(store, state)) for state in states]
+    if not stale and not unseen:
+        return Refreshed(states, store, unread=unread)
+    other = other or spare()
     try:
         for state in states:
             other.save(state.package, state.head, _entries(store, state))
     finally:
         store.close()
-    return Refreshed(alone, states, other, stale)
+    return Refreshed(states, other, stale, unseen, unread)
+
+
+def _work(parts: Parts, states: list[State], is_good: Callable[[Head], bool]) -> tuple[Look, Mapping[str, OSError]] | None:
+    """What the packages are held against, and those that cannot be looked at: they are in it as they were last seen, or their names would be gone. None: all is in line."""
+    files, store = parts.files, parts.store
+    if not files.all_packages() <= set(files.packages) and all(is_good(state.head) for state in states):  # one alone: the others are looked at when it has work
+        look = files.look(files.packages)
+        if not look.unseen and not any(detect(look.snapshot(state.package), store.files(state.package), False) for state in states):
+            return None
+    look = files.look()
+    if look.unseen:
+        return look.remembering({package: store.files(package) if store.head(package) else {} for package in look.unseen}), look.unseen
+    return None if all(is_good(state.head) and state.head["seen"] == look.digest for state in states) else (look, {})
 
 
 def _entries(store: Store, state: State) -> dict[NodeId, Entry]:
     return state.entries if state.entries is not None else store.entries(state.package) if state.head else {}
 
 
-def _update(parts: Parts, was: State, found: FirstLook, around: Around, registry: str, platform: str | None) -> State:
-    """The package as it is now, not saved."""
-    began, files, head, look = parts.now(), parts.files, was.head, around.look
-    disk, entries = look.snapshot(was.package), _entries(parts.store, was)
-    reading = Reading(files, look)
-    counts = cultures(reading, was.package)
-    around = replace(around, unread=around.unread | reading.unread)
+def _around(parts: Parts, look: Look, unseen: Iterable[str]) -> Around:
+    schemas, unread = parts.files.schemas(look)
+    reading = Reading(parts.files, look)
+    names = symbols(reading, schemas)
+    return Around(Now(look, schemas), parts.kinds.over(schemas), names, digest(sorted(names.items())), unread.union(reading.unread, map(look.path, unseen)))
+
+
+def _update(parts: Parts, state: State, around: Around, registry: str, platform: str | None, rebuild: bool) -> State:
+    """The package as it is now, not saved; without entries when its rows stand as they are."""
+    began, files, store, look, package = parts.now(), parts.files, parts.store, around.now.look, state.package
+    disk, reading, before = look.snapshot(package), Reading(files, look), {}
+    strings = digest_of_strings(look, package)
+    counts = state.head["cultures"] if strings == state.head.get("strings") else cultures(reading, package)
     culture = primary_culture(counts, parts.culture)
-    todo = complete(found, disk, entries, head, culture, list(around.schemas.values()), around.types)
-
-    platform = head.get("platform", "") if platform is None else platform
-    kept = {node: entry for node, entry in entries.items() if node in disk}
-    after = kept | {node: matched_again(files, around, node, kept[node]) for node in todo.match}
-    changed = {*todo.changes.added, *todo.changes.changed}
-    read = changed | read_again(todo, kept, after)
-    after |= {node: build(files, around, node, culture, platform, around.types.get(node) if node in changed else kept[node].get("types"))
-              for node in disk if node in read}
-
-    package, now = files.package(was.package), parts.now()
-    head = {"format": INDEX_FORMAT, "registry": registry, "package": package.name, "version": package.version, "platform": platform,
-            "depends_on": [needed.name for needed in package.depends_on], "culture": culture, "cultures": dict(sorted(counts.items())),
-            "built": now.strftime("%Y-%m-%dT%H:%M:%S"), "seconds": round((now - began).total_seconds(), 2),
-            **({"touched": sorted(todo.touched)} if todo.touched else {})}
-    return State(was.package, head, {node: after[node] for node in sorted(after, key=by_place)}, todo.changes)
+    with store.reading():
+        head = store.head(package)  # once more: what is decided here is about these rows, whoever saved since
+        rebuild = rebuild or must_rebuild(head, registry, platform)
+        was = Known(head, store.files(package), store.made_from(package)) if head else Known()
+        todo = complete(detect(disk, was.files, rebuild), was, around.now, around.names_digest, culture)
+        is_new = bool(todo) or rebuild or (culture, strings) != (head.get("culture"), head.get("strings"))
+        if is_new and head:
+            before = store.entries(package)
+    entries = {}
+    if is_new:
+        try:
+            described = files.package(package)  # before the work: it may not open
+        except OSError as error:
+            raise _Closed from error
+        platform = head.get("platform", "") if platform is None else platform
+        for node in sorted(disk, key=by_place):
+            entries[node] = (build(files, around, node, culture, platform) if node in todo.build else
+                             matched_again(files, around, node, before[node]) if node in todo.match else before[node])
+        now = parts.now()
+        head = {"format": INDEX_FORMAT, "registry": registry, "package": described.name, "version": described.version, "platform": platform,
+                "depends_on": [needed.name for needed in described.depends_on], "culture": culture, "cultures": dict(sorted(counts.items())), "strings": "" if reading.unread else strings,
+                "built": now.strftime("%Y-%m-%dT%H:%M:%S"), "seconds": round((now - began).total_seconds(), 2)}
+    unsettled = {f"{path} could not be read": "" for path in reading.unread}
+    unsettled |= {what: f" ({key_of(node)})" for node in entries for what in behind(node, entries[node]["made_from"], around.now)}
+    seen = "" if unsettled or around.unread else look.digest
+    return State(package, head | {"names": around.names_digest, "seen": seen}, entries if is_new else None, todo.changes, tuple(what + item for what, item in unsettled.items()))

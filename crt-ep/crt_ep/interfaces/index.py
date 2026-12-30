@@ -88,4 +88,4 @@ def _text(path: Path) -> str:
 
 
 def _answer(done: Refreshed, lines: list[str]) -> str:
-    return "\n".join(([text.STALE.format(done.stale)] if done.stale else []) + lines)
+    return "\n".join([*text.stale(done), *lines])

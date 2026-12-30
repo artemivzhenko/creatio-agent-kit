@@ -87,10 +87,10 @@ def _strip_ws_value(value, variants: tuple[str, ...]):
 
 
 def read_store(db: Path, workspace: Path | None = None) -> dict:
-    """Read every compared table directly with plain sqlite3, leaving out refreshed_at, built, seconds, the format of the store and the workspace path.
+    """Read every compared table directly with plain sqlite3, leaving out what is of one save: refreshed_at, built, seconds, the format of the store and the workspace path.
     A script beside a schema of its name is called `SqlScripts/<name>` in every table."""
     db = Path(db)
-    empty = {table: [] for table in TABLES} | {"touched": {}}
+    empty = {table: [] for table in TABLES} | {"marks": {}}
     if not db.is_file():
         return empty
     variants = _path_variants(workspace)
@@ -102,7 +102,7 @@ def read_store(db: Path, workspace: Path | None = None) -> dict:
         con.execute("begin")
         have = {row[0] for row in con.execute("select name from sqlite_master where type in ('table', 'view')")}
         out: dict = {table: [] for table in TABLES}
-        touched: dict[str, list[str]] = {}
+        marks: dict[str, dict[str, str]] = {}  # what a package says of itself: the names it was matched with, the look it is in line with
         if "packages" in have:
             for name, uid, version, depends_on, culture, cultures, unreadable, raw_head in con.execute(
                 "select name, uid, version, depends_on, culture, cultures, unreadable, head from packages"
@@ -111,8 +111,9 @@ def read_store(db: Path, workspace: Path | None = None) -> dict:
                 head.pop("built", None)
                 head.pop("seconds", None)
                 head.pop("store", None)
-                pending = head.pop("touched", [])
-                touched[name] = list(pending) if isinstance(pending, list) else []
+                for own in ("save", "strings"):  # of one save, and of the times of the files
+                    head.pop(own, None)
+                marks[name] = {mark: head.pop(mark, "") for mark in ("names", "seen")}
                 head = _strip_ws_value(head, variants)
                 out["packages"].append([
                     name, uid, version, depends_on, culture, cultures, unreadable,
@@ -151,7 +152,7 @@ def read_store(db: Path, workspace: Path | None = None) -> dict:
                     "select package, collection, node, kind, key, culture, text from captions"
                 ))
             ]
-        out["touched"] = touched
+        out["marks"] = marks
         return out
     finally:
         try:
@@ -486,22 +487,22 @@ def patch_save_locked(main_db: Path, message: str = "database is locked"):
 
 
 @contextmanager
-def patch_before_ack(pkg_name: str, callback: Callable[[], None]):
-    """Run `callback` right before `acknowledge` clears pending names for `pkg_name` (M12)."""
-    real_forget = store.SqliteStore.acknowledge
+def patch_before(name: str, callback: Callable[[], None], when: Callable[..., bool] = lambda *given: True):
+    """Run `callback` once, right before the store does `name` for the first time that `when` says yes to its arguments."""
+    real = getattr(store.SqliteStore, name)
     state = {"fired": 0}
 
-    def hooked(self, package: str, names: frozenset[str]) -> None:
-        if not state["fired"] and package == pkg_name:
+    def hooked(self, *given):
+        if not state["fired"] and when(*given):
             state["fired"] += 1
             callback()
-        real_forget(self, package, names)
+        return real(self, *given)
 
-    store.SqliteStore.acknowledge = hooked
+    setattr(store.SqliteStore, name, hooked)
     try:
         yield state
     finally:
-        store.SqliteStore.acknowledge = real_forget
+        setattr(store.SqliteStore, name, real)
 
 
 @contextmanager

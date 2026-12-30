@@ -189,7 +189,7 @@ def test_only_the_folder_of_the_store_is_left_out():
             write(root / ".creatio-index/crt-ep.sqlite", "x")
             found = Workspace(root)
             look = found.look()
-            assert look.stamp(f"{inside}/Schemas/.creatio-index") == "" and list(found.schemas(look)) == ["UsrPkg/Schemas/.creatio-index"] and look.listed(inside, "**/*.json") == [
+            assert look.stamp(f"{inside}/Schemas/.creatio-index") == "" and list(found.schemas(look)[0]) == ["UsrPkg/Schemas/.creatio-index"] and look.listed(inside, "**/*.json") == [
                 "Schemas/.creatio-index/descriptor.json", "descriptor.json"]
             assert look.stamp(".creatio-index") is None and look.stamp(".creatio-index/crt-ep.sqlite") is None
 
@@ -238,6 +238,8 @@ def test_a_closed_folder_is_one_without_names():
             path = closed.relative_to(root).as_posix()
             assert list(look.refused) == [path] and not look.unseen and look.stamp(path) == "" and look.listed(path, "*") == [] and look.snapshot("UsrNext") == whole.snapshot("UsrNext"), path
             assert look.digest != whole.digest, path
+            hidden = {"/deep/x.json": True, "": False, "2/x.json": False}  # nothing says what is in it; the folder itself is there, and the one beside it is open
+            assert {inside: look.is_hidden(path + inside) for inside in hidden} == hidden and look.is_hidden(path.upper() + "/x.json") == (os.name == "nt") and not whole.is_hidden(f"{path}/x.json"), path
         for closed in ("", "Schemas", "Schemas/UsrOrder", "Schemas/UsrOrder/Deep", "SqlScripts", "Resources/UsrOrder.Entity", "Data/UsrRows", "Files", "Files/cs"):
             with closing(next_one / closed):
                 look = Workspace(temp).look()

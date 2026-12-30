@@ -4,6 +4,7 @@ The observer below and the recorder of the bridge share no code: it hears what P
 for the questions of `os`. It leaves out what `glob` asks on its way, which the listing says. Not seen by either: a file opened by a library in C.
 """
 
+import io
 import json
 import os
 import pickle
@@ -38,7 +39,7 @@ def around(package):
 def readers(package):
     """Over the schemas that lie around a package now."""
     files = Workspace(around(package)[1])
-    return kinds.CurrentKinds(*around(package)).over(files.schemas(files.look()))
+    return kinds.CurrentKinds(*around(package)).over(files.schemas(files.look())[0])
 
 
 def build_item(package, name):
@@ -218,7 +219,7 @@ def test_the_fields():
                 (lambda: (order / "descriptor.json").is_dir(), {"files": {file}}),
                 (lambda: order.is_file(), {"folders": {"packages/UsrPkg/Schemas/UsrOrder"}}),  # there, and no file: not absent
                 (lambda: (order / "gone.json").exists(), {"absent": {"packages/UsrPkg/Schemas/UsrOrder/gone.json"}}),
-                (lambda: (package / "Empty").glob("*.js"), {"listed": {("packages/UsrPkg/Empty", "*.js"): frozenset()}}),
+                (lambda: (package / "Empty").glob("*.js"), {"folders": {"packages/UsrPkg/Empty"}, "listed": {("packages/UsrPkg/Empty", "*.js"): frozenset()}}),
                 (lambda: order.rglob("*.json"), {"listed": {("packages/UsrPkg/Schemas/UsrOrder", "**/*.json"): {"descriptor.json"}}}),
                 (lambda: (package / "Schemas").glob("*/*.xml"), {"listed": {("packages/UsrPkg/Schemas", "*/*.xml"): {"UsrOrder/note.xml"}}}),
                 (lambda: (package / "Schemas").iterdir(), {"listed": {("packages/UsrPkg/Schemas", "*"): {"UsrOrder", "UsrOrderPage"}}}),
@@ -248,13 +249,53 @@ def test_a_file_that_is_there_and_does_not_open_is_to_be_tried_again():
         assert said(written(package, lambda: raises(PermissionError, lambda: closed(order)))) == {"folders": {"packages/UsrPkg/Schemas/UsrOrder"}}  # Windows says so of a folder
 
 
+def test_what_a_reader_opens_is_read_at_once():
+    """It gets the same as from the disk. A failure after the opening is written down, also when the reader catches it; a file that is no text was given all the same."""
+    with tempfile.TemporaryDirectory() as temp:
+        package = small(temp)
+        file, name = package / "Empty/x.js", "packages/UsrPkg/Empty/x.js"
+        file.write_bytes("a\r\nb\n\u0423".encode())
+        for given in (("rb",), ("r", -1, "utf-8"), ("r", -1, "utf-8", None, "")):
+            streams = []
+
+            def read():
+                for opened in (file.open(*given), kinds.old_files.open(file, *given)):
+                    with opened as stream:
+                        streams.append((stream.readline(), stream.read(), stream.read()))
+
+            assert said(written(package, read)) == {"files": {name}}
+            with open(file, *given) as stream:
+                assert streams == [(stream.readline(), stream.read(), stream.read())] * 2, given
+
+        class Stops(io.BytesIO):
+            def read(self, *size):
+                raise OSError("the disk stopped")
+
+        opens = kinds._opening(lambda path: Stops())
+        assert said(written(package, lambda: raises(OSError, lambda: opens(file)))) == {"failed": {name}}
+        file.write_bytes(b"\xff")
+        assert said(written(package, lambda: raises(UnicodeDecodeError, lambda: file.read_text(encoding="utf-8")))) == {"files": {name}}
+
+
+def test_a_list_that_is_another_a_moment_later_is_to_be_tried_again():
+    with tempfile.TemporaryDirectory() as temp:
+        package = small(temp)
+
+        def read():
+            (package / "Empty").glob("*")
+            (package / "Empty/x.js").write_text("")
+            (package / "Empty").glob("*")
+
+        assert said(written(package, read))["failed"] == {"packages/UsrPkg/Empty"}
+
+
 def test_a_folder_that_does_not_say_what_is_in_it_is_to_be_tried_again():
     """`iterdir` raises, and `glob` finds nothing: the look has it as a folder without names, so that is one answer for both."""
     with tempfile.TemporaryDirectory() as temp:
         package = small(temp)
         closed = kinds._iterating(lambda folder: (_ for _ in ()).throw(PermissionError("closed")))
         assert said(written(package, lambda: raises(PermissionError, lambda: closed(package / "Empty")))) == {"failed": {"packages/UsrPkg/Empty"}}
-        assert said(written(package, lambda: kinds._listing(lambda folder, pattern: [])(package / "Schemas", "*"))) == {"listed": {("packages/UsrPkg/Schemas", "*"): frozenset()}}
+        assert said(written(package, lambda: kinds._listing(lambda folder, pattern: [])(package / "Schemas", "*"))) == {"folders": {"packages/UsrPkg/Schemas"}, "listed": {("packages/UsrPkg/Schemas", "*"): frozenset()}}
 
 
 def test_a_list_nobody_can_check_makes_the_item_incomplete():

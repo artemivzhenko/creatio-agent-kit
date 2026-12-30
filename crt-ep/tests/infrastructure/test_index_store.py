@@ -2,6 +2,7 @@
 
 import shutil
 import json
+import re
 import sqlite3
 import sys
 import tempfile
@@ -51,6 +52,11 @@ def opened(path, *packages):
         found.close()
 
 
+def without_its_save(head):
+    """A head as it was given: the store adds which save it is of."""
+    return {key: value for key, value in head.items() if key != "save"}
+
+
 def stored(temp, head=HEAD, entries=ENTRIES):
     path = Path(temp) / store.INDEX_DIR / store.STORE_NAME
     with opened(path) as made:
@@ -64,12 +70,12 @@ def test_a_package_comes_back_as_it_was_saved():
     with tempfile.TemporaryDirectory() as temp:
         path = stored(temp)
         with opened(path) as found:
-            assert found.head("UsrPkg") == HEAD and found.entries("UsrPkg") == ENTRIES and list(found.entries("UsrPkg")) == [BROKEN, ORDER, STATES]
+            assert without_its_save(found.head("UsrPkg")) == HEAD and found.entries("UsrPkg") == ENTRIES and list(found.entries("UsrPkg")) == [BROKEN, ORDER, STATES]
             assert found.head("UsrOther") == {} == found.entries("UsrOther") == found.files("UsrOther")
             assert found.files("UsrPkg") == {node: entry["files"] for node, entry in ENTRIES.items()}
         assert rows(path, "select name, version, depends_on, culture, cultures, refreshed_at, unreadable from packages") == [
             ("UsrPkg", "1.0", '["UsrBase"]', "en-US", '{"en-US": 2}', "2026-12-27T00:00:00", 1)]
-        assert rows(path, "select json_extract(head, '$.store') from packages") == [("8",)]
+        assert rows(path, "select json_extract(head, '$.store') from packages") == [("9",)]
         assert [(name, in_entry, made_from and json.loads(made_from)) for name, in_entry, made_from in rows(path, "select name, entry like '%made_from%', made_from from nodes order by rowid")] == [
             ("UsrBroken", 0, None), ("UsrOrder", 0, ENTRIES[ORDER]["made_from"]), ("Data/UsrStates", 0, None)]  # what is in it is not for the store to know
         assert rows(path, "select name, kind, parent, uid from nodes order by rowid") == [("UsrBroken", "?", None, None), ("UsrOrder", "object", "BaseEntity", "u1"), ("Data/UsrStates", "data", "UsrStatus", None)]
@@ -132,14 +138,49 @@ def test_a_write_that_dies_leaves_the_package_as_it_was():
             assert found.entries("UsrPkg") == ENTRIES
 
 
-def test_only_the_told_names_leave_the_head():
+def test_what_the_items_were_made_from():
     with tempfile.TemporaryDirectory() as temp:
-        with opened(stored(temp, HEAD | {"touched": ["usra", "usrb", "usrc"]})) as found:
-            found.acknowledge("UsrPkg", frozenset({"usra", "usrc", "usrz"}))
-            assert found.head("UsrPkg")["touched"] == ["usrb"]
-            found.acknowledge("UsrPkg", frozenset({"usrb"}))
-            found.acknowledge("UsrGone", frozenset({"usrb"}))
-            assert found.head("UsrPkg") == HEAD and found.entries("UsrPkg") == ENTRIES
+        entries = {node: {"made_from": {}} | entry for node, entry in ENTRIES.items()}
+        with opened(stored(temp, entries=entries)) as found:
+            assert found.made_from("UsrPkg") == {node: entry["made_from"] for node, entry in entries.items()} and found.made_from("UsrOther") == {}
+
+
+def test_a_head_is_confirmed_only_for_the_rows_it_was_read_with():
+    """Also when a later save has the same head, word for word; and by the key of the package, whatever name its descriptor says."""
+    with tempfile.TemporaryDirectory() as temp:
+        path = stored(temp)
+        with opened(path, "UsrPkg", "UsrNext") as found:
+            found.save("UsrNext", HEAD, {})
+            first, other = found.head("UsrPkg"), found.head("UsrNext")
+            assert first["save"] != other["save"]
+            found.confirm({"UsrPkg": first | {"seen": "a"}, "UsrNext": other | {"seen": "b"}, "UsrGone": first})
+            assert (found.head("UsrPkg"), found.head("UsrNext")) == (first | {"seen": "a"}, other | {"seen": "b"}) and found.entries("UsrPkg") == ENTRIES
+            found.save("UsrPkg", HEAD, ENTRIES)
+            again = found.head("UsrPkg")
+            found.confirm({"UsrPkg": first | {"seen": "c"}, "UsrNext": first | {"seen": "c"}})
+            assert found.head("UsrPkg") == again and "seen" not in again and found.head("UsrNext")["seen"] == "b"
+            plan = [row[3] for row in found._reader().execute("explain query plan update packages set head = '' where name = 'a' and json_extract(head, '$.save') = 'b'")]
+            assert plan == ["SEARCH packages USING INDEX sqlite_autoindex_packages_1 (name=?)"], plan
+            with patch.object(store, "connect", side_effect=sqlite3.OperationalError("locked")):
+                found.confirm({"UsrPkg": again})  # no matter
+
+
+def test_a_reading_is_of_one_state_of_the_store():
+    """Another program saves between two of its questions. Where there was no store when it began there is none to its end."""
+    questions = ("head", "files", "made_from", "entries")
+    now, late = ({node: {"made_from": {}} | ENTRIES[node] for node in nodes} for nodes in (ENTRIES, (STATES,)))
+    for is_there in (True, False):
+        for moment in range(is_there, len(questions)):  # a save before the first question would be in all of it
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+                path = stored(temp, entries=now) if is_there else Path(temp) / "none.sqlite"
+                with opened(path) as found, opened(path) as other:
+                    wanted, said = [getattr(found, question)("UsrPkg") for question in questions], []
+                    with found.reading():
+                        for number, question in enumerate(questions):
+                            if number == moment:
+                                other.save("UsrPkg", HEAD, late)
+                            said.append(getattr(found, question)("UsrPkg"))
+                    assert said == wanted and bool(said[0]) == is_there and found.entries("UsrPkg") == late, (is_there, moment)
 
 
 def test_the_log_of_what_cannot_be_read():
@@ -154,12 +195,12 @@ def test_an_older_store_and_no_store():
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / "none.sqlite"
         with opened(path) as found:
-            assert (found.formats(), found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ((None, "8"), {}, {}, None) and not path.exists()
+            assert (found.formats(), found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ((None, "9"), {}, {}, None) and not path.exists()
         path = stored(temp)
         with opened(path) as found:
-            assert found.formats() == ("8", "8") and found.reset == ""
+            assert found.formats() == ("9", "9") and found.reset == ""
         connection = sqlite3.connect(path)
-        connection.execute("update packages set head = replace(head, '\"store\": \"8\"', '\"store\": \"3\"')")
+        connection.execute("update packages set head = replace(head, '\"store\": \"9\"', '\"store\": \"3\"')")
         connection.commit()
         connection.close()
         with opened(path) as found:
@@ -229,18 +270,27 @@ def store_of_format_7(path, number="7"):
     connection.close()
 
 
+def store_of_format_8(path):
+    """What `8b89b81` made: the tables of today, and heads that do not say what they were matched with."""
+    with opened(path, "UsrPkg", "UsrGone") as found, patch.object(store, "STORE_FORMAT", "8"):
+        for package in ("UsrPkg", "UsrGone"):
+            found.save(package, HEAD, {NodeId(package, "Schemas", "UsrOrder"): ENTRIES[ORDER]})
+        found.save_platform({"platform_version": "8.3.2"}, [("CrtBase", "UsrBase", "Caption", "en-US", "Base")])
+        found.save_site("dev", "2026-12-01T00:00:00Z", [], [SiteSchema("UsrFar", "aa", "object", "UsrFarPkg", None)])
+
+
 def everything(path, without=()):
     """The shape of a store and its rows, but for what the passes brought and the number a program writes for people. `without`: these indexes."""
     connection = sqlite3.connect(path)
     try:
         shape = sorted(row for row in connection.execute("select type, name, sql from sqlite_master where name not like 'captions_%'") if row[1] not in without)
-        return shape, {table: sorted(map(repr, connection.execute(f"select * from {table}"))) for table in tables.OF_PACKAGES}
+        return shape, {table: sorted(re.sub(r'"save": "\w+", ', "", repr(row)) for row in connection.execute(f"select * from {table}")) for table in tables.OF_PACKAGES}
     finally:
         connection.close()
 
 
 def test_an_older_store_becomes_a_new_one():
-    for number, make in (("4", old_store), ("5", store_of_format_5), ("6", lambda path: store_of_format_7(path, "6")), ("7", store_of_format_7)):
+    for number, make in (("4", old_store), ("5", store_of_format_5), ("6", lambda path: store_of_format_7(path, "6")), ("7", store_of_format_7), ("8", store_of_format_8)):
         an_older_store_becomes_a_new_one(number, make)
 
 
@@ -250,9 +300,9 @@ def an_older_store_becomes_a_new_one(number, make):
         make(path)
         for at in (path, new):
             with opened(at) as found:
-                assert found.head("UsrPkg") == {} and found.formats() == ((number if at == path else None), "8")
+                assert found.head("UsrPkg") == {} and found.formats() == ((number if at == path else None), "9")
                 found.save("UsrPkg", HEAD, ENTRIES | {SCRIPT: SQL})
-                assert found.entries("UsrPkg") == ENTRIES | {SCRIPT: SQL} and found.formats() == ("8", "8")
+                assert found.entries("UsrPkg") == ENTRIES | {SCRIPT: SQL} and found.formats() == ("9", "9")
         assert everything(path) == everything(new)  # the columns, every index, the rows: the package that is gone is gone here too
         with opened(path) as found:  # the disk could not give these back
             assert found.platform() == ({"platform_version": "8.3.2"}, 1) and found.platform_caption("UsrBase", "Caption", "en-US") == "Base" and [hit.schema.package for hit in found.on_sites("UsrFar")] == ["UsrFarPkg"]
@@ -329,14 +379,40 @@ def test_a_store_that_is_locked_or_empty_is_not_thrown_away():
         with opened(path) as found:
             found._reader().execute("pragma busy_timeout = 1")
             assert found.head("UsrPkg") == {} and found.reset == "" and path.is_file()
+            try:
+                with found.reading():
+                    found.head("UsrPkg")
+                raise AssertionError("in a reading that is no answer")
+            except sqlite3.OperationalError as error:
+                assert "locked" in str(error)
         other.execute("rollback")
         other.close()
         with opened(path) as found:
-            assert found.head("UsrPkg") == HEAD
+            assert without_its_save(found.head("UsrPkg")) == HEAD
         empty = Path(temp) / "empty.sqlite"
         empty.write_bytes(b"")
         with opened(empty) as found:
-            assert found.head("UsrPkg") == {} and found.formats() == (None, "8") and found.reset == "" and empty.is_file()
+            assert found.head("UsrPkg") == {} and found.formats() == (None, "9") and found.reset == "" and empty.is_file()
+            with found.reading():
+                assert found.head("UsrPkg") == {}  # no tables yet: that is an answer
+
+
+def test_a_store_that_may_not_be_asked_about_is_a_refusal_in_a_reading():
+    """Its folder is closed to us, so nobody knows whether it is there. One that is not there is empty, also when its folder is none."""
+    with tempfile.TemporaryDirectory() as temp:
+        path = stored(temp)
+        with opened(path) as found, patch.object(Path, "stat", side_effect=PermissionError("closed")), patch.object(Path, "is_file", return_value=False):
+            assert found.head("UsrPkg") == {}
+            try:
+                with found.reading():
+                    raise AssertionError("nobody knows")
+            except found.refusals as error:
+                assert str(error) == "closed"
+        with opened(path) as found, found.reading():
+            assert without_its_save(found.head("UsrPkg")) == HEAD
+        for none in (Path(temp) / "none/x.sqlite", path / "x.sqlite"):
+            with opened(none) as found, found.reading():
+                assert found.head("UsrPkg") == {}
 
 
 def test_a_reader_that_was_closed_stays_closed():
@@ -354,7 +430,7 @@ def test_a_reader_that_was_closed_stays_closed():
 def test_a_store_for_one_call_goes_with_it():
     made = SqliteStore.throwaway(("UsrPkg",))
     made.save("UsrPkg", HEAD, ENTRIES)
-    assert made.head("UsrPkg") == HEAD and made.path.is_file()
+    assert without_its_save(made.head("UsrPkg")) == HEAD and made.path.is_file()
     made.close()
     assert not made.path.parent.exists()
 
@@ -466,7 +542,7 @@ def test_what_a_site_brought():
 def test_the_size_of_a_store():
     with tempfile.TemporaryDirectory() as temp, opened(stored(temp)) as found:
         size = found.statistics()
-        assert (size.format, size.own_format, size.fts5, size.platform, size.packages) == ("8", "8", store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
+        assert (size.format, size.own_format, size.fts5, size.platform, size.packages) == ("9", "9", store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
         assert size.kilobytes > 1 and size.rows == {"packages": 1, "nodes": 3, "files": 3, "edges": 1, "refs": 2, "captions": 4, "platform_captions": 0, "site_columns": 0, "site_schemas": 0}
 
 

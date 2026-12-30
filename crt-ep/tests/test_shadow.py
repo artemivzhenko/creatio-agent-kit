@@ -13,7 +13,7 @@ PARITY = Path(__file__).resolve().parents[1] / "parity"
 sys.path.append(str(PARITY))
 
 import shadow  # noqa: E402
-from shadow import TABLES, compared  # noqa: E402
+from shadow import TABLES, TREES, compared  # noqa: E402
 from workspaces import break_files, fixture_workspace, shapes_workspace  # noqa: E402
 
 
@@ -38,7 +38,7 @@ def test_two_workspaces_are_equal_and_no_name_is_said():
         before = {path: path.stat().st_mtime_ns for path in Path(temp).rglob("*")}
         code, out = run(whole, broken)
         assert code == 0 and "equal: 2 of 2" in out and out.count("unchanged") == 2, out
-        assert out.count("items behind after the build: 0") == 2 and out.count(", again 0.") == 4, out
+        assert out.count("packages not in line after the build: 0, items behind: 0, items that any change makes again: 0") == 2 and out.count(", again 0.") == 4, out
         assert out.count("differ: 0") == 2 * len(TABLES) and "nodes" in out and out.count("for a file the platform refuses") == 1, out
         assert "Usr" not in out and temp not in out and before == {path: path.stat().st_mtime_ns for path in Path(temp).rglob("*")}, out
 
@@ -46,23 +46,36 @@ def test_two_workspaces_are_equal_and_no_name_is_said():
 def test_the_shapes_of_a_real_disk():
     with tempfile.TemporaryDirectory() as temp:
         code, out = run(shapes_workspace(Path(temp) / "UsrSecret"))
-        assert "items behind after the build: 0" in out and out.count("differ: 0") == len(TABLES) and code == 0, out
+        assert "packages not in line after the build: 0, items behind: 0, " in out and out.count("differ: 0") == len(TABLES) and code == 0, out
 
 
-def test_an_item_that_is_behind_is_a_finding_and_what_others_write_is_no_change():
+def test_a_package_that_is_not_in_line_is_a_finding_and_what_others_write_is_no_change():
     with tempfile.TemporaryDirectory() as temp:
         workspace = small_workspace(Path(temp) / "UsrSecret")
         written = workspace / ".git/index"
         written.parent.mkdir()
-        for behind in (0, 3):
+        for behind, items in ((0, 0), (3, 0), (0, 3)):
             def side(tree, *given):  # a program outside writes into `.git` meanwhile
-                written.write_text(tree * (behind + 1))
-                return {"seconds": 1, "again": 0.1} | ({"behind": behind} if tree == "new" else {})
+                written.write_text(tree * (behind + items + 1))
+                return {"seconds": 1, "again": 0.1} | ({"behind": behind, "open": 7, "items": items} if tree == "new" else {})
 
             with patch.object(shadow, "side", side), patch.object(shadow, "rows_of", lambda db: rows()), patch("builtins.print") as said:
-                assert shadow.shadow(workspace) == (not behind)
+                assert shadow.shadow(workspace) == (not behind and not items)
             lines = [call.args[0] for call in said.call_args_list]
-            assert f"  items behind after the build: {behind}" in lines and "unchanged" in lines[-1], lines
+            assert f"  packages not in line after the build: {behind}, items behind: {items}, items that any change makes again: 7" in lines and "unchanged" in lines[-1], lines
+
+
+def test_an_item_that_is_behind_is_found_whatever_the_store_says():
+    with tempfile.TemporaryDirectory() as temp:
+        workspace, db = small_workspace(Path(temp) / "ws"), Path(temp) / "store.sqlite"
+        sys.path.append(str(TREES["current"]))  # the bridge needs it
+        shadow.index_of("new", db)(workspace)
+        assert shadow.items_behind(workspace, db) == []
+        connection = sqlite3.connect(db)
+        with connection:
+            connection.execute("update nodes set made_from = json_set(made_from, '$.files', json('{\"packages/gone.json\": [1, 1]}')) where rowid = 1")
+        connection.close()
+        assert [what for _, what in shadow.items_behind(workspace, db)] == ["packages/gone.json"] and shadow.of_itself(db)["behind"] == 0
 
 
 def rows(**changed):
@@ -121,19 +134,16 @@ def test_the_cultures_of_a_package_are_read_from_both_places():
     assert one == packages({"en-US": 2}, {"en-US": 2}) and one != packages({"en-US": 3}, {"en-US": 2}) and one != packages({"en-US": 2}, {"en-US": 3})
 
 
-def test_types_on_a_csharp_entry_is_stripped_in_rows_of():
+def test_what_a_store_says_of_itself():
     with tempfile.TemporaryDirectory() as temp:
-        def nodes(entry):
-            path = Path(temp) / f"{len(entry)}.sqlite"
-            connection = sqlite3.connect(path)
-            for table in TABLES:
-                connection.execute(f"create table {table} (name, entry)" if table == "nodes" else f"create table {table} (name)")
-            connection.execute("insert into nodes values ('Files/cs/UsrA.cs', ?)", (json.dumps(entry),))
-            connection.commit()
-            connection.close()
-            return shadow.rows_of(path)["nodes"]
-
-        assert nodes({"kind": "csharp", "refs": [], "types": ["usra"]}) == nodes({"kind": "csharp", "refs": []})
+        path = Path(temp) / "store.sqlite"
+        connection = sqlite3.connect(path)
+        for table, column, values in (("packages", "head", ({"seen": "x"}, {"seen": ""})), ("nodes", "made_from", ({}, {"look": "x"}, {"files": {}}))):
+            connection.execute(f"create table {table} ({column})")
+            connection.executemany(f"insert into {table} values (?)", [(json.dumps(value),) for value in values])
+        connection.commit()
+        connection.close()
+        assert shadow.of_itself(path) == {"behind": 1, "open": 1}
 
 
 def test_a_failure_names_no_path():

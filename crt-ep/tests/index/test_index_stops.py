@@ -80,15 +80,15 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/text.py": "c10973f16ab812d0d6d95c4a2fbcf3e30476e4a7bc292082cc5bf875d46c872c",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/usertask/__init__.py": "77899771a33400d360c11765950b9484b59fabb528a80fc9e67dcc3d5c2d77cd",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/usertask/schema.py": "71d6640135d9d6ce845b86d02f548fee28af3699ee8624097960a9f1e1a1047f",
-        "crt-ep/crt_ep/application/index/build.py": "74ba23831de4fe58a86189e940299bf4fd89db293f82f167c398422d3e48f069",
-        "crt-ep/crt_ep/application/ports/files.py": "bf704f240f8b834cd3688e67109ce0e723b61e17f4e9c3fd5dc4c2b413ed457c",
+        "crt-ep/crt_ep/application/index/build.py": "18a0f2d5d6b0bdbc5a6da919bce85244ae314f8d1569a67c5f4063ca1a73f6aa",
+        "crt-ep/crt_ep/application/ports/files.py": "bc7fa8cb071f1076a997fac56161945425571c75d7c92d56cb68352e4dda64fa",
         "crt-ep/crt_ep/application/ports/kinds.py": "2b1ae676ce65017fd14b542010ddc548794d57a67bba919784f3ff2db2269742",
-        "crt-ep/crt_ep/application/ports/store.py": "edb03dbf0147e3362e1369cd618ba1920c0bb27d0711ac53efe09a055dd59933",
+        "crt-ep/crt_ep/application/ports/store.py": "bcd76d43e80295bd7bc1e9e3bb6630c6bc1334837deb25b2ed1b6006bcbd3110",
         "crt-ep/crt_ep/domain/csharp/outline.py": "84ac90363e84c6403a6f0771d3d1ff1fccd1aaacd74bef2d879d8f4c0f8d195d",
         "crt-ep/crt_ep/domain/schema/references.py": "0e149b5e6ca98566fd0fe70653fd1fdd4bb3fdbacd05fea1b7123b5fc58d93af",
         "crt-ep/crt_ep/infrastructure/files/csharp.py": "70dcc16e071d211e96b89d94172ececd6925220c641d7d50462b2362179fbb42",
         "crt-ep/crt_ep/infrastructure/files/files.py": "4a1a149832187ff6696320b73e4d8337f2c6d684252f9e8ebde5ece519ad75e9",
-        "crt-ep/crt_ep/infrastructure/legacy/kinds.py": "9a0ca32115202a42f70907ff7285ece82959a9f2d6d3a87b7e4a059bcf13f67e",
+        "crt-ep/crt_ep/infrastructure/legacy/kinds.py": "c9f90b86c35c95df5d396ca6ea0e735de9f848c4077498ed9f6fbae0af4b7ab2",
         "crt-ep/crt_ep/shared/text.py": "3830536b3c6595b2d9a88fcf0ffb33eb13d27930b2978c9181be5b38c29d786c",
     },
     "resolution": {
@@ -96,24 +96,24 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/entity/hierarchy.py": "72851a286215ca36b092502d16addb68a2e7646c64a45d2ee7fdefe014109239",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/entity/schema.py": "b62711799446cb5ca12f65241d23fe716131c22fec7b252f225422363c490acf",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/workspace.py": "2ee9a725daa5c13ea48fd00110d71aec28cf99d9f93c180c8af8f50418b95b80",
-        "crt-ep/crt_ep/application/index/coordinator.py": "15b9d004a93d13ac1274c010b0a8ec75425c7d3dd7523b141b0cbe961d75e699",
-        "crt-ep/crt_ep/application/index/inputs.py": "cf83661c5a48e6cc85cfffca6069fe7c228df0e9a308ade44ddcbb84b3fad655",
-        "crt-ep/crt_ep/application/index/plan.py": "e2f4fb7c1cc7373a5c201413a4a23c7aec39cccb77963adc7db170fb35658c09",
-        "crt-ep/crt_ep/application/index/symbols.py": "d2150b42936260350695c723a2ff32336e53d435bbdd9847f27631d75d04f94d",
+        "crt-ep/crt_ep/application/index/coordinator.py": "f471e519ba17068ef32194e9d5aff1e80acdd48c93a9598e8c63c4b1a8b70fb2",
+        "crt-ep/crt_ep/application/index/inputs.py": "7744ea51214d23c8e87c1828f33fd9279f9465a83f6d8c14e3bd9253d943c466",
+        "crt-ep/crt_ep/application/index/plan.py": "77b5a6d0ea51daddbb99563ad70691e45a0688bf7c4896c510c1f33ef105627e",
+        "crt-ep/crt_ep/application/index/symbols.py": "29631f3361d3ff6c3d895ee8a0a9fa5537d6889b1687c0948cf7e5d54ea6f456",
         "crt-ep/crt_ep/domain/package/model.py": "1d13d30447d352e330198afa1bd7b25e3b0761c86d57ec1cdaf6efebffbb8944",
-        "crt-ep/crt_ep/domain/schema/identity.py": "bd95b4481ee79e5c242c820a2c52f86e2c815a172aff7fdc2430a51811a2bf75",
+        "crt-ep/crt_ep/domain/schema/identity.py": "9ce5629031cf8e1a450fda33d2735190c131720711e42416d556d486eadeca4f",
         "crt-ep/crt_ep/domain/schema/model.py": "91c2cd7913039b1c59f65ce7054f4aa6c7f093073a1cd959dd5fd208ccc05f39",
         "crt-ep/crt_ep/domain/schema/names.py": "fb4b34c4df2f2498662ff0a079e5510043da0b396dcf088ac502358dcae852c6",
         "crt-ep/crt_ep/infrastructure/files/formats.py": "a8300794e2e8441c8d0b38b8e2977a5d970058de16d65a9ae058e01d88b5467a",
-        "crt-ep/crt_ep/infrastructure/files/look.py": "c2211b2c3b34c8ddac65aef71cdcf455183480275559b934eda47a52edcc5015",
+        "crt-ep/crt_ep/infrastructure/files/look.py": "086bdbeb467a08ccf556be346c2cb8f3395df067097bac07b55a2834c00c4ce2",
         "crt-ep/crt_ep/infrastructure/files/project.py": "538e3f33ae3ed7baa28340c5c245877dfd8ff07411e9a393e6f39a118a403832",
         "crt-ep/crt_ep/infrastructure/files/scan.py": "27d91be19b83db74e609c350f5cc4db03a7f13e8e393ea14eec6afd2c9832051",
         "crt-ep/crt_ep/infrastructure/files/store.py": "00a3d940547d94a1183ddad378a80a7e1f102c46aec98023258baa05ddf0a126",
-        "crt-ep/crt_ep/infrastructure/files/workspace.py": "515df01b70756013d1d0da245d108f8a9e4755543d640f89edb7cb913a3f9fd6",
-        "crt-ep/crt_ep/infrastructure/index/store.py": "440f2d7b1a023102d3492e1d221c7d5e5572478beb768ef063e19bf7f0f22098",
-        "crt-ep/crt_ep/infrastructure/index/tables.py": "db5ee83d06e46837ad0dcbd323f2d2f40a57a39b2e8fabec481e309953500056",
+        "crt-ep/crt_ep/infrastructure/files/workspace.py": "5d1fc8c74a1696bb3af28ac4c0103e656b6d8c1427b11e5b200ff00384f7f8f7",
+        "crt-ep/crt_ep/infrastructure/index/store.py": "1b51746224b30b86a8de2ee459cbe68b61320a8cd0d2cdc9e2a828635e895655",
+        "crt-ep/crt_ep/infrastructure/index/tables.py": "8c5a04d763b810be842d1f1e4a169178c358d3e7e2c54bcf3c5c8237b139b676",
         "crt-ep/crt_ep/infrastructure/site/installation.py": "43cbbaf89da041e370b1bca09e873d3de61be098dc7132537ffb2e7a20f2c396",
-        "crt-ep/crt_ep/interfaces/index.py": "31e077fb9ef9b0a6fdca9e6d4dbd88a726ed753436d709e795c39a8ec1856ea3",
+        "crt-ep/crt_ep/interfaces/index.py": "1fd4609265ebdfad102a3220b0e3fb2c17977505458d4b0927b4e87b1e90e990",
     },
     "stock_catalogue": {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/entity/assets/BaseEntity.metadata.json": "b16d7a0e97e9c7cb9e1eeb5059f2744c0598c4ee1f3643e830c96e7083296f6f",
@@ -256,14 +256,13 @@ def test_version_guard() -> None:
 def _compare(ws: Path, worker: reach.RefWorker, step: str = "") -> list[tuple[str, str]]:
     inc = reach.read_store(reach.store_path(ws), ws)
     ref = worker.rebuild(ws)["snapshot"]
-    return O.compare_snapshots(inc, ref, check_touched=True, step=step)
+    return O.compare_snapshots(inc, ref, check_marks=True, step=step)
 
 
-def _snap_multisets(snap: dict) -> tuple[dict[str, Counter], dict[str, list[str]]]:
-    """Compare snapshot tables as row multisets PLUS pending `touched` names in package heads."""
+def _snap_multisets(snap: dict) -> tuple[dict[str, Counter], dict[str, dict[str, str]]]:
+    """Compare snapshot tables as row multisets PLUS what each package says of itself."""
     tables = {t: Counter(tuple(r) for r in snap[t]) for t in reach.TABLES}
-    touched = {pkg: sorted(names) for pkg, names in snap.get("touched", {}).items() if names}
-    return tables, touched
+    return tables, snap["marks"]
 
 
 def stop_mid_write(root: Path, worker: reach.RefWorker, *, inject: bool = True) -> list[tuple[str, str]]:
@@ -397,22 +396,20 @@ def stop_locked_save_unchanged_pkg_m13(root: Path, worker: reach.RefWorker, *, i
     return findings
 
 
-def stop_before_ack_m12(root: Path, worker: reach.RefWorker, *, inject: bool = True) -> list[tuple[str, str]]:
-    """M12: stop between telling the others and acknowledgement while the same object changes again."""
+def stop_edited_before_the_last_save_m12(root: Path, worker: reach.RefWorker, *, inject: bool = True) -> list[tuple[str, str]]:
+    """M12: the object changes again and its package is refreshed alone, before the last package of the first refresh is saved."""
     ws = W.build_small_workspace(root / "m12")
     reach.refresh_workspace(ws)
     W.change_uid(ws / "packages" / "UsrBase", "UsrStatus", W.uid("m12:uid1"))
-    edited = {"done": False}
 
-    def edit_before_ack() -> None:
+    def edit_again() -> None:
         W.change_uid(ws / "packages" / "UsrBase", "UsrStatus", W.uid("m12:uid2"))
         reach.refresh_workspace(ws / "packages" / "UsrBase")
-        edited["done"] = True
 
-    ctx_mgr = reach.patch_before_ack("UsrBase", edit_before_ack) if inject else nullcontext({"fired": 0})
+    ctx_mgr = reach.patch_before("save", edit_again, lambda package, *given: package == "UsrThird") if inject else nullcontext({"fired": 0})
     with ctx_mgr as state:
         reach.refresh_workspace(ws)
-    assert state["fired"] == 1 and edited["done"], f"M12 pre-ack edit did not fire: {state}"
+    assert state["fired"] == 1, f"M12 edit before the last save did not fire: {state}"
     reach.refresh_workspace(ws)
     return _compare(ws, worker, "after_ack")
 
@@ -574,17 +571,119 @@ def stop_two_readers_during_refresh(root: Path, worker: reach.RefWorker, *, inje
     return findings
 
 
+class _Passing:
+    """A file with a type that a reader of `UsrThird` names, there only while another process refreshes."""
+
+    def __init__(self, ws: Path, asked: str = ""):
+        self.path, self.asked = ws / "packages" / "UsrNext" / "Files" / "cs" / "UsrLate.cs", ws / "packages" / asked if asked else ws
+
+    def __call__(self) -> None:
+        W.write_text_raw(self.path, "namespace Usr { public class UsrLateType { public int Go() { return 1; } } }\n")
+        reach.cli_call({"op": "refresh_workspace", "workspace": str(self.asked)})
+        self.path.unlink()
+
+
+def _work_for_third(ws: Path, text: str) -> None:
+    W.write_text_raw(ws / "packages" / "UsrThird" / "Files" / "cs" / "UsrExtra.cs", f"// {text}\n")
+
+
+def stop_another_process_saves_while_the_plan_is_made(root: Path, worker: reach.RefWorker, *, inject: bool = True) -> list[tuple[str, str]]:
+    """The plan and the rows that are kept are of one state of the store, though another process saves between any two questions about the package: else a
+    reference to a file that is gone stays, and the package says that it is in line."""
+    findings: list[tuple[str, str]] = []
+    for question in ("files", "made_from", "entries"):
+        ws = W.build_small_workspace(root / f"plan_{question}")
+        reach.refresh_workspace(ws)
+        _work_for_third(ws, "one")
+        ctx_mgr = reach.patch_before(question, _Passing(ws, "UsrThird"), lambda package: package == "UsrThird") if inject else nullcontext({"fired": 0})
+        with ctx_mgr as state:
+            reach.refresh_workspace(ws)
+        assert state["fired"] == 1, f"the other process did not save before {question}"
+        findings.extend(_compare(ws, worker, f"before_{question}"))
+    return findings
+
+
+def stop_the_store_appears_while_the_plan_is_made(root: Path, worker: reach.RefWorker, *, inject: bool = True) -> list[tuple[str, str]]:
+    """There was none when the reading of the first package began. Another process makes it, without the last file, and saves once more before the rows are taken."""
+    ws = W.build_small_workspace(root / "appears")
+    code = ws / "packages" / "UsrBase" / "Files" / "cs"
+    W.write_text_raw(code / "UsrEarly.cs", "namespace Usr { public class UsrEarly { UsrLateType late; } }\n")
+    W.write_text_raw(code / "UsrExtra.cs", "// one\n")
+    heads, late, passing = [], [], _Passing(ws, "UsrBase")
+
+    def is_inside(package: str) -> bool:  # the first head is asked before the look, the second one in the reading
+        heads.append(package)
+        return heads.count("UsrBase") == 2
+
+    def appear() -> None:
+        (code / "UsrExtra.cs").rename(ws / "extra.tmp")
+        reach.cli_call({"op": "refresh_workspace", "workspace": str(ws)})
+        (ws / "extra.tmp").rename(code / "UsrExtra.cs")
+
+    def once_more(*_given) -> bool:
+        if not late:
+            late.append(passing())
+        return False
+
+    if inject:
+        with reach.patch_before("head", appear, is_inside) as state, reach.patch_before("entries", passing, once_more), reach.patch_before("save", passing, once_more):
+            reach.refresh_workspace(ws)
+        assert state["fired"] == 1 and late, "the store did not appear"
+    else:
+        reach.refresh_workspace(ws)
+    return _compare(ws, worker, "appeared") if inject else [("stop", "the store did not appear")]
+
+
+def stop_another_process_saves_before_this_one(root: Path, worker: reach.RefWorker, *, inject: bool = True) -> list[tuple[str, str]]:
+    """An older save goes over a newer one, of the package that changed or of the one that names it. It says of which look it is, so the next call makes it right."""
+    findings: list[tuple[str, str]] = []
+    for owner in ("UsrNext", "UsrThird"):
+        ws = W.build_small_workspace(root / f"older_{owner}")
+        reach.refresh_workspace(ws)
+        _work_for_third(ws, "one")
+        W.write_text_raw(ws / "packages" / "UsrNext" / "Files" / "cs" / "UsrLate.cs", "namespace Usr { public class UsrOtherType { } }\n")
+
+        def newer() -> None:
+            W.sub_raw(ws / "packages" / "UsrNext" / "Files" / "cs" / "UsrLate.cs", "UsrOtherType", "UsrLateType")
+            reach.cli_call({"op": "refresh_workspace", "workspace": str(ws)})
+
+        ctx_mgr = reach.patch_before("save", newer, lambda package, *given: package == owner) if inject else nullcontext({"fired": 0})
+        with ctx_mgr as state:
+            reach.refresh_workspace(ws)
+        assert state["fired"] == 1, f"the other process did not save before {owner}"
+        reach.refresh_workspace(ws)
+        findings.extend(_compare(ws, worker, f"after_{owner}"))
+    return findings
+
+
+def stop_rows_are_replaced_before_they_are_confirmed(root: Path, worker: reach.RefWorker, *, inject: bool = True) -> list[tuple[str, str]]:
+    """The rows of all packages stand, for a loose file changed. Before that is written down another process saves rows of another moment: they are not confirmed."""
+    ws = W.build_small_workspace(root / "confirmed")
+    reach.refresh_workspace(ws)
+    W.write_text_raw(ws / "packages" / "loose.txt", "x")
+    ctx_mgr = reach.patch_before("confirm", _Passing(ws)) if inject else nullcontext({"fired": 0})
+    with ctx_mgr as state:
+        reach.refresh_workspace(ws)
+    assert state["fired"] == 1, "the rows were not replaced"
+    reach.refresh_workspace(ws)
+    return _compare(ws, worker, "after_confirm")
+
+
 STOP_SCENARIOS = [
     stop_mid_write,
     stop_between_packages,
     stop_store_locked,
     stop_store_readonly,
     stop_locked_save_unchanged_pkg_m13,
-    stop_before_ack_m12,
+    stop_edited_before_the_last_save_m12,
     stop_file_changed_while_read,
     stop_two_refreshes_two_processes,
     stop_concurrent_new_store,
     stop_two_readers_during_refresh,
+    stop_another_process_saves_while_the_plan_is_made,
+    stop_the_store_appears_while_the_plan_is_made,
+    stop_another_process_saves_before_this_one,
+    stop_rows_are_replaced_before_they_are_confirmed,
 ]
 
 

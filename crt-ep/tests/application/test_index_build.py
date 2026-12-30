@@ -6,8 +6,8 @@ import re
 
 from by_hand import look_of
 
-from crt_ep.application.index.build import MOST_KEYS, Around, build, matched_again
-from crt_ep.application.index.inputs import Now, Reading, behind
+from crt_ep.application.index.build import MOST_KEYS, Around, build, cultures, digest_of_strings, matched_again
+from crt_ep.application.index.inputs import Now, Reading, behind, made_from
 from crt_ep.application.index.symbols import declared_types, mentioned, symbols
 from crt_ep.application.ports.files import Text
 from crt_ep.application.ports.kinds import Hit, Inputs, Item
@@ -51,15 +51,15 @@ class Readers:
         return (name.title(), "u9"), self.inputs
 
 
-def built(node, files, readers=None, names=(), culture="en-US", declared=None, look=None):
+def built(node, files, readers=None, names=(), culture="en-US", look=None):
     """Without what it was made from: that is asked for by name."""
-    entry = made(node, files, readers, names, culture, declared, look)
+    entry = made(node, files, readers, names, culture, look)
     entry.pop("made_from")
     return entry
 
 
-def made(node, files, readers=None, names=(), culture="en-US", declared=None, look=None):
-    return build(files, Around(look or files.look(), {}, readers or Readers(), dict(names), {}), node, culture, "8.3.2", declared)
+def made(node, files, readers=None, names=(), culture="en-US", look=None):
+    return build(files, Around(Now(look or files.look(), {}), readers or Readers(), dict(names), "", frozenset()), node, culture, "8.3.2")
 
 
 # ---------- the names ----------
@@ -70,33 +70,19 @@ def test_which_name_means_which_item():
                    "Files/b.cs": "enum IUsrOne { } record UsrOrder", "Files/gone.cs": PermissionError("closed"),
                    "Files/wide.cs": Text("class UsrRefused { }", refused=WIDE, where="Files/wide.cs"), "SqlScripts/UsrView/descriptor.json": "{}", "SqlScripts/UsrScript/descriptor.json": "{}"})
 
-    def names_and_types():
+    def names():
         return symbols(Reading(files, files.look()), {"UsrPkg/Schemas/UsrOrder": layer})
 
     assert declared_types("class UsrB {} interface IUsrA {} struct UsrB {}") == ["iusra", "usrb"]
-    names, types = names_and_types()
-    assert names == {"usrorder": "UsrOrder", OWN.lower(): "UsrOrder", BASE: "UsrOrder",  # a lookup points at the UId of the base
+    assert names() == {"usrorder": "UsrOrder", OWN.lower(): "UsrOrder", BASE: "UsrOrder",  # a lookup points at the UId of the base
                      "usrview": "UsrView", "usrscript": "UsrScript", "iusrone": "Files/a.cs", "usra": "Files/a.cs", "usrb": "Files/a.cs"}  # a type takes no name that is there
-    assert types == {NodeId("UsrPkg", "Files", "Files/a.cs"): ["iusrone", "usra", "usrb", "usrview"],
-                     NodeId("UsrPkg", "Files", "Files/b.cs"): ["iusrone", "usrorder"],
-                     NodeId("UsrPkg", "Files", "Files/gone.cs"): [],
-                     NodeId("UsrPkg", "Files", "Files/wide.cs"): []}
     files.texts["Files/a.cs"] = "class UsrView { }"  # first file loses duplicate type -> second wins
-    assert names_and_types()[0]["iusrone"] == "Files/b.cs"
+    assert names()["iusrone"] == "Files/b.cs"
     files.texts["Files/b.cs"] = "record UsrOrder"  # last file loses it -> gone; object keeps its name
-    after_names, _ = names_and_types()
-    assert "iusrone" not in after_names and after_names["usrorder"] == "UsrOrder"
+    assert "iusrone" not in names() and names()["usrorder"] == "UsrOrder"
     look = files.look()
     files.texts["Files/late.cs"] = "class UsrLate {}"  # it came after the look: it is not there yet
-    names, types = symbols(Reading(files, look), {})
-    assert "usrlate" not in names and NodeId("UsrPkg", "Files", "Files/late.cs") not in types
-
-
-def test_the_entry_of_a_plain_csharp_file_lists_its_types():
-    files = Files({"Files/x.cs": "public class UsrZ {} internal interface IUsrA {}"})
-    assert built(CODE, files, Readers(Item("csharp")), declared=["iusra", "usrz"])["types"] == ["iusra", "usrz"]
-    assert built(CODE, files, Readers(Item("csharp")))["types"] == []  # stores the handed-in types, not a fresh reading of the text
-    assert "types" not in built(ORDER, Files({"Schemas/UsrOrder/x.cs": "public class UsrOrder {}"}), declared=["usrorder"])
+    assert "usrlate" not in symbols(Reading(files, look), {}) and "usrlate" in names()
 
 
 def test_what_a_text_mentions():
@@ -117,7 +103,7 @@ def test_the_entry_of_a_schema():
                      "resources": {"cultures": ["en-US", "uk-UA"], "keys": 2, "missing": {"uk-UA": 1}}}
     assert readers.asked == [(ORDER, tuple(files.texts), "en-US", "8.3.2")]
     entry |= {"made_from": {"owned": ["UsrOrder.Entity"]}}
-    again = matched_again(files, Around(files.look(), {}, readers, {"usrstatus": "UsrNew"}, {}), ORDER, entry)
+    again = matched_again(files, Around(Now(files.look(), {}), readers, {"usrstatus": "UsrNew"}, "", frozenset()), ORDER, entry)
     assert again == entry | {"refs": ["UsrNew"]} and list(again) == list(entry) and entry["refs"] == ["UsrStatus"]  # the old entry stays as it was
 
 
@@ -234,6 +220,27 @@ def test_an_item_keeps_what_it_was_made_from():
     assert not_all == {"owned": ["UsrOrder.Entity"], "look": look.digest} and made(CODE, Files({"Files/x.cs": ""}), Readers(Item("csharp")))["made_from"] == {}
 
 
+def test_two_answers_about_one_path_are_none():
+    """In one record or in two; also when one of them is what the look says. What is said twice alike stands."""
+    files, there, gone = Files({"Schemas/UsrOrder/x.js": ""}), f"{FAR}/metadata.json", f"{FAR}/gone.js"
+    reading = Reading(files, far(files))
+
+    def asked(given=(), folders=(), absent=(), listed=()):
+        return Inputs(frozenset(given), frozenset(folders), frozenset(absent), frozenset(), dict(listed), {}, True)
+
+    def said(*given):
+        return made_from(ORDER, {"Schemas/UsrOrder/x.js": [1, 1]}, list(given), reading)
+
+    assert said(asked([there], absent=[gone]), asked([there], absent=[gone])) == {"files": {there: [5, 5], gone: None}}
+    for given in ((asked([there, gone], absent=[there, gone]),), (asked([there]), asked(absent=[there]), asked([gone]), asked(absent=[gone])), (asked(absent=[there, gone]), asked(folders=[there, gone]))):
+        assert said(*given) == {"files": {there: "?", gone: "?"}}, given
+    own = "packages/UsrPkg/Schemas/UsrOrder/x.js"
+    assert said(asked(absent=[own])) == {"files": {own: None}} and said(asked(folders=[own])) == {"files": {own: ""}}  # another answer than the look has
+    assert said(asked([own])) == {} and said(asked([own], absent=[own])) == {"files": {own: "?"}}
+    one, other = asked(listed={(FAR, "*"): frozenset({"a"})}), asked(listed={(FAR, "*"): frozenset()})
+    assert "files" not in said(one, one) and said(one, other)["files"] == {FAR: "?"}
+
+
 def test_a_binding_keeps_the_look_up_of_its_object():
     asked = Inputs(frozenset(), frozenset(), frozenset(), frozenset(), {}, {("usrstatus", "EntitySchemaManager"): ()}, True)
     assert made(ROWS, binding([{"ColumnName": "Name"}]), Readers(inputs=asked))["made_from"] == {"schemas": {"EntitySchemaManager": {"usrstatus": []}}}
@@ -256,17 +263,41 @@ def test_a_file_that_does_not_open_is_to_be_tried_again():
     files = Files({"Files/x.cs": "UsrStatus"})
     entry = made(CODE, files, Readers(Item("csharp")))
     files.texts["Files/x.cs"] = PermissionError("closed")
-    again = matched_again(files, Around(files.look(), {}, Readers(), {}, {}), CODE, entry)
+    again = matched_again(files, Around(Now(files.look(), {}), Readers(), {}, "", frozenset()), CODE, entry)
     assert again["made_from"] == {"files": {"packages/UsrPkg/Files/x.cs": "?"}} and entry["made_from"] == {}
 
 
-def test_a_file_that_did_not_open_for_the_names_is_said_by_its_own_item():
-    """Though it opened a moment later, when the item was built: its types are not in the table."""
-    files, path = Files({"Files/x.cs": "class UsrLate { }", "Files/y.cs": "UsrLate"}), "packages/UsrPkg/Files/x.cs"
-    around = Around(files.look(), {}, Readers(Item("csharp")), {}, {}, frozenset({path}))
-    other = NodeId("UsrPkg", "Files", "Files/y.cs")
-    assert build(files, around, CODE, "en-US", "", [])["made_from"] == {"files": {path: "?"}} and build(files, around, other, "en-US", "", [])["made_from"] == {}
-    assert matched_again(files, around, CODE, {"files": {"Files/x.cs": [1, 1]}, "made_from": {}})["made_from"] == {"files": {path: "?"}}
+def test_a_file_in_a_closed_folder_may_be_there():
+    """The reader was told that it is not, and nobody knows."""
+    files = Files({"Schemas/UsrOrder/x.js": ""})
+    look = look_of({f"packages/UsrPkg/{path}": [1, 1] for path in files.texts}, [".creatio-bases/UsrPkg"])
+    gone = frozenset({".creatio-bases/UsrPkg/deep/a.json", ".creatio-bases/UsrPkg2/a.json"})
+    entry = made(ORDER, files, Readers(inputs=Inputs(frozenset(), frozenset(), gone, frozenset(), {}, {}, True)), look=look)
+    assert entry["made_from"] == {"files": {".creatio-bases/UsrPkg/deep/a.json": "?", ".creatio-bases/UsrPkg2/a.json": None}}
+
+
+def test_a_binding_without_rows_is_not_matched():
+    """As it is built, it refers to nothing. One whose file the platform refuses has rows, and is."""
+    whole = binding([{"ColumnName": "Name"}])
+    around = Around(Now(whole.look(), {}), Readers(), {"usrstatus": "UsrStatus"}, "", frozenset())
+    for path, content, refs in (("Data/UsrRows/data.json", "{", []), ("Data/UsrRows/filter.json", Text(refused=WIDE, where="x"), ["UsrStatus"])):
+        files = Files(whole.texts | {path: content})
+        entry = made(ROWS, files, names={"usrstatus": "UsrStatus"})
+        assert "error" in entry and entry["refs"] == refs == matched_again(files, around, ROWS, entry | {"refs": []})["refs"], (path, entry)
+
+
+def test_the_cultures_and_what_they_were_counted_in():
+    """Every resource file of the package, those of no item as well; a file that is refused has none, and one that does not open is said."""
+    texts = {"Resources/UsrOrder.Entity/resource.en-US.xml": '<Item Name="A" /><Item Name="B" />', "Resources/UsrNobody.Entity/resource.en-US.xml": '<Item Name="C" />',
+             "Resources/UsrNobody.Entity/resource.uk-UA.xml": Text(refused=WIDE), "Resources/UsrNobody.Entity/resource.de-DE.xml": PermissionError("closed"), "Resources/UsrNobody.Entity/note.xml": ""}
+    files = Files(texts)
+    reading = Reading(files, files.look())
+    assert cultures(reading, "UsrPkg") == {"en-US": 3} and reading.unread == {"packages/UsrPkg/Resources/UsrNobody.Entity/resource.de-DE.xml"}
+    was = digest_of_strings(files.look(), "UsrPkg")
+    for more, is_same in (({"Resources/UsrNobody.Entity/other.xml": "", "Schemas/UsrOrder/x.js": ""}, True), ({"Resources/UsrFar.Entity/resource.en-US.xml": ""}, False)):
+        assert (digest_of_strings(Files(texts | more).look(), "UsrPkg") == was) == is_same, more
+    stamped = look_of({f"packages/UsrPkg/{path}": [1, 2 if "en-US" in path else 1] for path in texts})
+    assert digest_of_strings(stamped, "UsrPkg") != was
 
 
 def test_when_an_item_is_behind():

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Both indexes over real workspaces. Only counts and seconds are printed: no name of a schema, a package or a folder.
 
-    python crt-ep/parity/shadow.py <workspace>...             the shadow run; exit 1 when a row differs for no named reason, or an item is behind right after the build
+    python crt-ep/parity/shadow.py <workspace>...             the shadow run; exit 1 when a row differs for no named reason, or a package is not in line, or an item is behind, right after the build
     python crt-ep/parity/shadow.py --measure <workspace>...   the baseline: seconds of three builds and refreshes on each side
 
 The shadow run writes both stores into a temporary folder and looks at the path, size and time of every file of the workspace before and after,
-without `.creatio-index`, which a running server may touch, and `.git`, which others write. An item that is behind on a disk that stood still is a finding: the
-look of `crt_ep` does not answer as the disk does. Its seconds say little: the side that runs first reads the disk. The measurement
+without `.creatio-index`, which a running server may touch, and `.git`, which others write. A package that is not in line on a disk that stood still is a
+finding, and so is an item that is behind though its package says otherwise: the look of `crt_ep` does not answer as the disk does, or a file does not open. Its seconds say little: the side that runs first reads the disk. The measurement
 changes an object, so it works on a copy of the packages.
 """
 
@@ -60,21 +60,31 @@ def built(tree: str, workspace: str, db: str) -> dict:
     seconds, started = time.perf_counter() - started, time.perf_counter()
     refresh(workspace)
     said = {"seconds": seconds, "again": time.perf_counter() - started}
-    return said if tree == "current" else said | {"behind": len({(node.package, node.collection, node.name) for node, _ in items_behind(Path(workspace), Path(db))})}
+    return said if tree == "current" else said | of_itself(Path(db)) | {"items": len({node for node, _ in items_behind(Path(workspace), Path(db))})}
 
 
-def items_behind(workspace: Path, db: Path | None = None) -> list:
-    """(item, what is another than it was made from), for every item of the new store."""
+def items_behind(workspace: Path, db: Path) -> list:
+    """(item, what is another than it was made from), for every item of the new store: worked out here, whatever the store says of itself."""
     from crt_ep.application.index.inputs import Now, behind
     from crt_ep.infrastructure.files.workspace import Workspace
-    from crt_ep.infrastructure.index.store import INDEX_DIR, STORE_NAME, SqliteStore
+    from crt_ep.infrastructure.index.store import SqliteStore
     files = Workspace(workspace)
-    look, store = files.look(), SqliteStore(db or files.root / INDEX_DIR / STORE_NAME, files.packages)
+    look, store = files.look(), SqliteStore(db, files.packages)
     try:
-        now = Now(look, files.schemas(look))
-        return [(node, what) for package in files.packages for node, entry in store.entries(package).items() for what in behind(node, entry["made_from"], now)]
+        now = Now(look, files.schemas(look)[0])
+        return [(node, what) for package in files.packages for node, made_from in store.made_from(package).items() for what in behind(node, made_from, now)]
     finally:
         store.close()
+
+
+def of_itself(db: Path) -> dict[str, int]:
+    """What the new store says of itself: packages that are not in line with the disk, and items that any change of anything makes again."""
+    connection = sqlite3.connect(db)
+    try:
+        return {what: connection.execute(f"select count(*) from {rows}").fetchone()[0]
+                for what, rows in (("behind", "packages where json_extract(head, '$.seen') = ''"), ("open", "nodes where json_extract(made_from, '$.look') is not null"))}
+    finally:
+        connection.close()
 
 
 def rows_of(db: Path) -> dict[str, Counter]:
@@ -87,13 +97,8 @@ def rows_of(db: Path) -> dict[str, Counter]:
             row.pop("refreshed_at", None)
             for mine in ("collection", "to_key", "made_from"):  # only the new store has them; the parity cases hold the first two against the files and the name
                 row.pop(mine, None)
-            if "entry" in row:
-                entry = json.loads(row["entry"])
-                if "types" in entry:
-                    entry.pop("types")
-                    row["entry"] = json.dumps(entry, ensure_ascii=False)
             if "head" in row:  # a culture without a key counts as none: the current tree reads a UTF-16 file as an empty one, the copy does not read it
-                head = {key: value for key, value in json.loads(row["head"]).items() if key not in ("built", "seconds", "store")}
+                head = {key: value for key, value in json.loads(row["head"]).items() if key not in ("built", "seconds", "store", "save", "strings", "names", "seen")}
                 head["cultures"], cultures = ({culture: keys for culture, keys in counts.items() if keys} for counts in (head["cultures"], json.loads(row["cultures"])))
                 row |= {"head": json.dumps(head), "cultures": json.dumps(cultures)}
             found[table][json.dumps(row, sort_keys=True)] += 1
@@ -186,10 +191,10 @@ def shadow(workspace: Path) -> bool:
               + (f", and {beside} for a script beside a schema of its name" if beside else "")
               + (f", and {cased} for a name in another case" if cased else ""))
     print("  seconds   " + ", ".join(f"{tree} {one['seconds']:.1f}, again {one['again']:.2f}" for tree, one in said.items()))
-    print(f"  items behind after the build: {said['new']['behind']}")
+    print(f"  packages not in line after the build: {said['new']['behind']}, items behind: {said['new']['items']}, items that any change makes again: {said['new']['open']}")
     untouched = files_of(workspace) == before
     print(f"  the workspace: {len(before)} files, {'unchanged' if untouched else 'CHANGED during the run'}")
-    return untouched and not said["new"]["behind"] and not any(unnamed for *_, unnamed in tables.values())
+    return untouched and not said["new"]["behind"] and not said["new"]["items"] and not any(unnamed for *_, unnamed in tables.values())
 
 
 # ---------- the baseline ----------

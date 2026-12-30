@@ -1,6 +1,7 @@
 """What an item was made from, as the store keeps it, and whether that is still so. No other module knows this form.
 
-    {"files":   {path: [size, time in ns] | "" for a folder | null for nothing | "?" for a file that could not be read or that the look does not have},
+    {"files":   {path: [size, time in ns] | "" for a folder | null for nothing | "?" for a file that could not be read, that the look does not have, or that is hidden in a closed folder;
+                       and for a path that got two answers},
      "lists":   {folder: {pattern: [names]}},
      "schemas": {manager or "": {name or UId: [[place, name, UId, base UId, manager], ...]}},      an empty list is a miss
      "owned":   [the folders of Resources that belong to the item],
@@ -57,17 +58,29 @@ class Reading:
 
 
 def made_from(node: NodeId, own: Stats, given: list[Inputs], reading: Reading) -> MadeFrom:
-    """The files of the item itself are in its entry."""
+    """The files of the item itself are in its entry; here only when the reader got another answer about one."""
     look, files, lists, schemas = reading.look, {}, {}, {}
-    mine = {look.path(node.package, path) for path in own}
+    mine = {look.path(node.package, path): stamp for path, stamp in own.items()}
+
+    def note(path: str, answer: list[int] | str | None) -> None:
+        """Two answers about one path are none."""
+        files[path] = answer if files.get(path, answer) == answer else UNREAD
+
     for inputs in given:
-        files |= {path: look.stamp(path) or UNREAD for path in inputs.files - mine}
-        files |= dict.fromkeys(inputs.folders, "") | dict.fromkeys(inputs.absent) | dict.fromkeys(inputs.failed, UNREAD)
+        for path in inputs.files:
+            note(path, look.stamp(path) or UNREAD)
+        for path in inputs.folders:
+            note(path, "")
+        for path in inputs.absent:
+            note(path, UNREAD if look.is_hidden(path) else None)
+        for path in inputs.failed:
+            note(path, UNREAD)
         for (folder, pattern), names in inputs.listed.items():
-            lists.setdefault(folder, {})[pattern] = sorted(names)
+            if lists.setdefault(folder, {}).setdefault(pattern, sorted(names)) != sorted(names):
+                note(folder, UNREAD)
         for (name, manager), hits in inputs.lookups.items():
             schemas.setdefault(manager or "", {})[name] = [[hit.path, hit.name, hit.uid, hit.base, hit.manager] for hit in hits]
-    said = {"files": files | dict.fromkeys(reading.unread, UNREAD), "lists": lists, "schemas": schemas, "owned": look.resource_folders(node),
+    said = {"files": {path: answer for path, answer in files.items() if path not in mine or answer != mine[path]} | dict.fromkeys(reading.unread, UNREAD), "lists": lists, "schemas": schemas, "owned": look.resource_folders(node),
             "look": "" if all(inputs.complete for inputs in given) else look.digest}
     return {what: answers for what, answers in said.items() if answers}
 

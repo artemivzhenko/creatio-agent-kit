@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 
-from crt_ep.domain.schema.identity import Identity, NodeId, logical_uid
+from crt_ep.domain.schema.identity import Identity, logical_uid
 from crt_ep.domain.schema.names import folded
 
 from .inputs import Reading
@@ -20,10 +20,10 @@ def declared_types(text: str) -> list[str]:
     return sorted({folded(name) for name in TYPE_NAME_RE.findall(text)})
 
 
-def symbols(reading: Reading, schemas: Mapping[str, Identity]) -> tuple[dict[str, str], dict[NodeId, list[str]]]:
-    """({name as names are compared, or UId in lower case: item}, {plain C# file: its declared types}). Only what the look has is there.
+def symbols(reading: Reading, schemas: Mapping[str, Identity]) -> dict[str, str]:
+    """{name as names are compared, or UId in lower case: item}. Only what the look has is there.
     Of two the later one wins, but a C# type never takes a name that is there; a file that cannot be read has no types."""
-    names, types = {}, {}
+    names = {}
     for schema in schemas.values():
         names[folded(schema.name)] = schema.name
         names[schema.uid.lower()] = schema.name
@@ -35,12 +35,10 @@ def symbols(reading: Reading, schemas: Mapping[str, Identity]) -> tuple[dict[str
             try:
                 file = reading.text(node.package, node.name)
             except OSError:
-                types[node] = []
-            else:
-                types[node] = [] if file.refused else declared_types(file.text)
-            for type_name in types[node]:
+                continue
+            for type_name in () if file.refused else declared_types(file.text):
                 names.setdefault(type_name, node.name)
-    return names, types
+    return names
 
 
 def mentioned(texts: Iterable[str], names: dict[str, str], own: str) -> list[str]:

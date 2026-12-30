@@ -49,6 +49,7 @@ class Indexed:
     installation: FromInstallation | Failed | None = None
     site: FromSite | Failed | None = None
     statistics: Statistics | None = None
+    unread: tuple[str, ...] = ()  # of the refresh
 
 
 def index(parts: Parts, store: PassStore, *, rebuild: bool = False, platform: str | None = None, installation: Installation | None = None,
@@ -59,7 +60,7 @@ def index(parts: Parts, store: PassStore, *, rebuild: bool = False, platform: st
     from_installation = from_site = None
     if installation:
         try:
-            from_installation = _installed(parts, store, installation, {"en-US"} | {state.head.get("culture") or "en-US" for state in done.first})
+            from_installation = _installed(parts, store, installation, {"en-US"} | {state.head.get("culture") or "en-US" for state in done.states})
         except (OSError, ValueError, KeyError) as error:
             from_installation = Failed("platform", str(error))
     if site:
@@ -67,7 +68,7 @@ def index(parts: Parts, store: PassStore, *, rebuild: bool = False, platform: st
             from_site = _on_site(parts, store, site, done.states, prefixes)
         except (RuntimeError, ValueError, KeyError, OSError) as error:
             from_site = Failed(f"site {site.environment}", str(error))
-    return Indexed(done.first, formats, store.reset, from_installation, from_site, store.statistics() if stats else None)
+    return Indexed(done.states, formats, store.reset, from_installation, from_site, store.statistics() if stats else None, done.unread)
 
 
 def _installed(parts: Parts, store: PassStore, installation: Installation, cultures: set[str]) -> FromInstallation:
@@ -85,7 +86,7 @@ def _installed(parts: Parts, store: PassStore, installation: Installation, cultu
 def _on_site(parts: Parts, store: PassStore, site: Site, states: list[State], prefixes: set[str]) -> FromSite:
     """Every object of the index with the columns the workspace gives it, every schema name with its base UId."""
     at = parts.now().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    table = parts.files.schemas(parts.files.look())
+    table, _ = parts.files.schemas(parts.files.look())
     schemas, readers = list(table.values()), parts.kinds.over(table)
     # A layer that spells the name otherwise is the same object: the site knows it as the one that brings it does, else as the first layer.
     spelled = {folded(schema.name): schema.name for schema in reversed(schemas) if schema.manager == "EntitySchemaManager" and schema.uid.lower() == logical_uid(schema)}

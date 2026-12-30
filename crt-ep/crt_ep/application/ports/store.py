@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import NamedTuple, Protocol, TypedDict
 
@@ -29,7 +30,6 @@ class Entry(TypedDict, total=False):
     parent: str | None
     files: Stats
     refs: list[str]
-    types: list[str]  # the C# types a plain file declares, folded
     deps: list[dict]
     deps_error: str
     columns: dict[str, str | None] | list[str]  # the captions of an object; the names of a binding
@@ -47,24 +47,37 @@ class Entry(TypedDict, total=False):
     keys: list[dict]
 
 
+# What a head promises of the rows it was saved or confirmed with. The refresh writes the first three, and nobody but the refresh reads them:
+#   strings  the digest of the resource files, those of no item as well: while it is the same, `cultures` need not be counted again. "": one of them did not open
+#   names    the digest of the table of names every text was matched with: with another one they are matched again
+#   seen     the digest of the look every item is in line with. A whole look with this digest leaves nothing to do; for a package asked for alone a `seen` that is not
+#            empty is enough, and its own files decide. It promises the items and not the head: `version`, `depends_on` and `culture` can be older. "": ask each item
+#   save     the store's own: no two saves have the same, so `confirm` knows whether the rows are still those the head was read with. A new head has none
+
 class Head(TypedDict, total=False):
     """What the index knows of a package."""
-    format: int
-    registry: str
+    # of its descriptor
     package: str
     version: str | None
-    platform: str
     depends_on: list[str]
+    # how it was built
+    format: int
+    registry: str
+    platform: str
     culture: str
     cultures: dict[str, int]
     built: str
     seconds: float
-    touched: list[str]
+    # the promise
+    strings: str
+    names: str
+    seen: str
+    save: str
 
 
 class Store(Protocol):
     """For the refresh."""
-    refusals: tuple[type[Exception], ...]  # what `save` raises when nothing can be written here
+    refusals: tuple[type[Exception], ...]  # what `save` and `reading` raise when the store cannot be used here
 
     def head(self, package: str) -> Head:
         """{} for a package it does not know, or that an older format holds."""
@@ -78,8 +91,15 @@ class Store(Protocol):
         """All of a package at once, or nothing."""
         ...
 
-    def acknowledge(self, package: str, names: frozenset[str]) -> None:
-        """Take the names out of the `touched` of a head."""
+    def made_from(self, package: str) -> dict[NodeId, MadeFrom]: ...
+
+    def reading(self) -> AbstractContextManager[None]:
+        """What is asked in it is answered from one state of the store, whoever saves meanwhile; a store that is not there is an empty one to its end, and one
+        that does not answer is a refusal. No `save` in it."""
+        ...
+
+    def confirm(self, heads: dict[str, Head]) -> None:
+        """New heads for packages whose rows stand. Rows that were saved since the head was read keep theirs. A refusal is no matter: the next call looks again."""
         ...
 
     def close(self) -> None:

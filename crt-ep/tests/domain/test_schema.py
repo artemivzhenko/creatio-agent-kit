@@ -7,7 +7,7 @@ from pathlib import Path
 from crt_ep.domain.schema import constants
 from crt_ep.domain.schema.captions import Captions, Culture, captions_in, caption_of, missing, remove, remove_prefix, rename_prefix, set_text
 from crt_ep.domain.schema.diff import SchemaDiff
-from crt_ep.domain.schema.identity import Identity, NodeId, Reference, by_key, is_uid, key_of, logical_uid, matches, resolve, with_descendants
+from crt_ep.domain.schema.identity import Identity, NodeId, Reference, by_key, is_uid, key_of, logical_uid, matches, resolve
 from crt_ep.domain.schema.model import Schema, effective, identity_of, set_caption, set_value
 from crt_ep.domain.schema.names import check_name, folded, is_name
 from crt_ep.domain.schema.rules import Problem, check_identity, check_uid_unchanged, errors, is_at_least, is_known_type, repeated, without_caption
@@ -117,24 +117,6 @@ def test_the_table_of_what_finds_a_schema_is_the_rule_turned_round():
 def test_the_key_of_an_item():
     for collection, name, key in (("Schemas", "UsrOrder", "UsrOrder"), ("SqlScripts", "UsrOrder", "UsrOrder"), ("Data", "UsrOrder", "Data/UsrOrder"), ("Files", "Files/cs/UsrOrder.cs", "Files/cs/UsrOrder.cs")):
         assert key_of(NodeId("UsrA", collection, name)) == key
-
-
-def test_descendants_by_uid_and_by_name():
-    def schema(name, uid, parent=None, replacing=False, manager="EntitySchemaManager"):
-        return Identity(uid.upper(), name, manager, Reference(*parent) if parent else None, replacing)
-
-    schemas = [schema("UsrBase", "1"), schema("UsrChild", "2", ("1", "UsrOldName")), schema("UsrGrandchild", "3", ("2", "UsrChild")),  # the first parent was renamed
-               schema("UsrOrphan", "4", ("9", "UsrGone")), schema("UsrPage", "5", ("1", "UsrBase"), manager="ClientUnitSchemaManager"),
-               schema("UsrBase", "6", ("1", "UsrBase"), replacing=True), schema("UsrOfLayer", "7", ("6", "")), schema("UsrAlone", "8")]
-    for given in (schemas, schemas[::-1]):
-        assert with_descendants(frozenset({"usrbase"}), given) == {"usrbase", "usrchild", "usrgrandchild", "usroflayer"}
-        assert with_descendants(frozenset({"usrgone"}), given) == {"usrgone", "usrorphan"} and with_descendants(frozenset(), given) == frozenset()
-    layer = schema("CrtOrder", "6", ("1", "CrtOrder"), replacing=True)  # its base is not in the workspace, and a child names the base
-    assert with_descendants(frozenset({"crtorder"}), [layer, schema("UsrChild", "7", ("1", "UsrOldName"))]) == {"crtorder", "usrchild"}
-    one, other = schema("UsrOne", "1", ("2", "")), schema("UsrOther", "2", ("1", ""))
-    assert with_descendants(frozenset({"usrone"}), [one, other]) == {"usrone", "usrother"}  # a circle ends
-    nameless = schema("UsrBase", "1", ("", "UsrFar"), replacing=True)  # a layer that does not say the UId of its base takes nobody else with it
-    assert with_descendants(frozenset({"usrbase"}), [nameless, schema("UsrAlone", "8"), schema("UsrByName", "9", ("", "UsrFar"))]) == {"usrbase"}
 
 
 def test_the_name_rule():

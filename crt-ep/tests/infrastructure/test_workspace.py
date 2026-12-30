@@ -5,8 +5,10 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from crt_ep.application.ports.files import Text
+from crt_ep.infrastructure.files import workspace
 from crt_ep.infrastructure.files.files import UnreadableFile
 from crt_ep.infrastructure.files.project import culture_of, installation_of, read_settings, usable_settings
 from crt_ep.infrastructure.files.workspace import Workspace
@@ -35,7 +37,7 @@ def package(folder, name="UsrPkg", **says):
 
 def uids(path):
     found = Workspace(path)
-    return [schema.uid for schema in found.schemas(found.look()).values()]
+    return [schema.uid for schema in found.schemas(found.look())[0].values()]
 
 
 # ---------- which packages ----------
@@ -122,7 +124,10 @@ def test_the_schemas_of_a_look():
         schema(folder, "UsrNew", 5)
         shutil.rmtree(folder / "Schemas/usrLate")
         order = ["UsrOther/Schemas/UsrFar", *(path.relative_to(temp).as_posix() for path in sorted((folder / "Schemas/UsrOrder", folder / "Schemas/usrAlpha")))]
-        assert list(found.schemas(look)) == order and {schema.uid for schema in found.schemas(look).values()} == {uid(4), uid(1), uid(2)}
+        assert list(found.schemas(look)[0]) == order and {schema.uid for schema in found.schemas(look)[0].values()} == {uid(4), uid(1), uid(2)}
+        assert found.schemas(look)[1] == {"UsrPkg/Schemas/usrLate/descriptor.json"}  # it did not open, and has to be tried again
+        with patch.object(workspace, "read_text", side_effect=PermissionError("closed")):
+            assert found.schemas(look) == ({}, {f"{place}/descriptor.json" for place in (*order, "UsrPkg/Schemas/usrLate")})
         descriptor = folder / "Schemas/UsrOrder/descriptor.json"
         descriptor.write_text(descriptor.read_text().replace(uid(1), uid(7)))
         assert {*uids(folder)} == {uid(2), uid(4), uid(5), uid(7)}  # nothing is remembered between two
@@ -137,7 +142,7 @@ def test_of_two_schemas_the_first_is_that_of_the_first_path():
             schema(folder, name, number)
             schema(package(Path(temp), name), "UsrOrder", 10 + number)
         found = Workspace(folder)
-        assert list(found.schemas(found.look())) == [path.parent.relative_to(temp).as_posix() for path in sorted(Path(temp).glob("*/Schemas/*/descriptor.json"))]
+        assert list(found.schemas(found.look())[0]) == [path.parent.relative_to(temp).as_posix() for path in sorted(Path(temp).glob("*/Schemas/*/descriptor.json"))]
 
 
 def test_a_descriptor_that_says_nobody_is_left_out():
@@ -151,7 +156,7 @@ def test_a_descriptor_that_says_nobody_is_left_out():
         schema(folder, "UsrGood", 9)
         write(folder / "Schemas/UsrLayer/descriptor.json", json.dumps({"Descriptor": says | {"ExtendParent": True, "Parent": {"UId": None, "Name": 7}}}))  # a parent that says nothing is none
         found = Workspace(folder)
-        assert {place: (schema.name, schema.parent) for place, schema in found.schemas(found.look()).items()} == {"UsrPkg/Schemas/UsrGood": ("UsrGood", None), "UsrPkg/Schemas/UsrLayer": ("UsrOrder", None)}
+        assert {place: (schema.name, schema.parent) for place, schema in found.schemas(found.look())[0].items()} == {"UsrPkg/Schemas/UsrGood": ("UsrGood", None), "UsrPkg/Schemas/UsrLayer": ("UsrOrder", None)}
 
 
 # ---------- the settings ----------

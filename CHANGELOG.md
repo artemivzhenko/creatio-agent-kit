@@ -5,6 +5,13 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S72-T05 (step 2): an item of the index of `crt-ep` is made again when something it was made from is another now, and no longer when its text has the name of a changed object. So the rule of a page follows the page and its object, a child the
+  look-up of its parent, a layer its base, a page its parent, a reader the base that was fetched into `.creatio-bases`, a binding the object that arrives; one line added to an object no longer reads everybody again who has its name. A package
+  keeps the digest of the names its texts were matched with and of the look all of it is in line with, so it sees by itself that it is behind: after a refresh of one package alone, a save that was refused, a second process, a file that did
+  not open. No package tells another one anything (`touched` is gone, and `types`). On purpose: `index` says what is not in line with the disk and why; a question names a package that cannot be looked at and does not blame the store, and says how many files could not be read, for references may be missing then; a
+  descriptor that does not open no longer stops the refresh; a layer over an object whose file is broken is an error, as after a rebuild. On a made-up workspace of 384 items one changed object takes 331 ms in place of 1,396, nothing
+  changed 85 in place of 111. A store that is locked or closed is not taken
+  for an empty one. The store has format 9: every package is built once more, what the passes brought stays. Restart a server that ran before the update.
 - S72-T05 (step 1): the index of `crt-ep` takes one look at everything below the folder of packages and `.creatio-bases`, and answers from it which files make which item. Beside every item it now keeps what the item was made from: files with
   size and time, what was not there, lists, look-ups with their copies, its folders of resources. Nothing is decided by it yet; `parity/shadow.py` counts the items that are behind right after a build, and the seconds of a second call.
   The readers behind the bridge look a schema up in the table the index read, and read no descriptor for it. On purpose: a schema whose descriptor says no `UId` or no `Name` is an error of its own item and no longer costs the others their edges;

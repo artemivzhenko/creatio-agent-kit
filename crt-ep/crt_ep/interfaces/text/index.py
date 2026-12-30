@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from crt_ep.application.index.coordinator import State
+from crt_ep.application.index.coordinator import Refreshed, State
 from crt_ep.application.index.passes import Failed, FromInstallation, FromSite, Indexed
 from crt_ep.application.index.queries import Found, Hits, Lookup, Lookups, QueryError, Whereabouts
 from crt_ep.application.ports.files import Stats
@@ -16,6 +16,8 @@ from crt_ep.domain.schema.references import SchemaEdge
 DEFAULT_LIMIT = 40
 WIDTH = 160
 STALE = "(index stale: built from disk - the store cannot be written here: {})"
+UNSEEN = "(index stale: {} is as it was last seen - it cannot be looked at: {})"
+UNREAD = "(index incomplete: {} could not be read, so references to what they declare may be missing: {})"
 _BY_CULTURE = re.compile(r"(.*/)(resource|data)\.[a-z]{2}-[A-Z]{2}\.(xml|json)")
 
 
@@ -29,6 +31,15 @@ type Places = dict[str, Place]  # by the name of the folder, in the order of the
 
 
 # ---------- what the answers share ----------
+
+def stale(done: Refreshed) -> list[str]:
+    """Why an answer is not that of the store, not of today, or not whole: a line for the store, one for each package, one for the files."""
+    return ([STALE.format(done.stale)] if done.stale else []) + [UNSEEN.format(package, why) for package, why in done.unseen.items()] + unread(done.unread)
+
+
+def unread(paths: tuple[str, ...]) -> list[str]:
+    return [UNREAD.format(f"{len(paths)} file{'s' if len(paths) > 1 else ''}", ", ".join(paths[:3]) + (" ..." if len(paths) > 3 else ""))] if paths else []
+
 
 def cut(lines: list[str], limit: int = DEFAULT_LIMIT, hint: str = "", offset: int = 0, paged: bool = False) -> list[str]:
     """The first `limit` lines (0 = all) and, when something was left out, one tail line saying how much.
@@ -175,6 +186,7 @@ def indexed(said: Indexed, place: str, log: str) -> list[str]:
     stored, own = said.formats
     out = [f"{place}: store format {stored}, this toolkit writes {own}; every package rebuilt"] if stored and stored != own else []
     out += [f"{place}: not a store this toolkit reads ({said.reset}); rebuilt from disk"] if said.reset else []
+    out += unread(said.unread)
     for state in said.states:
         out += _changed(state, place, log)
     for part, words in ((said.installation, _installation), (said.site, _site)):
@@ -190,6 +202,8 @@ def _changed(state: State, place: str, log: str) -> list[str]:
     for title, nodes in (("added", changes.added), ("changed", changes.changed), ("removed", changes.removed)):
         if nodes:
             out.append(f"    {title}: {', '.join(map(key_of, nodes[:20]))}" + (f" ... +{len(nodes) - 20}" if len(nodes) > 20 else ""))
+    if state.unsettled:
+        out.append(f"    not in line with the disk ({len(state.unsettled)}), so the next call looks again: {'; '.join(state.unsettled[:5])}" + (" ..." if len(state.unsettled) > 5 else ""))
     broken = [f"{key_of(node)} - {entry['error'][:100]}" for node, entry in state.entries.items() if entry.get("error")]
     if broken:  # named here, not only counted: the agent reads this answer, not the store
         out.append(f"    unreadable ({len(broken)}): " + "; ".join(broken[:5]) + (f" ... +{len(broken) - 5} (describe_package kind=error lists all)" if len(broken) > 5 else "")

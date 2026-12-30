@@ -13,6 +13,7 @@ import sqlite3
 import sys
 import uuid
 from collections import Counter
+from contextlib import closing, contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 
@@ -28,6 +29,7 @@ TYPE = re.compile(r"\b(?:class|interface|struct|enum|record)\s+(\w+)")
 TEXT_COLUMN = "8b3f29bb-ea14-4ce5-a5c5-293a929b6ba2"
 CP1251 = " (cp1251)"
 CASE = "a name in another case"  # `crt_ep` compares names by one rule; the current tree does it in some places, and in SQL for Latin letters only
+BROKEN_BASE = "a layer over an object whose file is broken"  # an error, as after a rebuild; the current tree keeps what it said before
 BOTH = "{} is both a schema and an SQL script. Bindings, dependents and users are found by name, so both show the same ones."
 CHANGING = {  # what differs without a meaning -> what stands there on both sides; each is counted, and the counts are compared as well
     "store": (re.compile(r"\b(?:index|crt-ep)\.sqlite\b"), "<store>"), "log": (re.compile(r"\b(?:crt-ep-)?errors\.log\b(?!:)"), "<log>"),
@@ -114,7 +116,7 @@ class Current:
 class New:
     """`crt_ep`, with the current tree behind the bridge."""
 
-    STORE, FORMAT = "crt-ep.sqlite", "8"
+    STORE, FORMAT = "crt-ep.sqlite", "9"
 
     def __init__(self):
         sys.modules["orjson"] = None
@@ -210,7 +212,6 @@ class Changes:
     def a_type_renamed(self):
         files = [*sorted(self.packages.glob("*/Files/**/*.cs")), *sorted(self.packages.glob("*/Schemas/*/*.cs"))]
         path = next(path for path in files if TYPE.search(path.read_text(encoding="utf-8-sig")))
-        self.plain_csharp = "Files" in path.relative_to(self.packages).parts
         text = path.read_bytes().decode()
         self.write(path, re.sub(rf"\b{TYPE.search(text)[1]}\b", "UsrRenamedType", text).encode())
 
@@ -250,23 +251,10 @@ def uid(name: str) -> str:
 
 # ---------- what is compared ----------
 
-def types_of(path: Path) -> list[str]:
-    """The types a C# file on disk declares, by a rule of its own; empty when the platform refuses the file."""
-    raw = path.read_bytes()
-    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return []
-    for encoding in ("utf-8-sig", "cp1251"):
-        try:
-            return sorted({name.lower() for name in TYPE.findall(raw.decode(encoding))})
-        except UnicodeDecodeError:
-            continue
-    return []
-
-
 def tables(tree, names=TABLES) -> list[dict]:
-    """Every row in the order it was written, with all its columns but the time of the refresh, the format of the store, and what only the new side has:
-    the collection, the compared form of a name, what an item was made from, and the declared types of a C# file. Each but the third, which has its own test, is
-    held against the files or the name here."""
+    """Every row with all its columns but the time of the refresh, the format of the store, and what a side has for itself: the collection, the compared form of a
+    name, what an item was made from, and in a head what the others have to be told or what it is in line with. The first two are held against the files and the name
+    here. The rows of a package are in the order they were written; which package was saved last is no matter."""
     connection = sqlite3.connect(WS / ".creatio-index" / tree.STORE)
     rows = []
     for table in names:
@@ -278,6 +266,8 @@ def tables(tree, names=TABLES) -> list[dict]:
             if "head" in row:
                 head = json.loads(row["head"])
                 assert head.pop("built") and head.pop("seconds") >= 0 and head.pop("store") == tree.FORMAT
+                head.pop("touched", None)
+                assert isinstance(tree, Current) or all(head.pop(mine) for mine in ("names", "seen", "save", "strings")), head
                 row["head"] = json.dumps(head, ensure_ascii=False)
             rows.append(row)
     connection.close()
@@ -288,16 +278,11 @@ def tables(tree, names=TABLES) -> list[dict]:
                 assert json.loads(row.pop("made_from")) is not None, row
                 entry = json.loads(row["entry"])
                 assert {path.split("/")[0] for path in entry["files"]} - {"Resources"} == {row["collection"]}, row
-                if row["collection"] == "Files":
-                    assert entry.pop("types") == types_of(WS / "packages" / row["package"] / row["name"]), row
-                    row["entry"] = json.dumps(entry, ensure_ascii=False)
-                else:
-                    assert "types" not in entry, row
             if row["table"] != "packages":
                 assert (row["package"], row.get("node", row.get("name")), row.pop("collection")) in items, row
             if row["table"] in ("edges", "refs"):
                 assert row.pop("to_key") == row["to_name"].lower(), row
-    return rows
+    return sorted(rows, key=lambda row: (TABLES.index(row["table"]), row.get("package", row.get("name")))) if names is TABLES else rows
 
 
 def answers(tree) -> list[str]:
@@ -347,6 +332,20 @@ def training() -> None:
     shutil.copytree(TRAINING / "packages", WS / "packages")
 
 
+@contextmanager
+def built_anew(tree):
+    """The rows a rebuild of the current tree gives, and then its store as it was. For the state it keeps something in that a rebuild does not."""
+    store, kept, nodes = WS / ".creatio-index" / tree.STORE, Path("kept.sqlite"), lambda: [row for row in tables(tree) if row["table"] == "nodes"]
+    before = nodes()
+    for source, target in ((store, kept), (kept, store)):
+        with closing(sqlite3.connect(source)) as one, closing(sqlite3.connect(target)) as other:
+            one.backup(other)
+        if target is kept:
+            tree.index.index_workspace(WS, rebuild=True)
+            tree.named[BROKEN_BASE] += sum(old != new for old, new in zip(before, nodes(), strict=True))
+            yield
+
+
 def after_each_change(make, tree) -> dict:
     make()
     tree.index.index_workspace(WS)
@@ -355,16 +354,12 @@ def after_each_change(make, tree) -> dict:
     for step in STEPS:
         getattr(changes, step)()
         tree.index.index_workspace(WS)
-        rows = tree.expected(tables(tree), changes.legacy.relative_to(changes.package).as_posix() if step == STEPS[-1] else "", {})
-        if step == "a_type_renamed" and changes.plain_csharp:
-            ordered = sorted(rows, key=lambda row: (TABLES.index(row["table"]), row.get("package", row.get("name"))))
-            if isinstance(tree, Current):
-                tree.named["a renamed C# type told to the other packages"] += ordered != rows
-            rows = ordered
-        assert rows != before, f"{step} changed nothing"
-        states[step], before = rows, rows
-        said = answers(tree)
-        states[f"{step}, answers"] = tree.without_label(said) if step == STEPS[-1] else said
+        with built_anew(tree) if step == "a_file_broken" and isinstance(tree, Current) else nullcontext():
+            rows = tree.expected(tables(tree), changes.legacy.relative_to(changes.package).as_posix() if step == STEPS[-1] else "", {})
+            assert rows != before, f"{step} changed nothing"
+            states[step], before = rows, rows
+            said = answers(tree)
+            states[f"{step}, answers"] = tree.without_label(said) if step == STEPS[-1] else said
     if isinstance(tree, Current):  # the label lives as long as the process: the answers of the next one are meant
         tree.index.LEGACY_ENCODED.clear()
     tree.index.index_workspace(changes.package, rebuild=True)
@@ -413,10 +408,8 @@ def with_a_nameless_one(tree) -> dict:
         own = [row for row in rows if row.get("node", row.get("name")) == "UsrNoUId"]
         assert said == "refreshed" and {row["table"] for row in own} == {"nodes", "files"} and "missing UId" in json.loads(own[0]["entry"])["error"], (said, own)
         rows = [row for row in rows if row not in own]
-        package = next(row for row in rows if row["table"] == "packages" and row["name"] == "UsrShapes")
-        package["unreadable"] -= 1
-        rows.sort(key=lambda row: (TABLES.index(row["table"]), row.get("package", row.get("name"))))  # the package was saved again, so it stands last
-    return {"tables": rows if isinstance(tree, New) else sorted(rows, key=lambda row: (TABLES.index(row["table"]), row.get("package", row.get("name"))))}
+        next(row for row in rows if row["table"] == "packages" and row["name"] == "UsrShapes")["unreadable"] -= 1
+    return {"tables": rows}
 
 
 def utf_16(tree) -> dict:
@@ -443,9 +436,7 @@ def with_a_project(tree) -> dict:
     changes = Changes()
     changes.a_schema_renamed()
     states["one package alone"] = [index.index_workspace(changes.package), *tables(tree)]
-    assert any('"touched"' in row.get("head", "") for row in states["one package alone"][1:])
     states["and then all"] = [index.index_workspace(WS), *tables(tree)]
-    assert not any('"touched"' in row.get("head", "") for row in states["and then all"][1:])
     (changes.renamed / "descriptor.json").unlink()
     code = sorted(WS.glob("packages/*/Files/cs/*.cs"))[0]
     states["found by"] = [index.find_schema(WS, name) for name in (code.stem, code.name, f"Files/cs/{code.name}", changes.renamed.name)]
@@ -474,8 +465,7 @@ def with_one_name(tree) -> dict:
 
     def seen() -> dict:
         tree.index.index_workspace(WS)
-        return {"rows": sorted(tables(tree), key=lambda row: (TABLES.index(row["table"]), row.get("package", row.get("name")))),  # a package saved again comes last
-                "answer": tree.index.find_schema(WS, name, 0).splitlines(), "lookups": tree.index.lookups(WS, limit=0).splitlines()}
+        return {"rows": tables(tree), "answer": tree.index.find_schema(WS, name, 0).splitlines(), "lookups": tree.index.lookups(WS, limit=0).splitlines()}
 
     def both() -> dict:
         found = seen()
@@ -574,9 +564,9 @@ def two_passes(tree) -> dict:
     return {**states, "asked": made_up.asked, "only there": [tree.index.find_schema(WS, "UsrOnlyThere")]}
 
 
-MENDED = {"the label of a mended file": 1, "the label of a mended file, in an answer": 3}
+CHANGES = {"the label of a mended file": 1, "the label of a mended file, in an answer": 3, BROKEN_BASE: 1}
 CASES = [
-    index_case("index of the fixtures, twelve changes", partial(after_each_change, partial(fixture_workspace, WS)), {**MENDED, CASE: 11, "a renamed C# type told to the other packages": 1}),
+    index_case("index of the fixtures, twelve changes", partial(after_each_change, partial(fixture_workspace, WS)), {**CHANGES, CASE: 11}),
     index_case("index of broken files", broken, {}),
     index_case("index of the shapes of a real disk", of_a_real_disk, {CASE: 2}),
     index_case("index beside a descriptor without a UId", with_a_nameless_one, {"a descriptor without a UId ends the refresh": 1, CASE: 2}),
@@ -587,6 +577,6 @@ CASES = [
     index_case("site and installation of the index", two_passes, {}),
 ]
 if TRAINING.is_dir():
-    CASES.append(index_case("index of the training ground, twelve changes", partial(after_each_change, training), {**MENDED, CASE: 2}))
+    CASES.append(index_case("index of the training ground, twelve changes", partial(after_each_change, training), {**CHANGES, CASE: 2}))
 else:
     print("skipped the index of the training ground: needs the training ground")

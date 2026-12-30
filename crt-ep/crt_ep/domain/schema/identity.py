@@ -77,15 +77,3 @@ def matches(schema: Identity, typed: str) -> bool:
 def resolve(wanted: str, schemas: Iterable[Identity], manager: str | None = None) -> list[str]:
     """The logical UIds `wanted` can mean: one is the answer, several are an ambiguous name, none is a miss."""
     return sorted({logical_uid(schema) for schema in schemas if manager in (None, schema.manager) and matches(schema, wanted)})
-
-
-def with_descendants(names: frozenset[str], schemas: Iterable[Identity]) -> frozenset[str]:
-    """`names` (as `folded` has them) and every object that inherits from one of them, at any depth. A parent is found by UId, because it may be renamed,
-    or by name, because it may be gone."""
-    objects = [schema for schema in schemas if schema.manager == "EntitySchemaManager"]
-    found, size = set(names), -1
-    while size != len(found):
-        size = len(found)
-        uids = {uid for schema in objects if folded(schema.name) in found for uid in (schema.uid.lower(), logical_uid(schema))}
-        found |= {folded(schema.name) for schema in objects if schema.parent and (schema.parent.uid.lower() in uids or folded(schema.parent.name) in found)}
-    return frozenset(found)

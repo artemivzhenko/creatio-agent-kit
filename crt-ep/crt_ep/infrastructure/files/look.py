@@ -49,6 +49,9 @@ class Look:
         found = None if real in self.tree else self.tree[folder][name]
         return "" if found is None else found or None
 
+    def is_hidden(self, path: str) -> bool:
+        return any(norm(path).startswith(norm(folder + "/")) for folder in self.refused)
+
     def listed(self, folder: str, pattern: str) -> list[str]:
         if not is_answered(pattern):
             raise ValueError(f"nobody asks for {pattern!r}: `is_answered`")

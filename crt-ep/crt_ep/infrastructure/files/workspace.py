@@ -46,8 +46,8 @@ class Workspace:
         """A descriptor without a name has that of the folder."""
         return Package({"Name": package, **json.loads(read_text(self.folder / package / "descriptor.json").text)["Descriptor"]})
 
-    def schemas(self, look: Look) -> dict[str, Identity]:
-        found = {}
+    def schemas(self, look: Look) -> tuple[dict[str, Identity], frozenset[str]]:
+        found, unread = {}, set()
         for folder in look.folders:
             for name in sorted(look.listed(look.path(folder, "Schemas"), "*"), key=lambda name: (scan.order(name), name)):
                 place = f"{folder}/Schemas/{name}"
@@ -57,9 +57,9 @@ class Workspace:
                         found[place] = identity_of(json.loads(read_text(self.root / path).text)["Descriptor"])
                     except (ValueError, KeyError, TypeError, AttributeError):  # no JSON, or not the shape of a descriptor
                         continue
-                    except FileNotFoundError:  # gone since the look
-                        continue
-        return found
+                    except OSError:  # gone since the look, or closed to us
+                        unread.add(path)
+        return found, frozenset(unread)
 
     def without_descriptor(self, name: str) -> list[str]:
         folders = [self.folder / package / "Schemas" / name for package in self.packages]
