@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 
-from crt_ep.application.ports.files import Stats, Text, WorkspaceFiles
-from crt_ep.application.ports.kinds import Kinds
+from crt_ep.application.ports.files import Look, Stats, Text, WorkspaceFiles
+from crt_ep.application.ports.kinds import Inputs, Readers
 from crt_ep.application.ports.store import Entry, Resources
-from crt_ep.domain.schema.identity import NodeId
+from crt_ep.domain.schema.identity import Identity, NodeId
 from crt_ep.domain.schema.references import SchemaEdge
 
+from .inputs import Reading, made_from, with_unread
 from .symbols import mentioned
 
 _SEARCHED = re.compile(r".*[^/]\.(?:json|cs|js|sql|less|css)", re.I | re.S)  # resource XML is captions, not references
@@ -19,37 +21,72 @@ _ITEM_RE = re.compile(r'<Item Name="([^"]*)"(?: [A-Za-z]+="[^"]*")*? Value="[^"]
 MOST_KEYS = 40
 
 
-def matched_again(files: WorkspaceFiles, node: NodeId, entry: Entry, names: dict[str, str]) -> Entry:
+@dataclass(frozen=True)
+class Around:
+    """What the whole workspace says, for the items of every package."""
+    look: Look
+    schemas: Mapping[str, Identity]  # by their place
+    readers: Readers  # over the same schemas
+    names: dict[str, str]
+    types: dict[NodeId, list[str]]  # of every plain C# file
+    unread: frozenset[str] = frozenset()  # what did not open for the names or the culture: its own item says so, though it may open a moment later
+
+
+def matched_again(files: WorkspaceFiles, around: Around, node: NodeId, entry: Entry) -> Entry:
     """The entry of an item that did not change, after the names did: only what its texts refer to is found anew."""
-    texts = _texts(files, node, filter(_SEARCHED.fullmatch, entry["files"]))
-    return {**entry, "refs": mentioned((text.text for text in texts.values()), names, node.name)}
+    reading = _reading(files, around, node, entry["files"])
+    texts = _texts(reading, node, filter(_SEARCHED.fullmatch, entry["files"]))
+    return {**entry, "refs": mentioned((text.text for text in texts.values()), around.names, node.name), "made_from": with_unread(entry["made_from"], reading)}
 
 
-def build(files: WorkspaceFiles, kinds: Kinds, node: NodeId, stats: Stats, names: dict[str, str], culture: str, platform: str, declared: list[str] | None = None) -> Entry:
-    """An item that cannot be read is an entry with its error; it never stops the build."""
+def build(files: WorkspaceFiles, around: Around, node: NodeId, culture: str, platform: str, declared: list[str] | None = None) -> Entry:
+    """An item that cannot be read is an entry with its error; it never stops the build. `made_from` says what it was made from."""
+    reading, inputs = _reading(files, around, node, around.look.snapshot(node.package)[node]), []
     if node.collection == "Data":
-        return _binding(files, kinds, node, stats, names, culture, platform)
-    return _schema(files, kinds, node, stats, names, culture, platform, declared)
+        entry = _binding(reading, around, node, culture, platform, inputs)
+    else:
+        entry = _schema(reading, around, node, culture, platform, declared, inputs)
+    return entry | {"made_from": made_from(node, entry["files"], inputs, reading)}
 
 
-def _texts(files: WorkspaceFiles, node: NodeId, paths: Iterable[str]) -> dict[str, Text]:
+def _reading(files: WorkspaceFiles, around: Around, node: NodeId, own: Iterable[str]) -> Reading:
+    return Reading(files, around.look, {where for path in own if (where := around.look.path(node.package, path)) in around.unread} if around.unread else set())
+
+
+def cultures(reading: Reading, package: str) -> dict[str, int]:
+    """The number of resource strings of a package by culture. A file the platform refuses has none."""
+    counts: dict[str, int] = {}
+    for path in reading.look.listed(reading.look.path(package, "Resources"), "*/resource.*.xml"):
+        try:
+            file = reading.text(package, f"Resources/{path}")
+        except OSError:
+            continue
+        if not file.refused:
+            culture = path.rpartition("/")[2][len("resource."):-len(".xml")]
+            counts[culture] = counts.get(culture, 0) + file.text.count('<Item Name="')
+    return counts
+
+
+def _texts(reading: Reading, node: NodeId, paths: Iterable[str]) -> dict[str, Text]:
     found = {}
     for path in paths:
         try:
-            found[path] = files.text(node.package, path)
-        except OSError:  # gone since the snapshot, or closed to us
+            found[path] = reading.text(node.package, path)
+        except OSError:  # gone since the look, or closed to us
             continue
     return found
 
 
-def _schema(files: WorkspaceFiles, kinds: Kinds, node: NodeId, stats: Stats, names: dict[str, str], culture: str, platform: str, declared: list[str] | None = None) -> Entry:
-    texts = _texts(files, node, filter(_SEARCHED.fullmatch, stats))
-    entry: Entry = {"kind": "?", "caption": "", "summary": "", "parent": None, "files": stats, "refs": mentioned((text.text for text in texts.values()), names, node.name)}
+def _schema(reading: Reading, around: Around, node: NodeId, culture: str, platform: str, declared: list[str] | None, inputs: list[Inputs]) -> Entry:
+    stats = reading.look.snapshot(node.package)[node]
+    texts = _texts(reading, node, filter(_SEARCHED.fullmatch, stats))
+    entry: Entry = {"kind": "?", "caption": "", "summary": "", "parent": None, "files": stats, "refs": mentioned((text.text for text in texts.values()), around.names, node.name)}
     if node.collection == "Files":
         entry["types"] = list(declared or ())
-    strings = files.resources(node)
-    texts |= _texts(files, node, (path for _, path in strings or ()))
-    item, _ = kinds.build_item(node, stats, culture, platform)
+    strings = reading.look.resources(node)
+    texts |= _texts(reading, node, (path for _, path in strings or ()))
+    item, asked = around.readers.build_item(node, stats, culture, platform)
+    inputs.append(asked)
     entry |= {"kind": item.kind, "caption": item.caption, "summary": item.summary, "parent": item.parent}
     if item.summary.startswith("unreadable: "):  # a reader that answers instead of raising
         entry["error"] = item.summary[len("unreadable: "):]
@@ -67,12 +104,15 @@ def _schema(files: WorkspaceFiles, kinds: Kinds, node: NodeId, stats: Stats, nam
         return _refuse(entry, stats, texts)
     entry["manager"] = item.manager
     try:
-        if f"Schemas/{node.name}/descriptor.json" in stats and not item.manager:  # a schema needs one to be recognised
-            entry["kind"] = "?"
-            raise ValueError("descriptor.json: missing ManagerName")
+        if node.collection == "Schemas" and reading.look.stamp(reading.look.path(node.package, f"Schemas/{node.name}/descriptor.json")):
+            if not item.manager:  # a schema needs one to be recognised
+                entry["kind"] = "?"
+                raise ValueError("descriptor.json: missing ManagerName")
+            if not item.uid or not item.name:  # and these to be found: `WorkspaceFiles.schemas` leaves it out
+                raise ValueError(f"descriptor.json: missing {'Name' if item.uid else 'UId'}")
         entry["uid"] = item.uid
         if strings is not None:
-            entry["resources"] = _resources([(name, _readable(texts.get(path) or files.text(node.package, path))) for name, path in strings])
+            entry["resources"] = _resources([(name, _readable(texts.get(path) or reading.text(node.package, path))) for name, path in strings])
     except (ValueError, OSError) as error:
         entry["error"] = _said(error)
     return _refuse(entry, stats, texts)
@@ -95,14 +135,15 @@ def _refuse(entry: Entry, stats: Stats, texts: dict[str, Text]) -> Entry:
     return entry
 
 
-def _binding(files: WorkspaceFiles, kinds: Kinds, node: NodeId, stats: Stats, names: dict[str, str], culture: str, platform: str) -> Entry:
+def _binding(reading: Reading, around: Around, node: NodeId, culture: str, platform: str, inputs: list[Inputs]) -> Entry:
+    stats = reading.look.snapshot(node.package)[node]
     try:
-        entry = _rows(files, kinds, node, culture, platform)
+        entry = _rows(reading, around.readers, node, culture, platform, inputs)
     except Exception as error:  # noqa: BLE001 - an empty data.json, a folder without its descriptor, a shape the reader did not expect
         return {"error": _said(error), "files": stats, "refs": []}
     deps = entry.pop("deps")
-    texts = _texts(files, node, filter(_SEARCHED.fullmatch, stats))
-    entry |= {"files": stats, "refs": mentioned((text.text for text in texts.values()), names, node.name), "deps": deps}
+    texts = _texts(reading, node, filter(_SEARCHED.fullmatch, stats))
+    entry |= {"files": stats, "refs": mentioned((text.text for text in texts.values()), around.names, node.name), "deps": deps}
     return _refuse(entry, stats, texts)
 
 
@@ -120,10 +161,10 @@ def _refusal(file: Text) -> str:
     return f"{file.where}: {file.refused}"
 
 
-def _json(files: WorkspaceFiles, node: NodeId, path: str):
+def _json(reading: Reading, node: NodeId, path: str):
     """The error names the file (an empty data.json, a missing descriptor)."""
     try:
-        file = files.text(node.package, path)
+        file = reading.text(node.package, path)
     except FileNotFoundError:
         raise ValueError(f"{path}: missing") from None
     text = _readable(file)
@@ -135,8 +176,8 @@ def _json(files: WorkspaceFiles, node: NodeId, path: str):
         raise ValueError(f"{path}: not JSON ({error})") from None
 
 
-def _rows(files: WorkspaceFiles, kinds: Kinds, node: NodeId, culture: str, platform: str) -> Entry:
-    descriptor = _json(files, node, f"Data/{node.name}/descriptor.json")["Descriptor"]
+def _rows(reading: Reading, readers: Readers, node: NodeId, culture: str, platform: str, inputs: list[Inputs]) -> Entry:
+    descriptor = _json(reading, node, f"Data/{node.name}/descriptor.json")["Descriptor"]
     columns = descriptor.get("Columns", [])
     by_uid = {str(c.get("ColumnUId", "")).lower(): c.get("ColumnName") for c in columns}
     key_name = next((candidate for candidate in ("Code", "Name") if any(c.get("ColumnName") == candidate for c in columns)), None)
@@ -148,11 +189,11 @@ def _rows(files: WorkspaceFiles, kinds: Kinds, node: NodeId, culture: str, platf
     def key_in(data):
         return tuple(str(data[column]).lower() for column in key_columns) if key_columns and all(column in data for column in key_columns) else None
 
-    with_rows, translated = files.rows_of(node)
+    with_rows, translated = reading.look.rows_of(node)
     localized, captions = {}, {}
     if key_columns and key_name:
         for path in translated:
-            for row in _json(files, node, path).get("PackageData") or []:  # `null` or no key: a binding without rows
+            for row in _json(reading, node, path).get("PackageData") or []:  # `null` or no key: a binding without rows
                 data = values(row)
                 if (own := key_in(data)) is not None and key_name in data:
                     localized.setdefault(own, data[key_name])
@@ -160,7 +201,7 @@ def _rows(files: WorkspaceFiles, kinds: Kinds, node: NodeId, culture: str, platf
                         captions[own] = data.get("Name", data[key_name])
     rows, keys = 0, []
     for path in with_rows:
-        data_rows = _json(files, node, path).get("PackageData") or []
+        data_rows = _json(reading, node, path).get("PackageData") or []
         rows += len(data_rows)
         for row in data_rows:
             data = values(row)
@@ -171,7 +212,8 @@ def _rows(files: WorkspaceFiles, kinds: Kinds, node: NodeId, culture: str, platf
                 keys.append({"value": value, "caption": captions.get(own) or data.get("Name") or value})
     schema, deps = descriptor.get("Schema", {}).get("Name"), []
     if schema:
-        (target, uid), _ = kinds.object_named(schema, platform)
+        (target, uid), asked = readers.object_named(schema, platform)
+        inputs.append(asked)
         deps = [SchemaEdge("object", target, uid, "binds", "name", tuple(c["ColumnName"] for c in columns)).as_dict()]
     return {"schema": schema, "columns": [c["ColumnName"] for c in columns], "rows": rows, "keys": keys, "deps": deps}
 

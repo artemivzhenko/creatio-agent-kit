@@ -4,7 +4,7 @@
 
     meta      (key, value)                              format of the store
     packages  (name, uid, version, depends_on, culture, cultures, refreshed_at, unreadable, head)
-    nodes     (package, collection, name, kind, uid, caption, summary, parent, entry)   one per item; a binding is `Data/<name>`,
+    nodes     (package, collection, name, kind, uid, caption, summary, parent, entry, made_from)   one per item; a binding is `Data/<name>`,
                                                                            its object the parent
     files     (package, collection, node, path, size, mtime)
     edges     (package, collection, node, to_kind, to_name, to_uid, via, ref, detail, to_key)  the typed deps of an entry
@@ -43,7 +43,7 @@ from crt_ep.application.ports.store import Entry
 from crt_ep.domain.schema.identity import NodeId, key_of
 from crt_ep.domain.schema.names import folded
 
-STORE_FORMAT = "7"  # a new table, column or entry key bumps it, and a change of `folded`: every package is made anew
+STORE_FORMAT = "8"  # a new table, column or entry key bumps it, and a change of `folded`: every package is made anew
 # Another format drops the tables of the packages, which the disk gives back, and every index. The tables of the passes keep their rows and their shape: a
 # change of one is a step of its own.
 OF_PACKAGES = ("packages", "nodes", "files", "edges", "refs", "captions")
@@ -53,7 +53,7 @@ DDL = (
     "create table if not exists packages (name text primary key, uid text, version text, depends_on text, culture text, "
     "cultures text, refreshed_at text, unreadable integer, head text)",
     "create table if not exists nodes (package text, collection text, name text, kind text, uid text, caption text, "
-    "summary text, parent text, entry text, primary key (package, collection, name))",
+    "summary text, parent text, entry text, made_from text, primary key (package, collection, name))",
     "create table if not exists files (package text, collection text, node text, path text, size integer, mtime integer, "
     "primary key (package, path))",
     "create table if not exists edges (package text, collection text, node text, to_kind text, to_name text, to_uid text, "
@@ -98,7 +98,8 @@ def rows_of(culture: str, entries: dict[NodeId, Entry]):
     for node, e in entries.items():
         item, kind = columns_of(node), kind_of(node, e)
         parent = e.get("schema") if kind == "data" else e.get("parent")  # a binding builds on its object
-        nodes.append((*item, kind, e.get("uid"), e.get("caption"), e.get("summary"), parent, json.dumps(e, ensure_ascii=False)))
+        nodes.append((*item, kind, e.get("uid"), e.get("caption"), e.get("summary"), parent, json.dumps({key: value for key, value in e.items() if key != "made_from"}, ensure_ascii=False),
+                      json.dumps(e["made_from"], ensure_ascii=False) if "made_from" in e else None))
         refs += [(*item, to, folded(to)) for to in sorted(set(e.get("refs") or []) | ({parent} if kind == "data" and parent else set()))]
         files += [(*item, rel, st[0], st[1]) for rel, st in (e.get("files") or {}).items()]
         edges += [(*item, d.get("kind"), d.get("name"), d.get("uid"), d.get("via"), d.get("ref"),

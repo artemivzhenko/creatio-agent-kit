@@ -1,6 +1,7 @@
 """The store of the index: one SQLite file for a workspace."""
 
 import shutil
+import json
 import sqlite3
 import sys
 import tempfile
@@ -27,7 +28,7 @@ ENTRIES = {
     BROKEN: {"kind": "?", "caption": "", "summary": "", "parent": None, "files": {"Schemas/UsrBroken/metadata.json": [1, 2]}, "refs": [], "error": "ValueError: x"},
     ORDER: {"kind": "object", "caption": "Order", "summary": "2 columns", "parent": "BaseEntity", "files": {"Schemas/UsrOrder/metadata.json": [10, 20]},
             "refs": ["UsrStatus"], "deps": [{"kind": "object", "name": "UsrStatus", "via": "lookup", "ref": "uid", "uid": "u2", "detail": ["UsrState"]}],
-            "columns": {"UsrState": "State", "UsrNote": None}, "uid": "u1"},
+            "columns": {"UsrState": "State", "UsrNote": None}, "uid": "u1", "made_from": {"files": {"packages/UsrPkg/Schemas/UsrStatus/metadata.json": [1, 2], "packages/none": None}, "owned": ["UsrOrder.Entity"]}},
     STATES: {"schema": "UsrStatus", "columns": ["Name"], "rows": 1, "keys": [{"value": "new", "caption": "New"}], "files": {"Data/UsrStates/data.json": [3, 4]}, "refs": [], "deps": []}}
 SQL = {"kind": "sql", "caption": "", "summary": "postgresql", "parent": None, "files": {"SqlScripts/UsrOrder/UsrOrder.sql": [5, 6]}, "refs": ["UsrStatus"],
        "deps": [{"kind": "object", "name": "UsrStatus", "via": "table", "ref": "text", "uid": "u2"}]}
@@ -68,7 +69,9 @@ def test_a_package_comes_back_as_it_was_saved():
             assert found.files("UsrPkg") == {node: entry["files"] for node, entry in ENTRIES.items()}
         assert rows(path, "select name, version, depends_on, culture, cultures, refreshed_at, unreadable from packages") == [
             ("UsrPkg", "1.0", '["UsrBase"]', "en-US", '{"en-US": 2}', "2026-12-27T00:00:00", 1)]
-        assert rows(path, "select json_extract(head, '$.store') from packages") == [("7",)]
+        assert rows(path, "select json_extract(head, '$.store') from packages") == [("8",)]
+        assert [(name, in_entry, made_from and json.loads(made_from)) for name, in_entry, made_from in rows(path, "select name, entry like '%made_from%', made_from from nodes order by rowid")] == [
+            ("UsrBroken", 0, None), ("UsrOrder", 0, ENTRIES[ORDER]["made_from"]), ("Data/UsrStates", 0, None)]  # what is in it is not for the store to know
         assert rows(path, "select name, kind, parent, uid from nodes order by rowid") == [("UsrBroken", "?", None, None), ("UsrOrder", "object", "BaseEntity", "u1"), ("Data/UsrStates", "data", "UsrStatus", None)]
         assert rows(path, "select node, to_name, to_uid, via, detail from edges") == [("UsrOrder", "UsrStatus", "u2", "lookup", '["UsrState"]')]
         assert rows(path, "select node, to_name from refs order by node") == [("Data/UsrStates", "UsrStatus"), ("UsrOrder", "UsrStatus")]  # a binding refers to its object
@@ -151,12 +154,12 @@ def test_an_older_store_and_no_store():
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / "none.sqlite"
         with opened(path) as found:
-            assert (found.formats(), found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ((None, "7"), {}, {}, None) and not path.exists()
+            assert (found.formats(), found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ((None, "8"), {}, {}, None) and not path.exists()
         path = stored(temp)
         with opened(path) as found:
-            assert found.formats() == ("7", "7") and found.reset == ""
+            assert found.formats() == ("8", "8") and found.reset == ""
         connection = sqlite3.connect(path)
-        connection.execute("update packages set head = replace(head, '\"store\": \"7\"', '\"store\": \"3\"')")
+        connection.execute("update packages set head = replace(head, '\"store\": \"8\"', '\"store\": \"3\"')")
         connection.commit()
         connection.close()
         with opened(path) as found:
@@ -209,17 +212,19 @@ def store_of_format_5(path):
     connection.close()
 
 
-def store_of_format_6(path):
-    """What `80ef5df` made: the same tables as format 7, without `types` in C# entries."""
+def store_of_format_7(path, number="7"):
+    """What `0811a5c` made: the tables without what an item was made from. Those of format 6 were the same."""
     connection = sqlite3.connect(path)
     with connection:
-        for statement in (*tables.DDL, tables.CAPTIONS_FTS if store.FTS5 else tables.CAPTIONS_PLAIN, "pragma user_version = 6",
-                          "insert into meta values ('format', '6'), ('platform_version', '8.3.2')",
+        before = [statement.replace("entry text, made_from text", "entry text") for statement in tables.DDL]
+        assert before != list(tables.DDL)
+        for statement in (*before, tables.CAPTIONS_FTS if store.FTS5 else tables.CAPTIONS_PLAIN, f"pragma user_version = {number}",
+                          f"insert into meta values ('format', '{number}'), ('platform_version', '8.3.2')",
                           "insert into platform_captions values ('CrtBase', 'UsrBase', 'Caption', 'en-US', 'Base')",
                           "insert into site_schemas values ('dev', '2026-12-01T00:00:00Z', 'UsrFar', 'aa', 'object', 'UsrFarPkg', null)"):
             connection.execute(statement)
         for package, name in (("UsrPkg", "UsrOrder"), ("UsrGone", "UsrOld")):
-            connection.execute("insert into packages (name, head) values (?, ?)", (package, '{"format": 9, "store": "6"}'))
+            connection.execute("insert into packages (name, head) values (?, ?)", (package, json.dumps({"format": 9, "store": number})))
             connection.execute("insert into nodes (package, collection, name, kind, entry) values (?, 'Files', ?, 'csharp', '{}')", (package, f"Files/cs/{name}.cs"))
     connection.close()
 
@@ -235,7 +240,7 @@ def everything(path, without=()):
 
 
 def test_an_older_store_becomes_a_new_one():
-    for number, make in (("4", old_store), ("5", store_of_format_5), ("6", store_of_format_6)):
+    for number, make in (("4", old_store), ("5", store_of_format_5), ("6", lambda path: store_of_format_7(path, "6")), ("7", store_of_format_7)):
         an_older_store_becomes_a_new_one(number, make)
 
 
@@ -245,9 +250,9 @@ def an_older_store_becomes_a_new_one(number, make):
         make(path)
         for at in (path, new):
             with opened(at) as found:
-                assert found.head("UsrPkg") == {} and found.formats() == ((number if at == path else None), "7")
+                assert found.head("UsrPkg") == {} and found.formats() == ((number if at == path else None), "8")
                 found.save("UsrPkg", HEAD, ENTRIES | {SCRIPT: SQL})
-                assert found.entries("UsrPkg") == ENTRIES | {SCRIPT: SQL} and found.formats() == ("7", "7")
+                assert found.entries("UsrPkg") == ENTRIES | {SCRIPT: SQL} and found.formats() == ("8", "8")
         assert everything(path) == everything(new)  # the columns, every index, the rows: the package that is gone is gone here too
         with opened(path) as found:  # the disk could not give these back
             assert found.platform() == ({"platform_version": "8.3.2"}, 1) and found.platform_caption("UsrBase", "Caption", "en-US") == "Base" and [hit.schema.package for hit in found.on_sites("UsrFar")] == ["UsrFarPkg"]
@@ -331,7 +336,7 @@ def test_a_store_that_is_locked_or_empty_is_not_thrown_away():
         empty = Path(temp) / "empty.sqlite"
         empty.write_bytes(b"")
         with opened(empty) as found:
-            assert found.head("UsrPkg") == {} and found.formats() == (None, "7") and found.reset == "" and empty.is_file()
+            assert found.head("UsrPkg") == {} and found.formats() == (None, "8") and found.reset == "" and empty.is_file()
 
 
 def test_a_reader_that_was_closed_stays_closed():
@@ -385,7 +390,7 @@ def test_the_facts():
                                         code: {"kind": "csharp", "caption": "", "summary": "", "parent": None, "files": {code.name: [1, 1]}, "refs": ["UsrOrder"]}})
             made.save("UsrFar", HEAD, {NodeId("UsrFar", "Schemas", "UsrOrder"): ENTRIES[ORDER]})
         with opened(path, "UsrPkg", "UsrNext") as found:
-            assert [node for node, _ in found.named("usrorder")] == [ORDER, code, layer] and dict(found.named("UsrNone")).keys() == {code} and found.named("usrorder")[0][1] == ENTRIES[ORDER]
+            assert [node for node, _ in found.named("usrorder")] == [ORDER, code, layer] and dict(found.named("UsrNone")).keys() == {code} and found.named("usrorder")[0][1] | {"made_from": ENTRIES[ORDER]["made_from"]} == ENTRIES[ORDER] and "made_from" not in found.named("usrorder")[0][1]
             assert found.objects() == [ObjectFact(ORDER, "BaseEntity", "Order", "2 columns"), ObjectFact(layer, "BaseEntity", "", "")]
             status = NodeId("UsrPkg", "Schemas", "UsrStatus")
             assert found.bindings() == found.bindings(status) == [Binding(STATES, "UsrStatus", 1)] and found.bindings(ORDER) == []
@@ -461,7 +466,7 @@ def test_what_a_site_brought():
 def test_the_size_of_a_store():
     with tempfile.TemporaryDirectory() as temp, opened(stored(temp)) as found:
         size = found.statistics()
-        assert (size.format, size.own_format, size.fts5, size.platform, size.packages) == ("7", "7", store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
+        assert (size.format, size.own_format, size.fts5, size.platform, size.packages) == ("8", "8", store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
         assert size.kilobytes > 1 and size.rows == {"packages": 1, "nodes": 3, "files": 3, "edges": 1, "refs": 2, "captions": 4, "platform_captions": 0, "site_columns": 0, "site_schemas": 0}
 
 

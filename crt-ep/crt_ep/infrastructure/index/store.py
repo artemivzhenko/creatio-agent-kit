@@ -13,7 +13,7 @@ import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 
-from crt_ep.application.ports.files import Stats
+from crt_ep.application.ports.files import OWN_FOLDER, Stats
 from crt_ep.application.ports.site import SiteColumn, SiteSchema
 from crt_ep.application.ports.store import Binding, Dependent, Entry, Head, ItemFiles, ObjectFact, Referrer, SiteHit, Statistics
 from crt_ep.domain.schema.identity import NodeId, key_of
@@ -22,7 +22,7 @@ from crt_ep.domain.schema.references import SchemaEdge
 
 from .tables import CAPTIONS_FTS, CAPTIONS_PLAIN, DDL, OF_PACKAGES, OF_PASSES, STORE_FORMAT, columns_of, kind_of, node_of, rows_of
 
-INDEX_DIR = ".creatio-index"
+INDEX_DIR = OWN_FOLDER
 STORE_NAME = "crt-ep.sqlite"  # not the name of the current tree: two trees that write one file would rebuild it for each other for ever
 LOG_NAME = "crt-ep-errors.log"
 NODE = "n.package, n.collection, n.name"  # what `node_of` takes
@@ -151,8 +151,8 @@ class SqliteStore:
         return {node_of(*node): files for node, files in nodes.items()}
 
     def entries(self, package: str) -> dict[NodeId, Entry]:
-        found = self._ask(f"select {NODE}, n.entry from nodes n where n.package = :p order by n.kind = 'data', n.name, n.collection", p=package)
-        return {node_of(*node): json.loads(entry) for *node, entry in found}
+        found = self._ask(f"select {NODE}, n.entry, n.made_from from nodes n where n.package = :p order by n.kind = 'data', n.name, n.collection", p=package)
+        return {node_of(*node): json.loads(entry) | ({"made_from": json.loads(inputs)} if inputs else {}) for *node, entry, inputs in found}
 
     def save(self, package: str, head: Head, entries: dict[NodeId, Entry]) -> None:
         """Replace one package's rows in one transaction, then write its errors to the log beside the store."""
@@ -166,7 +166,7 @@ class SqliteStore:
                             (package, None, head.get("version"), json.dumps(head.get("depends_on") or []), head.get("culture"),
                              json.dumps(head.get("cultures") or {}), head.get("built"), sum("error" in e for e in entries.values()),
                              json.dumps({**head, "store": STORE_FORMAT}, ensure_ascii=False)))
-                con.executemany("insert into nodes values (?, ?, ?, ?, ?, ?, ?, ?, ?)", nodes)
+                con.executemany("insert into nodes values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", nodes)
                 con.executemany("insert into files values (?, ?, ?, ?, ?, ?)", files)
                 con.executemany("insert into edges values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", edges)
                 con.executemany("insert into captions values (?, ?, ?, ?, ?, ?, ?)", captions)

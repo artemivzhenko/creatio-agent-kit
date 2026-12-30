@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
@@ -26,15 +26,15 @@ from creatio_schemas.describe.deps import Resolver, deps_of
 from creatio_schemas.describe.index import _parent_of, captions_of, located
 from creatio_schemas.entity.catalog import stock
 from creatio_schemas.sqlscript import SqlScript
-from creatio_schemas.workspace import Workspace
+from creatio_schemas.workspace import Workspace, _by_key
 
+from crt_ep.application.ports.files import BASES, OWN_FOLDER, is_answered
 from crt_ep.application.ports.kinds import Hit, Inputs, Item
-from crt_ep.domain.schema.identity import NodeId
+from crt_ep.domain.schema.identity import Identity, NodeId, logical_uid
 from crt_ep.domain.schema.names import folded
 from crt_ep.domain.schema.references import SchemaEdge
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(old_files.__file__)))
-BASES = ".creatio-bases/"
 
 
 # ---------- the kinds ----------
@@ -44,29 +44,40 @@ class CurrentKinds:
 
     def __init__(self, workspace: Path, packages: Path):
         self.workspace, self.packages = workspace, packages  # as they were given: an error names them
-        self.any_package = packages / "-"  # the current tree finds the folder of packages from a package in it, and looks at nothing else of that one
 
     def names(self) -> tuple[str, ...]:
         return tuple(kind.name for kind in registry.KINDS)
 
+    def stock_lookups(self, platform: str) -> frozenset[str]:
+        return frozenset(stock(platform).lookups)
+
+    def over(self, schemas: Mapping[str, Identity]) -> CurrentReaders:
+        return CurrentReaders(self.workspace, self.packages, schemas)
+
+
+class CurrentReaders:
+    """They look a schema up in the table they are given. The current tree would read every descriptor for it, a second time and at another moment."""
+
+    def __init__(self, workspace: Path, packages: Path, schemas: Mapping[str, Identity]):
+        self.workspace, self.packages = workspace, packages
+        self.any_package = packages / "-"  # the current tree finds the folder of packages from a package in it, and looks at nothing else of that one
+        table = [{"name": schema.name, "uid": schema.uid.lower(), "manager": schema.manager, "dir": packages / place, "base": logical_uid(schema),
+                  "parent": (schema.parent.uid.lower(), schema.parent.name.lower()) if schema.parent else ("", "")} for place, schema in schemas.items()]
+        self.table = table, _by_key(table)  # without the captions of the current tree: no reader asks for one
+
     def build_item(self, node: NodeId, files: Iterable[str], culture: str, platform: str) -> tuple[Item, Inputs]:
-        with recording(self.workspace, self.packages) as recorder:
+        with recording(self.workspace, self.packages, self.table) as recorder:
             item = _item(self.packages / node.package, node, files, culture, platform)
         return item, recorder.inputs()
 
     def object_named(self, name: str, platform: str) -> tuple[tuple[str, str | None], Inputs]:
-        with recording(self.workspace, self.packages) as recorder:
+        with recording(self.workspace, self.packages, self.table) as recorder:
             found = _resolver(self.any_package, platform).entity(name)
         return found, recorder.inputs()
 
     def own_columns(self, name: str) -> frozenset[str]:
-        return frozenset(Workspace(self.any_package).columns(name, inherited=False))
-
-    def stock_lookups(self, platform: str) -> frozenset[str]:
-        return frozenset(stock(platform).lookups)
-
-    def forget(self) -> None:
-        Workspace.forget(self.packages)
+        with recording(self.workspace, self.packages, self.table):
+            return frozenset(Workspace(self.any_package).columns(name, inherited=False))
 
 
 def _resolver(package: Path, platform: str) -> Resolver:
@@ -96,7 +107,8 @@ def _item(package: Path, node: NodeId, files: Iterable[str], culture: str, platf
         data = descriptor.data if hasattr(descriptor, "data") else descriptor
         if isinstance(data, dict):
             found["manager"] = data.get("ManagerName")
-            found["uid"] = str(data["UId"]).lower() if data.get("UId") else None
+            found["uid"], found["name"] = (data[key] if isinstance(data.get(key), str) and data[key] else None for key in ("UId", "Name"))
+            found["uid"] = found["uid"] and found["uid"].lower()
     except Exception as error:  # noqa: BLE001 - one broken schema must not stop the index
         found["error"] = located(package, files, _without_hook(error))
     return Item(**found)
@@ -131,6 +143,8 @@ def site_rows(environment: str) -> Callable[[str], list[dict]]:
 
 # ---------- the inputs of an item ----------
 
+type Table = tuple[list[dict], dict[str, list[dict]]]  # every schema as the current tree keeps it, and by what finds it
+
 _HERE = threading.local()  # `recorder`: the one of the item this thread builds
 _installing = threading.Lock()
 _installed = False
@@ -139,18 +153,19 @@ _installed = False
 class _Recorder:
     """What one item asked for so far."""
 
-    def __init__(self, workspace: Path, packages: Path):
-        self.root, self.packages = str(workspace), packages
+    def __init__(self, workspace: Path, packages: Path, table: Table):
+        self.root, self.packages, self.table = str(workspace), packages, table
+        self.base = _below(str(packages), self.root)  # `packages`, or "" where the folder of packages is the workspace folder
         self.real_root = os.path.realpath(self.root)
         self.is_fixture = _below(self.real_root, os.path.realpath(KIT)) is not None  # a workspace among the assets
-        self.files, self.folders, self.absent = set(), set(), set()
-        self.listed, self.lookups, self.bases = {}, {}, {}
+        self.files, self.folders, self.absent, self.failed = set(), set(), set(), set()
+        self.listed, self.lookups = {}, {}
         self.complete = True
         self.quiet = 0  # inside a call that is written down as a whole
 
     def inputs(self) -> Inputs:
-        return Inputs(frozenset(self.files), frozenset(self.folders), frozenset(self.absent), MappingProxyType(self.listed),
-                      MappingProxyType(self.lookups), MappingProxyType(self.bases), self.complete)
+        return Inputs(frozenset(self.files), frozenset(self.folders), frozenset(self.absent), frozenset(self.failed),
+                      MappingProxyType(self.listed), MappingProxyType(self.lookups), self.complete)
 
     def quietly(self, real: Callable, *args, **kwargs):
         self.quiet += 1
@@ -165,25 +180,33 @@ class _Recorder:
             return None
         path = os.path.abspath(path)
         inside = _below(path, self.root)
-        if inside is not None:
+        if inside is not None and self.is_looked_at(inside):
             return inside
         is_asset = _below(path, KIT) is not None  # they do not change with the workspace
         if self.is_fixture or not is_asset:
             inside = _below(os.path.realpath(path), self.real_root)  # another spelling, or a link; slow, so only now
+            inside = inside if inside is not None and self.is_looked_at(inside) else None
         self.complete &= inside is not None or is_asset
         return inside
 
-    def note(self, path, there: set[str] | None = None) -> None:
-        """`there`: the set for a path known to exist; None looks what it is, a file, a folder or nothing."""
+    def is_looked_at(self, inside: str) -> bool:
+        """Is it below one of the two folders the index looks at?"""
+        return not self.base or os.path.normcase(inside.split("/")[0]) in (os.path.normcase(self.base), os.path.normcase(BASES))
+
+    def note(self, path, there: set[str]) -> None:
+        """`there`: the set for what the reader was told."""
         name = self.path(path)
-        if name is None:
-            return
-        if there is None:
-            there = self.folders if os.path.isdir(path) else self.files if os.path.exists(path) else self.absent
-        if name.startswith(BASES):
-            self.bases[name] = there is not self.absent
-        else:
+        if name is not None:
             there.add(name)
+
+    def refused(self, path, error: OSError, of_another_kind: set[str]) -> None:
+        """A file or a list was not given: nothing is there, it is no file or no folder, or it is closed or was away and has to be tried again."""
+        there = self.kind(path)
+        is_gone = there is self.absent and isinstance(error, (FileNotFoundError, NotADirectoryError))
+        self.note(path, there if there is of_another_kind or is_gone else self.failed)
+
+    def kind(self, path) -> set[str]:
+        return self.folders if os.path.isdir(path) else self.files if os.path.exists(path) else self.absent
 
 
 def _below(path: str, folder: str) -> str | None:
@@ -194,12 +217,12 @@ def _below(path: str, folder: str) -> str | None:
 
 
 @contextmanager
-def recording(workspace: Path, packages: Path) -> Iterator[_Recorder]:
+def recording(workspace: Path, packages: Path, table: Table) -> Iterator[_Recorder]:
     """Everything this thread reads of the workspace in here is written down."""
     if getattr(_HERE, "recorder", None):
         raise RuntimeError("an item is built inside another item: its inputs would be lost")
     _install()
-    recorder = _HERE.recorder = _Recorder(Path(os.path.abspath(workspace)), Path(os.path.abspath(packages)))
+    recorder = _HERE.recorder = _Recorder(Path(os.path.abspath(workspace)), Path(os.path.abspath(packages)), table)
     try:
         yield recorder
     finally:
@@ -219,7 +242,7 @@ def _install() -> None:
         Path.glob = _listing(Path.glob)
         Path.rglob = _listing(Path.rglob, "**/")
         Path.iterdir = _iterating(Path.iterdir)
-        Workspace.__init__ = _quiet(Workspace.__init__)  # the scan: what an item takes of it is in its look-ups
+        Workspace.__init__ = _over_the_table(Workspace.__init__)
         Workspace.find = _finding(Workspace.find)
         Resolver.object_named = _naming(Resolver.object_named)
         Workspace.schemas = property(_walked, lambda workspace, schemas: workspace.__dict__.update(schemas=schemas))
@@ -234,8 +257,8 @@ def _opening(real: Callable) -> Callable:
             return real(path, *args, **kwargs)
         try:
             result = real(path, *args, **kwargs)
-        except OSError:
-            recorder.note(path)
+        except OSError as error:
+            recorder.refused(path, error, recorder.folders)
             raise
         recorder.note(path, recorder.files)
         return result
@@ -248,8 +271,12 @@ def _asking(real: Callable, there: str) -> Callable:
     def asked(path, *args, **kwargs):
         recorder = getattr(_HERE, "recorder", None)
         found = real(path, *args, **kwargs)
-        if recorder:
-            recorder.note(path, getattr(recorder, there) if found and there else None)
+        if recorder and found and there:
+            recorder.note(path, getattr(recorder, there))
+        elif recorder and not recorder.quiet:
+            now = recorder.kind(path)
+            is_so = now is getattr(recorder, there) if there else now is not recorder.absent
+            recorder.note(path, now if found == is_so else recorder.failed)
         return found
     return asked
 
@@ -272,8 +299,8 @@ def _iterating(real: Callable) -> Callable:
             return real(folder)
         try:
             found = recorder.quietly(lambda: list(real(folder)))
-        except OSError:
-            recorder.note(folder)
+        except OSError as error:
+            recorder.refused(folder, error, recorder.files)
             raise
         return _written_down(recorder, folder, "*", found)
     return iterated
@@ -283,24 +310,32 @@ def _written_down(recorder: _Recorder, folder: Path, pattern: str, found: list[P
     if found or os.path.isdir(folder):
         name = recorder.path(folder)
         if name is not None:
-            recorder.listed[name, pattern] = tuple(sorted(path.relative_to(folder).as_posix() for path in found))
+            if not recorder.base:  # the folder of the store lies in the one that is looked at
+                own = os.path.join(recorder.root, OWN_FOLDER)
+                found = [path for path in found if _below(os.path.abspath(path), own) is None]
+            found = sorted(found)  # a reader takes the last of two answers: which one that is may not hang on the file system
+            if is_answered(pattern):
+                recorder.listed[name, pattern] = frozenset(path.relative_to(folder).as_posix() for path in found)
+            else:
+                recorder.complete = False
     else:
-        recorder.note(folder)
+        recorder.note(folder, recorder.files if os.path.isfile(folder) else recorder.absent)
     return iter(found)
 
 
-def _quiet(real: Callable) -> Callable:
+def _over_the_table(real: Callable) -> Callable:
     @wraps(real)
-    def called(*args, **kwargs):
+    def made(workspace, package):
         recorder = getattr(_HERE, "recorder", None)
-        if not recorder:
-            return real(*args, **kwargs)
-        try:
-            return recorder.quietly(real, *args, **kwargs)
-        except Exception:
-            recorder.complete = False  # a scan that stopped leaves no look-up, and a file nobody named is the reason
-            raise
-    return called
+        if not recorder or not _is_folder_of(recorder, Path(package).parent):
+            return real(workspace, package)
+        workspace.root = Path(package).parent
+        workspace.schemas, workspace._by_key = recorder.table[0], recorder.table
+    return made
+
+
+def _is_folder_of(recorder: _Recorder, packages: Path) -> bool:
+    return Path(os.path.abspath(packages)) == recorder.packages or os.path.realpath(packages) == os.path.realpath(recorder.packages)
 
 
 def _finding(real: Callable) -> Callable:
@@ -309,7 +344,7 @@ def _finding(real: Callable) -> Callable:
         recorder = getattr(_HERE, "recorder", None)
         if not recorder:
             return real(workspace, key, manager)
-        if Path(os.path.abspath(workspace.root)) != recorder.packages and os.path.realpath(workspace.root) != os.path.realpath(recorder.packages):
+        if not _is_folder_of(recorder, workspace.root):
             recorder.complete = False  # a look-up does not name its workspace, and this is another one
         hits = recorder.quietly(real, workspace, key, manager)
         recorder.lookups[folded(key), manager] = tuple(

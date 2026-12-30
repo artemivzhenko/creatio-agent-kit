@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Both indexes over real workspaces. Only counts and seconds are printed: no name of a schema, a package or a folder.
 
-    python crt-ep/parity/shadow.py <workspace>...             the shadow run; exit 1 when a row differs for no named reason
+    python crt-ep/parity/shadow.py <workspace>...             the shadow run; exit 1 when a row differs for no named reason, or an item is behind right after the build
     python crt-ep/parity/shadow.py --measure <workspace>...   the baseline: seconds of three builds and refreshes on each side
 
 The shadow run writes both stores into a temporary folder and looks at the path, size and time of every file of the workspace before and after,
-without `.creatio-index`, which a running server may touch. Its seconds say little: the side that runs first reads the disk. The measurement
+without `.creatio-index`, which a running server may touch, and `.git`, which others write. An item that is behind on a disk that stood still is a finding: the
+look of `crt_ep` does not answer as the disk does. Its seconds say little: the side that runs first reads the disk. The measurement
 changes an object, so it works on a copy of the packages.
 """
 
@@ -56,7 +57,24 @@ def index_of(tree: str, db: Path):
 def built(tree: str, workspace: str, db: str) -> dict:
     refresh, started = index_of(tree, Path(db)), time.perf_counter()
     refresh(workspace)
-    return {"seconds": time.perf_counter() - started}
+    seconds, started = time.perf_counter() - started, time.perf_counter()
+    refresh(workspace)
+    said = {"seconds": seconds, "again": time.perf_counter() - started}
+    return said if tree == "current" else said | {"behind": len({(node.package, node.collection, node.name) for node, _ in items_behind(Path(workspace), Path(db))})}
+
+
+def items_behind(workspace: Path, db: Path | None = None) -> list:
+    """(item, what is another than it was made from), for every item of the new store."""
+    from crt_ep.application.index.inputs import Now, behind
+    from crt_ep.infrastructure.files.workspace import Workspace
+    from crt_ep.infrastructure.index.store import INDEX_DIR, STORE_NAME, SqliteStore
+    files = Workspace(workspace)
+    look, store = files.look(), SqliteStore(db or files.root / INDEX_DIR / STORE_NAME, files.packages)
+    try:
+        now = Now(look, files.schemas(look))
+        return [(node, what) for package in files.packages for node, entry in store.entries(package).items() for what in behind(node, entry["made_from"], now)]
+    finally:
+        store.close()
 
 
 def rows_of(db: Path) -> dict[str, Counter]:
@@ -67,7 +85,8 @@ def rows_of(db: Path) -> dict[str, Counter]:
         for values in connection.execute(f"select * from {table}"):
             row = dict(zip(columns, values))
             row.pop("refreshed_at", None)
-            row.pop("collection", None), row.pop("to_key", None)  # only the new store has them; the parity cases hold them against the files and the name
+            for mine in ("collection", "to_key", "made_from"):  # only the new store has them; the parity cases hold the first two against the files and the name
+                row.pop(mine, None)
             if "entry" in row:
                 entry = json.loads(row["entry"])
                 if "types" in entry:
@@ -149,7 +168,7 @@ def compared(current: dict[str, Counter], new: dict[str, Counter]) -> dict[str, 
 def files_of(workspace: Path) -> dict[str, tuple[int, int]]:
     found = {}
     for folder, folders, names in os.walk(workspace):
-        folders[:] = [name for name in folders if name != ".creatio-index"]
+        folders[:] = [name for name in folders if name not in (".creatio-index", ".git")]
         for name in names:
             seen = os.stat(os.path.join(folder, name))
             found[os.path.join(folder, name)] = (seen.st_size, seen.st_mtime_ns)
@@ -160,16 +179,17 @@ def shadow(workspace: Path) -> bool:
     before = files_of(workspace)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         stores = {tree: Path(temp) / tree / "store.sqlite" for tree in SIDES}
-        seconds = {tree: side(tree, False, "built", workspace, db)["seconds"] for tree, db in stores.items()}
+        said = {tree: side(tree, False, "built", workspace, db) for tree, db in stores.items()}
         tables = compared(*(rows_of(db) for db in stores.values()))
     for table, (rows, named, beside, cased, unnamed) in tables.items():
         print(f"  {table:<9} {rows:>8} rows, differ: {unnamed}" + (f", and {named} for a file the platform refuses" if named else "")
               + (f", and {beside} for a script beside a schema of its name" if beside else "")
               + (f", and {cased} for a name in another case" if cased else ""))
-    print("  seconds   " + ", ".join(f"{tree} {value:.1f}" for tree, value in seconds.items()))
+    print("  seconds   " + ", ".join(f"{tree} {one['seconds']:.1f}, again {one['again']:.2f}" for tree, one in said.items()))
+    print(f"  items behind after the build: {said['new']['behind']}")
     untouched = files_of(workspace) == before
     print(f"  the workspace: {len(before)} files, {'unchanged' if untouched else 'CHANGED during the run'}")
-    return untouched and not any(unnamed for *_, unnamed in tables.values())
+    return untouched and not said["new"]["behind"] and not any(unnamed for *_, unnamed in tables.values())
 
 
 # ---------- the baseline ----------

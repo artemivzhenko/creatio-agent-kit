@@ -18,17 +18,19 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT.parent / "creatio-knowledge-base/no-code/tools"
-sys.path.append(str(TOOLS))  # the bridge needs the current tree
+sys.path += [str(TOOLS), str(ROOT / "parity")]  # the bridge needs the current tree
 
 from creatio_schemas.describe import index as old_index  # noqa: E402
 from creatio_schemas.describe import store as old_store  # noqa: E402
 from creatio_schemas.entity import EntitySchema  # noqa: E402
 from creatio_schemas.page import PageSchema  # noqa: E402
 from creatio_schemas.workspace import Workspace as OldWorkspace  # noqa: E402
+from shadow import items_behind  # noqa: E402
+from workspaces import add_nameless, break_files, fixture_workspace, shapes_workspace  # noqa: E402
 
 from crt_ep.application.index.coordinator import Refreshed, State  # noqa: E402
 from crt_ep.application.index.queries import QueryError  # noqa: E402
-from crt_ep.application.ports.kinds import Item  # noqa: E402
+from crt_ep.application.ports.kinds import Inputs, Item  # noqa: E402
 from crt_ep.domain.schema.identity import NodeId  # noqa: E402
 from crt_ep.infrastructure.files.workspace import Workspace  # noqa: E402
 from crt_ep.infrastructure.index import store  # noqa: E402
@@ -39,6 +41,7 @@ from crt_ep.interfaces.index import find_schema, find_text, index_workspace, loo
 PAGES, RULES, PROCESSES, SCRIPTS, DATA, OBJECTS, CODE = (
     TOOLS / kit / "tests/fixtures/UsrPkg" for kit in ("pages", "rules", "process", "sqlscripts", "data", "objects", "describe"))
 SAME = {"added": [], "changed": [], "removed": []}
+NOTHING = Inputs(frozenset(), frozenset(), frozenset(), frozenset(), {}, {}, True)  # what an item was made from that asked for nothing
 HELLO = "\u041f\u0440\u0438\u0432\u0435\u0442"
 
 
@@ -51,8 +54,9 @@ def workspace(**packages):
         yield Path(temp) / "ws"
 
 
-def uids_of(scan):
-    return [s.uid.lower() for s in scan.identities()] if isinstance(scan, Workspace) else [s["uid"] for s in scan.schemas]
+def schemas_of(ws):
+    found = Workspace(ws)
+    return list(found.schemas(found.look()).values())
 
 
 def ask(ws):
@@ -149,21 +153,16 @@ def test_two_calls_in_one_process_both_see_an_edit():
     """An improvement on purpose: an edit inside a descriptor moves no folder time, and the current tree does not see it in the same process."""
     with workspace(UsrPkg=PAGES, UsrNext=PROCESSES) as ws:
         package = ws / "packages/UsrPkg"
+        write(ws / "packages/UsrNext/Data/UsrRows/descriptor.json", json.dumps({"Descriptor": {"Schema": {"Name": "UsrOrderStatus"}}}))
         for number, call in enumerate((lambda: index_workspace(ws), lambda: ask(ws))):
             call()
             path, uid = package / "Schemas/UsrOrderStatus/descriptor.json", f"5d2a1c3e-0000-4000-8000-00000000000{number}"
             before = json.loads(path.read_text(encoding="utf-8-sig"))["Descriptor"]["UId"].lower()
-            assert all(before in uids_of(scan(package)) for scan in (Workspace, OldWorkspace))  # both are remembered now
             path.write_bytes(path.read_bytes().replace(before.encode(), uid.encode()))
             os.utime(path, (1_900_000_000 + number,) * 2)  # the size is the same, and the clock of the file may stand still between two writes
-            assert all(before in uids_of(scan(package)) for scan in (Workspace, OldWorkspace))
             call()
-            for scan in (Workspace, OldWorkspace):
-                uids = uids_of(scan(package))
-                assert uid in uids and before not in uids, scan
-        with patch.object(Workspace, "forget") as ours, patch.object(kinds.CurrentKinds, "forget") as theirs:
-            ask(ws)
-            assert ours.call_count == theirs.call_count == 1  # once a call, not once a package
+            assert rows(ws, "select uid from nodes where name = 'UsrOrderStatus' and package = 'UsrPkg'")[0] == [(uid,)]
+            assert rows(ws, "select to_uid from edges where node = 'Data/UsrRows'")[0] == [(uid,)]  # and the readers behind the bridge see it as well
 
 
 def test_side_by_side_with_the_current_tree():
@@ -181,6 +180,112 @@ def test_a_store_outside_the_workspace_leaves_it_untouched():
         db = ws.parent / "elsewhere/x.sqlite"
         out = index_workspace(ws, stats=True, db=db)
         assert f"-> {db}" in out and sorted(ws.rglob("*")) == before and {path.name for path in db.parent.iterdir()} >= {"x.sqlite", store.LOG_NAME}, out
+
+
+# ---------- what an item was made from ----------
+
+def test_no_item_is_behind_right_after_its_build():
+    """On a disk that stands still the look answers as the disk does, whatever lies there. That is what lets a later refresh ask the look alone."""
+    def shapes(target):
+        workspace = shapes_workspace(target)
+        write(workspace / ".creatio-bases/UsrShapes/UsrOrder.json", "{}")
+        return workspace
+
+    def nameless(target):
+        add_nameless(shapes_workspace(target))
+
+    def flat(target):
+        shapes_workspace(target / "far")
+        shutil.move(target / "far/packages", target / "flat")
+
+    for make, folder, count in ((fixture_workspace, "", 54), (lambda target: break_files(fixture_workspace(target)), "", 54), (shapes, "", 32), (nameless, "", 36), (flat, "flat", 32)):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+            make(Path(temp) / "ws")
+            ws = Path(temp) / "ws" / folder
+            for _ in range(2):  # the folder of the store is there the second time
+                index_workspace(ws, rebuild=True)
+                assert items_behind(ws) == [] and rows(ws, "select count(*), count(made_from) from nodes")[0] == [(count, count)], folder
+
+
+def test_a_package_typed_in_another_case_is_the_same_package():
+    """Through the door, on a new store and on one that has it: one package in the store, whole, and the answer has the spelling of the disk."""
+    if os.name != "nt":
+        return
+    for is_known in (False, True):
+        with workspace(UsrBase=PAGES, UsrNext=PROCESSES) as ws:
+            write(ws / "packages/UsrBase/Files/cs/UsrProvider.cs", "class UsrProvided { }")
+            write(ws / "packages/UsrBase/Files/cs/UsrReader.cs", "class UsrReader { UsrProvided p; }")
+            if is_known:
+                index_workspace(ws)
+                write(ws / "packages/UsrBase/Files/cs/UsrProvider.cs", "class UsrProvided { int edited; }")
+            for typed in ("usrbase", "USRBASE"):
+                said = index_workspace(ws / "packages" / typed)
+                assert said.startswith("UsrBase: ") and "usrbase" not in said, said
+                assert find_schema(ws / "packages" / typed, "UsrReader").count(str(ws / "packages/UsrBase"))
+            names, held = rows(ws, "select name from packages order by 1", "select distinct package from nodes union select distinct package from files union select distinct package from refs order by 1")
+            assert names == held == ([("UsrBase",), ("UsrNext",)] if is_known else [("UsrBase",)]), (names, held)
+            entries = stored(ws / "packages/UsrBase").entries
+            assert entries["Files/cs/UsrProvider.cs"]["types"] == ["usrprovided"] and entries["Files/cs/UsrReader.cs"]["refs"] == ["Files/cs/UsrProvider.cs"]
+            index_workspace(ws)
+            assert rows(ws, "select name from packages order by 1")[0] == [("UsrBase",), ("UsrNext",)]
+
+
+def test_a_closed_folder_the_index_has_no_use_for_stops_nothing():
+    """And one where items lie does, whoever asked: the names in it are missing in every package."""
+    real = os.scandir
+
+    def closing(folder):
+        def scandir(path):
+            if Path(path) == folder:
+                raise PermissionError(f"closed: {folder.name}")
+            return real(path)
+        return patch("crt_ep.infrastructure.files.look.os.scandir", scandir)
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+        ws = shapes_workspace(Path(temp) / "ws")
+        write(ws / ".creatio-bases/UsrShapes/UsrOrder.json", "{}")
+        for folder in ("packages/UsrNoPackage", "packages/UsrNoPackage/deep", ".creatio-bases", "packages/UsrShapes/Files/obj"):
+            write(ws / "packages/UsrShapes/Files/cs/UsrMade.cs", f"class UsrMade {{ /* {folder} */ }}")
+            with closing(ws / folder):
+                assert "UsrMade.cs" in index_workspace(ws), folder
+        write(ws / "packages/UsrShapes/Files/cs/UsrMade.cs", "class UsrMade { }")
+        for asked in (ws, ws / "packages/UsrShapes"):
+            with closing(ws / "packages/UsrCased/schemas"):
+                try:
+                    index_workspace(asked)
+                    raise AssertionError(asked)
+                except PermissionError as error:
+                    assert str(error) == "closed: schemas"
+        assert "UsrMade.cs" in index_workspace(ws)
+
+
+def test_an_empty_folder_of_resources_is_an_input_whatever_its_suffix():
+    with workspace(UsrPkg=PAGES) as ws:
+        index_workspace(ws)
+        for name in ("UsrOrder.Entity", "UsrOrder.Unknown", "UsrOrder.Other.Entity"):
+            shutil.rmtree(ws / "packages/UsrPkg/Resources" / name, ignore_errors=True)
+        index_workspace(ws, rebuild=True)
+        assert items_behind(ws) == []
+        for name in ("UsrOrder.Unknown", "UsrOrder.Other.Entity"):
+            (ws / "packages/UsrPkg/Resources" / name).mkdir(parents=True)
+            assert [(node.name, what) for node, what in items_behind(ws)] == [("UsrOrder", "its folders of Resources")], name
+            index_workspace(ws, rebuild=True)
+            assert items_behind(ws) == [] and stored(ws / "packages/UsrPkg").entries["UsrOrder"]["resources"] == {"cultures": [], "keys": 0, "missing": {}}
+
+
+def test_a_descriptor_that_says_nobody_is_an_error_of_its_own_item_alone():
+    """The current tree ends the whole refresh at one of them; at `0811a5c` every other item lost its edges."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+        ws = shapes_workspace(Path(temp) / "ws")
+        index_workspace(ws)
+        others = {name: entry for name, entry in stored(ws / "packages/UsrShapes").entries.items()}
+        add_nameless(ws)
+        for rebuild in (False, True):
+            index_workspace(ws, rebuild=rebuild)
+            found = stored(ws / "packages/UsrShapes").entries
+            said = {name: re.sub(r" \(raised at build\.py:\d+\)", "", found.pop(name)["error"]) for name in ("UsrNoUId", "UsrNoName", "UsrNull", "UsrNothing")}
+            assert said == {"UsrNoUId": "ValueError: descriptor.json: missing UId", "UsrNull": "ValueError: descriptor.json: missing UId", "UsrNoName": "ValueError: descriptor.json: missing Name",
+                            "UsrNothing": "ValueError: descriptor.json: missing ManagerName"} and found == others, rebuild
 
 
 # ---------- incremental and rebuilt ----------
@@ -461,12 +566,12 @@ def test_what_a_reader_could_not_say():
     with workspace(UsrPkg=PAGES) as ws:
         package, path = ws / "packages/UsrPkg", "Files/cs/UsrOld.cs"
         write(package / path, f"// {HELLO}".encode("cp1251"))
-        with patch.object(kinds.CurrentKinds, "build_item", lambda *given: (Item("object", "Old", "2 columns", None, "M", "u", (), {}, "", "KeyError: 'a'", "ValueError: b"), None)):
+        with patch.object(kinds.CurrentReaders, "build_item", lambda *given: (Item("object", "Old", "2 columns", None, "M", "u", (), {}, "", "KeyError: 'a'", "ValueError: b"), NOTHING)):
             entry = refreshed(package)[0].entries[path]
         assert (entry["deps"], entry["deps_error"], entry["captions_error"], entry["uid"]) == ([], "KeyError: 'a'", "ValueError: b", "u") and "error" not in entry
         log = (ws / ".creatio-index" / store.LOG_NAME).read_text(encoding="utf-8")
         assert f"\tUsrPkg\tdeps\t{path}\tKeyError: 'a'\n" in log and f"\tUsrPkg\tcaptions\t{path}\tValueError: b\n" in log, log
-        with patch.object(kinds.CurrentKinds, "build_item", lambda *given: (Item("csharp", summary="1 lines", error="x.cs:1: broken"), None)):
+        with patch.object(kinds.CurrentReaders, "build_item", lambda *given: (Item("csharp", summary="1 lines", error="x.cs:1: broken"), NOTHING)):
             entry = refreshed(package, rebuild=True)[0].entries[path]
         assert entry["error"] == "x.cs:1: broken" and entry["summary"] == "1 lines" and not {"deps", "manager", "uid", "resources"} & entry.keys(), entry
 
@@ -679,7 +784,7 @@ def test_the_scan_and_the_store_name_the_same_schemas():
 
     def same(ws, *names):
         index_workspace(ws)
-        scanned = sorted((schema.name, schema.uid.lower()) for schema in Workspace(ws).identities())
+        scanned = sorted((schema.name, schema.uid.lower()) for schema in schemas_of(ws))
         assert scanned == rows(ws, "select name, uid from nodes where collection = 'Schemas' order by 1, 2")[0] and [name for name, _ in scanned] == sorted(names), scanned
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
@@ -690,10 +795,10 @@ def test_the_scan_and_the_store_name_the_same_schemas():
         says(package, "UsrOrder", 1)
         says(far, "UsrFarOne", 2)
         same(first, "UsrOrder", "UsrFarOne")
-        before = Workspace(first).identities()
+        before = schemas_of(first)
         says(package, "UsrOrder", 3, Caption="Order")  # in place: no time of a folder moves
         same(first, "UsrOrder", "UsrFarOne")
-        assert Workspace(first).identities() != before
+        assert schemas_of(first) != before
         says(package, "UsrLine", 4)
         same(first, "UsrOrder", "UsrLine", "UsrFarOne")
         shutil.rmtree(package / "Schemas/UsrOrder")

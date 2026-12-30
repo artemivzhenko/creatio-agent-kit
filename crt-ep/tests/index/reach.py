@@ -29,7 +29,6 @@ if str(TOOLS) not in sys.path:
 
 from crt_ep.application.index import plan  # noqa: E402
 from crt_ep.domain.schema.identity import NodeId, key_of  # noqa: E402
-from crt_ep.infrastructure.files.workspace import Workspace  # noqa: E402
 from crt_ep.infrastructure.index import store  # noqa: E402
 from crt_ep.infrastructure.legacy import kinds  # noqa: E402
 from crt_ep.interfaces import index as door  # noqa: E402
@@ -164,24 +163,22 @@ def read_store(db: Path, workspace: Path | None = None) -> dict:
 
 @contextmanager
 def _glob_order(folder_suffix: str | None, order: str | None):
-    """Order `Path.glob('*.js')` on one folder to reproduce filesystem listing orders."""
+    """Order what `*.js` finds in one folder, as another file system would. It is put in below the bridge, which has the last word."""
     if not folder_suffix or not order:
         yield
         return
-    prev = Path.glob
-    suffix = folder_suffix.replace("\\", "/").lower()
+    prev, suffix = kinds._written_down, folder_suffix.replace("\\", "/").lower()
 
-    def ordered(self, pattern, *args, **kwargs):
-        items = list(prev(self, pattern, *args, **kwargs))
-        if pattern == "*.js" and self.as_posix().lower().endswith(suffix):
-            items.sort(key=lambda p: p.name.lower(), reverse=(order == "desc"))
-        return iter(items)
+    def ordered(recorder, folder: Path, pattern: str, found: list[Path]):
+        if pattern == "*.js" and folder.as_posix().lower().endswith(suffix):
+            found = sorted(found, key=lambda p: p.name.lower(), reverse=(order == "desc"))
+        return prev(recorder, folder, pattern, found)
 
-    Path.glob = ordered
+    kinds._written_down = ordered
     try:
         yield
     finally:
-        Path.glob = prev
+        kinds._written_down = prev
 
 
 def refresh_workspace(workspace: Path, *, project: Path | None = None, rebuild: bool = False,
@@ -311,6 +308,7 @@ def versioned_sources() -> dict[str, dict[str, str]]:
             cs / "entity" / "schema.py",
             cs / "workspace.py",
             ep / "application" / "index" / "coordinator.py",
+            ep / "application" / "index" / "inputs.py",
             ep / "application" / "index" / "plan.py",
             ep / "application" / "index" / "symbols.py",
             ep / "domain" / "package" / "model.py",
@@ -319,6 +317,7 @@ def versioned_sources() -> dict[str, dict[str, str]]:
             ep / "domain" / "schema" / "names.py",  # the rule names are compared by
             ep / "infrastructure" / "files" / "formats.py",
             ep / "infrastructure" / "files" / "project.py",
+            ep / "infrastructure" / "files" / "look.py",
             ep / "infrastructure" / "files" / "scan.py",
             ep / "infrastructure" / "files" / "store.py",
             ep / "infrastructure" / "files" / "workspace.py",
@@ -508,7 +507,7 @@ def patch_before_ack(pkg_name: str, callback: Callable[[], None]):
 @contextmanager
 def patch_on_build_item(target_name: str, callback: Callable[[], None]):
     """Run `callback` once right before `kinds.build_item` reads `target_name`."""
-    real_build = kinds.CurrentKinds.build_item
+    real_build = kinds.CurrentReaders.build_item
     state = {"fired": 0}
 
     def hooked(self, node: NodeId, *args, **kwargs):
@@ -517,11 +516,11 @@ def patch_on_build_item(target_name: str, callback: Callable[[], None]):
             callback()
         return real_build(self, node, *args, **kwargs)
 
-    kinds.CurrentKinds.build_item = hooked
+    kinds.CurrentReaders.build_item = hooked
     try:
         yield state
     finally:
-        kinds.CurrentKinds.build_item = real_build
+        kinds.CurrentReaders.build_item = real_build
 
 
 @contextmanager
@@ -842,11 +841,6 @@ def _handle_rebuild(root: Path, slot: int, req: dict, write_lock: threading.Lock
             out["dependents"] = dependents(copy_ws, req["dependents_of"])
     except Exception as exc:  # noqa: BLE001 - propagate worker errors cleanly
         out = {"id": req["id"], "exception": f"{type(exc).__name__}: {exc}"}
-    finally:
-        pkgs = copy_ws / "packages"
-        if any(pkgs.glob("*/descriptor.json")):  # each copy has a folder of its own: what stays of one without a package is never asked again
-            Workspace(pkgs).forget()
-            kinds.CurrentKinds(copy_ws, pkgs).forget()
     with write_lock:
         sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
         sys.stdout.flush()

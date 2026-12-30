@@ -2,12 +2,16 @@
 
 from datetime import datetime, timedelta
 
+from by_hand import look_of
+
 from crt_ep.application.index.coordinator import Parts, refresh
 from crt_ep.application.index.plan import Changes
 from crt_ep.application.ports.files import Text
-from crt_ep.application.ports.kinds import Item
+from crt_ep.application.ports.kinds import Inputs, Item
 from crt_ep.domain.package.model import Package
 from crt_ep.domain.schema.identity import Identity, NodeId
+
+NOTHING = Inputs(frozenset(), frozenset(), frozenset(), frozenset(), {}, {}, True)
 
 
 def schema(package, name):
@@ -21,33 +25,44 @@ def code(package, name):
 class Files:
     """`disk`: {package: {item: text, a `Text`, or an error to raise}}; the size of a value is its version."""
 
-    def __init__(self, disk, packages=None, *, on_text=None, on_code=None, cultures=None, refuse_snapshot=()):
-        self.disk, self.packages, self.forgotten = disk, tuple(packages or disk), 0
-        self.read, self.snapped, self.code_scans = [], [], 0
-        self.on_text, self.on_code, self._cultures, self._refuse_snapshot = on_text, on_code, cultures or {}, set(refuse_snapshot)
+    def __init__(self, disk, packages=None, *, on_text=None, on_names=None, cultures=None, refused=()):
+        self.disk, self.packages = disk, tuple(packages or disk)
+        self.read, self.looks, self.names_asked = [], [], 0
+        self.on_text, self.on_names, self.cultures, self.refused = on_text, on_names, cultures or {}, refused
 
     def all_packages(self):
         return set(self.disk)
 
-    def snapshot(self, package):
-        if package in self._refuse_snapshot:
-            raise PermissionError(f"{package} snapshot refused")
-        self.snapped.append(package)
+    def look(self, only=None):
+        """Every package has a string in two cultures. The size of a file is that of its value."""
+        self.looks.append(only)
 
         def size(value):
             return len(value.text if isinstance(value, Text) else str(value)) + (isinstance(value, (Text, Exception)) * 1000)
 
-        def path(node):
-            if node.collection == "Files":
-                return node.name
-            ext = "sql" if node.collection == "SqlScripts" else "js"
-            return f"{node.collection}/{node.name}/x.{ext}"
-
-        return {node: {path(node): [size(value), 1]} for node, value in self.disk[package].items()}
+        paths = {f"packages/{package}": None for package in self.disk}
+        for package, items in self.disk.items():
+            if only and package not in only:
+                continue
+            paths[f"packages/{package}/descriptor.json"] = [1, 1]
+            if package in self.refused:
+                continue
+            for culture in self.cultures.get(package, {"uk-UA": 1, "en-US": 1}):
+                paths[f"packages/{package}/Resources/UsrStrings.Entity/resource.{culture}.xml"] = [1, 1]
+            for node, value in items.items():
+                if node.collection == "SqlScripts":
+                    paths[f"packages/{package}/SqlScripts/{node.name}/descriptor.json"] = [1, 1]
+                name = {"Files": node.name, "SqlScripts": f"SqlScripts/{node.name}/x.sql"}.get(node.collection, f"{node.collection}/{node.name}/x.js")
+                paths[f"packages/{package}/{name}"] = [size(value), 1]
+        return look_of(paths, [f"packages/{package}/Schemas" for package in self.refused if not only or package in only])
 
     def text(self, package, path):
         if self.on_text:
             self.on_text(package, path)
+        if path.startswith("Resources/"):
+            return Text('<Item Name="' * self.cultures.get(package, {"uk-UA": 1, "en-US": 1})[path.split(".")[-2]])
+        if path.endswith("/descriptor.json"):
+            return Text()
         self.read.append((package, path))
         value = next(value for node, value in self.disk[package].items() if node.name in path.split("/") or node.name == path)
         if isinstance(value, Exception):
@@ -57,42 +72,28 @@ class Files:
     def package(self, package):
         return Package({"Name": package.upper(), "PackageVersion": "1.0", "DependsOn": [{"Name": "CrtBase"}]})
 
-    def cultures(self, package):
-        return self._cultures.get(package, {"uk-UA": 1, "en-US": 1})
-
-    def resources(self, node):
-        return None
-
-    def identities(self):
-        return [Identity(f"u-{node.name}", node.name, "EntitySchemaManager") for items in self.disk.values() for node in items if node.collection == "Schemas"]
-
-    def scripts(self):
-        return [node.name for items in self.disk.values() for node in items if node.collection == "SqlScripts"]
-
-    def code(self):
-        self.code_scans += 1
-        if self.on_code:
-            self.on_code()
-        return [(package, node.name) for package, items in self.disk.items() for node in items if node.collection == "Files"]
-
-    def forget(self):
-        self.forgotten += 1
+    def schemas(self, look):
+        self.names_asked += 1
+        if self.on_names:
+            self.on_names()
+        return {f"{package}/Schemas/{node.name}": Identity(f"u-{node.name}", node.name, "EntitySchemaManager") for package in look.folders for node in look.snapshot(package) if node.collection == "Schemas"}
 
 
 class Kinds:
     def __init__(self):
-        self.built, self.known, self.forgotten = [], ("object", "csharp"), 0
+        self.built, self.known, self.over_schemas = [], ("object", "csharp"), []
 
     def names(self):
         return self.known
 
+    def over(self, schemas):
+        self.over_schemas.append(sorted(schemas))
+        return self
+
     def build_item(self, node, files, culture, platform):
         self.built.append((node.package, node.name))
         kind = "sql" if node.collection == "SqlScripts" else "object" if node.collection == "Schemas" else "csharp"
-        return Item(kind, summary=f"{culture} {platform}", manager="m"), None
-
-    def forget(self):
-        self.forgotten += 1
+        return Item(kind, summary=f"{culture} {platform}", manager="m"), NOTHING
 
 
 class Memory:
@@ -152,13 +153,14 @@ def test_the_first_time_everything_is_built_and_saved_once():
     world = World()
     parts = world.parts()
     done = refresh(parts)
-    assert parts.files.forgotten == world.kinds.forgotten == 1  # once a call, not once a package
+    assert parts.files.looks == [None] and parts.files.names_asked == 1 and world.kinds.over_schemas == [["A/Schemas/UsrOrder"]]  # once a call, not once a package
     assert world.store.log == [("save", "A"), ("save", "B"), ("save", "C")] and done.store is world.store and done.stale == ""
     head, entries = world.store.rows["B"]
     assert entries[code("B", "UsrReader")]["refs"] == ["UsrOrder"]
     assert head == {"format": 9, "registry": "object|csharp", "package": "B", "version": "1.0", "platform": "", "depends_on": ["CrtBase"], "culture": "en-US",
                     "cultures": {"en-US": 1, "uk-UA": 1}, "built": "2026-01-01T00:00:04", "seconds": 1.0}
     assert [state.changes for state in done.first] == [Changes(added=tuple(items)) for items in world.disk.values()]
+    assert all("made_from" in entry for _, entries in world.store.rows.values() for entry in entries.values())
 
 
 def test_the_entries_stand_in_the_order_of_the_store():
@@ -196,6 +198,17 @@ def test_a_package_refreshed_alone_still_owes_its_change():
     assert world.store.rows["A"][0]["touched"] == ["usrorder"] and world.kinds.built == [("A", "UsrOrder")]
     world.refresh()
     assert world.kinds.built == [("B", "Files/UsrReader.cs")] and "touched" not in world.store.rows["A"][0]
+
+
+def test_a_package_alone_looks_at_the_others_when_it_has_work():
+    world = World()
+    world.refresh()
+    for change, looks in (("", [("B",)]), (" ", [("B",), None])):
+        world.disk["B"][code("B", "UsrReader")] += change
+        parts = world.parts("B")
+        refresh(parts)
+        assert parts.files.looks == looks and parts.files.names_asked == bool(change), change
+    assert world.store.rows["B"][1][code("B", "UsrReader")]["refs"] == ["UsrOrder"]  # it lies in A
 
 
 def test_an_item_that_went_takes_the_references_to_it_along():
@@ -271,6 +284,21 @@ def test_a_store_that_refuses_with_a_spare_one():
     assert code("B", "UsrNew") in world.store.rows["B"][1] and not any("touched" in head for head, _ in world.store.rows.values())
 
 
+def test_a_refusal_without_a_message_is_still_a_refusal():
+    """Also after one that said something: the call was not whole, and says so."""
+    for errors in ((PermissionError(),), (PermissionError("closed"), PermissionError())):
+        world, spare = World(), Memory()
+        world.disk["A"][schema("A", "UsrNew")] = "x"
+        left = list(errors)
+
+        def save(package, head, entries):
+            raise left.pop(0) if len(left) > 1 else left[0]
+
+        world.store.save = save
+        done = world.refresh(spare=lambda: spare)
+        assert done.stale == "PermissionError" and done.store is spare, errors
+
+
 def test_the_fallback_copies_unchanged_packages_before_closing_the_store():
     """Repairs M13: unchanged packages are loaded from the main store into the spare store before the main reader is closed."""
     world = World()
@@ -295,7 +323,7 @@ def test_a_csharp_type_arrival_updates_same_and_other_package():
     files = Files(world.disk)
     refresh(Parts(files, world.kinds, world.store, world.now))
     assert world.store.rows["A"][1][script]["refs"] == ["Files/UsrHelper.cs"] == world.store.rows["B"][1][reader]["refs"]
-    assert files.snapped == ["A", "B"] and files.code_scans == 1  # Pass 2 scans neither disk nor symbols again
+    assert files.looks == [None] and files.names_asked == 1  # Pass 2 looks neither at the disk nor for names again
 
 
 def test_a_csharp_edit_keeping_its_types_does_no_extra_work():
@@ -311,7 +339,7 @@ def test_a_csharp_edit_keeping_its_types_does_no_extra_work():
     world.kinds.built.clear()
     refresh(Parts(files, world.kinds, world.store, world.now))
     assert world.store.log == [("load", "A"), ("save", "A")] and world.kinds.built == [("A", "Files/UsrHelper.cs")]
-    assert not any(path == "SqlScripts/UsrView/x.sql" for _, path in files.read) and files.code_scans == 1
+    assert not any(path == "SqlScripts/UsrView/x.sql" for _, path in files.read) and files.names_asked == 1
 
 
 def test_an_unreadable_csharp_file_loses_its_types_and_refresh_continues():
@@ -325,6 +353,25 @@ def test_an_unreadable_csharp_file_loses_its_types_and_refresh_continues():
         world.disk["A"][helper] = unreadable
         world.refresh()
         assert world.store.rows["A"][1][helper]["types"] == [] and world.store.rows["B"][1][reader]["refs"] == []
+
+
+def test_a_file_that_opens_the_second_time_is_not_forgotten():
+    """The table of names was made without its types, or the culture was counted without its strings; the item is built from it a moment later, and is well."""
+    world = World()
+    helper = code("A", "UsrHelper")
+    world.disk = {"A": {helper: "class UsrHelper {}", schema("A", "UsrStrings"): "x"}}
+    for closed, item in ((helper.name, helper), ("Resources/UsrStrings.Entity/resource.en-US.xml", schema("A", "UsrStrings"))):
+        asked = []
+
+        def once(package, path):
+            if path == closed and not asked:
+                asked.append(path)
+                raise PermissionError("closed")
+
+        world.store = Memory()
+        refresh(Parts(Files(world.disk, on_text=once), world.kinds, world.store, world.now))
+        entry = world.store.rows["A"][1][item]
+        assert asked and entry["made_from"]["files"] == {f"packages/A/{closed}": "?"} and "error" not in entry, (closed, entry)
 
 
 def test_a_csharp_type_move_reaches_other_packages_after_single_refresh_or_rebuild():
@@ -373,9 +420,9 @@ def test_a_csharp_file_saved_at_any_moment_during_refresh_converges():
         probe_world = setup()
         probe_world.disk["A"][provider] = "class UsrOld { }"
         order = []
-        probe_files = Files(probe_world.disk, on_code=lambda: order.append(("code", list(probe_files.snapped))))
+        probe_files = Files(probe_world.disk, on_names=lambda: order.append(list(probe_files.looks)))
         refresh(Parts(probe_files, probe_world.kinds, probe_world.store, probe_world.now))
-        assert order == [("code", list(probe_world.disk))]
+        assert order == [[None]]
         reads_of_provider = sum(1 for _, path in probe_files.read if path == provider.name)
         assert reads_of_provider >= 2
 
@@ -388,13 +435,13 @@ def test_a_csharp_file_saved_at_any_moment_during_refresh_converges():
                 world.disk["A"][provider] = "class UsrOld { }"
             saved = []
 
-            def save_before_symbols():
+            def save_before_the_names():
                 if not saved:
-                    assert files.snapped == list(world.disk)  # all snapshots already taken
+                    assert files.looks == [None]  # the look is older
                     world.disk["A"][provider] = new_source
                     saved.append(True)
 
-            files = Files(world.disk, on_code=save_before_symbols)
+            files = Files(world.disk, on_names=save_before_the_names)
             refresh(Parts(files, world.kinds, world.store, world.now))
             assert saved == [True]
             world.refresh()
@@ -438,12 +485,12 @@ def test_indirect_read_again_keeps_old_types_until_provider_is_seen_changed():
         world.disk["A"][order] = "xy"  # triggers read_again on provider (which mentions UsrOrder)
         saved = []
 
-        def save_provider_before_symbols():
+        def save_provider_before_the_names():
             if not saved:
                 world.disk[provider.package][provider] = "class UsrNew { UsrOrder o; int v; }"
                 saved.append(True)
 
-        files = Files(world.disk, on_code=save_provider_before_symbols)
+        files = Files(world.disk, on_names=save_provider_before_the_names)
         refresh(Parts(files, world.kinds, world.store, world.now))
         assert saved == [True] and world.store.rows[provider.package][1][provider]["types"] == ["usrold"]
         world.refresh()
@@ -462,12 +509,12 @@ def test_a_temporary_csharp_file_after_snapshot_is_ignored_for_that_refresh():
     world.disk["A"][reader] = "class UsrReader { UsrNew n;  }"
     added = []
 
-    def add_before_symbols():
+    def add_before_the_names():
         if not added:
             world.disk["B"][late] = "class UsrNew {}"
             added.append(True)
 
-    files = Files(world.disk, on_code=add_before_symbols)
+    files = Files(world.disk, on_names=add_before_the_names)
     refresh(Parts(files, world.kinds, world.store, world.now))
     del world.disk["B"][late]
     assert added == [True] and world.store.rows["A"][1][reader]["refs"] == []
@@ -483,21 +530,23 @@ def test_a_refused_snapshot_uses_the_spare_store_and_recovers():
     """Mathematician 5 (round 2): a refused snapshot propagates without `spare`, and with `spare` marks `stale`, keeps the package as stored, and lets other packages proceed."""
     world = World()
     provider, reader = code("A", "UsrProvider"), code("B", "UsrReader")
-    world.disk = {"A": {provider: "class UsrOld {}"}, "B": {reader: "class UsrReader { UsrNewType n; }"}}
+    user = code("A", "UsrUser")  # it names a type of B: what is known of B stays
+    world.disk = {"A": {provider: "class UsrOld {}", user: "class UsrUser { UsrReader r; }"}, "B": {reader: "class UsrReader { UsrNewType n; }"}}
     world.refresh()
 
     world.disk["A"][provider] = "class UsrNewType {}"
     try:
-        refresh(Parts(Files(world.disk, refuse_snapshot=("B",)), world.kinds, world.store, world.now))
+        refresh(Parts(Files(world.disk, refused=("B",)), world.kinds, world.store, world.now))
         raise AssertionError("without spare, refused snapshot must raise")
     except PermissionError as error:
-        assert str(error) == "B snapshot refused"
+        assert str(error) == "packages/B/Schemas is closed to us"
 
     spare = Memory()
-    done = refresh(Parts(Files(world.disk, refuse_snapshot=("B",)), world.kinds, world.store, world.now), spare=lambda: spare)
-    assert done.stale == "B snapshot refused" and done.store is spare
+    done = refresh(Parts(Files(world.disk, refused=("B",)), world.kinds, world.store, world.now), spare=lambda: spare)
+    assert done.stale == "packages/B/Schemas is closed to us" and done.store is spare
     assert spare.rows["A"][1][provider]["types"] == ["usrnewtype"] and spare.rows["B"][1][reader]["refs"] == []
     assert {"usrold", "usrnewtype"} <= set(world.store.rows["A"][0]["touched"])  # not acknowledged while stale
+    assert spare.rows["A"][1][user]["refs"] == [reader.name] == world.store.rows["A"][1][user]["refs"]
 
     world.refresh()
     assert world.store.rows["B"][1][reader]["refs"] == [provider.name] and "touched" not in world.store.rows["A"][0]

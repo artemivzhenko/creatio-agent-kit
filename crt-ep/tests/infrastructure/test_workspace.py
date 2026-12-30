@@ -1,15 +1,12 @@
-"""The packages on the disk: the snapshot of one, what its files say, and the scan of all descriptors with its cache."""
+"""The packages on the disk: which ones a path means, what their files say, and the schemas of a look."""
 
 import json
 import os
 import shutil
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
 
 from crt_ep.application.ports.files import Text
-from crt_ep.domain.schema.identity import NodeId
-from crt_ep.infrastructure.files import files, workspace
 from crt_ep.infrastructure.files.files import UnreadableFile
 from crt_ep.infrastructure.files.project import culture_of, installation_of, read_settings, usable_settings
 from crt_ep.infrastructure.files.workspace import Workspace
@@ -36,14 +33,9 @@ def package(folder, name="UsrPkg", **says):
     return folder / name
 
 
-def scans(call):
-    """(result, how many descriptors the call read)."""
-    with patch.object(workspace, "read_text", side_effect=files.read_text) as read:
-        return call(), read.call_count
-
-
 def uids(path):
-    return [s.uid for s in Workspace(path).identities()]
+    found = Workspace(path)
+    return [schema.uid for schema in found.schemas(found.look()).values()]
 
 
 # ---------- which packages ----------
@@ -67,56 +59,20 @@ def test_the_packages_a_path_means():
                 assert "neither a package nor a folder with packages" in str(error)
 
 
+def test_the_folder_of_packages_in_another_case():
+    """It is the same workspace, with the same bases and the same store."""
+    if os.name != "nt":
+        return
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp) / "ws"
+        package(root / "packages", "UsrA")
+        write(root / ".creatio-bases/UsrA/UsrOrder.json", "{}")
+        for path in (root / "PACKAGES", root / "PACKAGES/UsrA", root / "Packages/UsrA"):
+            found = Workspace(path)
+            assert (str(found.folder), found.root) == (str(root / "packages"), root) and found.look().stamp(".creatio-bases/UsrA/UsrOrder.json") and found.look().digest == Workspace(root).look().digest, path
+
+
 # ---------- one package ----------
-
-def test_the_snapshot_of_a_package():
-    with tempfile.TemporaryDirectory() as temp:
-        folder = package(Path(temp))
-        for path in ("Schemas/UsrOrder/metadata.json", "Schemas/UsrOrder/descriptor.json", "Schemas/UsrOrder/Deep/x.js", "Schemas/UsrLost/metadata.json", "SqlScripts/UsrView/descriptor.json",
-                     "SqlScripts/UsrView/UsrView.sql", "SqlScripts/UsrNoDescriptor/x.sql", "Resources/UsrOrder.Entity/resource.en-US.xml", "Resources/UsrOrder.X.Entity/resource.en-US.xml",
-                     "Resources/UsrOther.Entity/resource.en-US.xml", "Data/UsrOrder/data.json", "Files/cs/UsrB.cs", "Files/cs/UsrA.cs", "Files/bin/UsrBuilt.cs", "Files/note.txt"):
-            write(folder / path, "x" * len(path))
-        (folder / "Data/UsrEmpty").mkdir()
-        (folder / "Schemas/UsrEmpty/Deep").mkdir(parents=True)
-        found = Workspace(folder).snapshot("UsrPkg")
-        order = ["Schemas/UsrOrder/Deep/x.js", "Schemas/UsrOrder/descriptor.json", "Schemas/UsrOrder/metadata.json", "Resources/UsrOrder.Entity/resource.en-US.xml",
-                 "Resources/UsrOrder.X.Entity/resource.en-US.xml"]
-        assert {(node.collection, node.name): list(files) for node, files in found.items()} == {
-            ("Schemas", "UsrLost"): ["Schemas/UsrLost/metadata.json"], ("Schemas", "UsrOrder"): order,
-            ("SqlScripts", "UsrView"): sorted(["SqlScripts/UsrView/descriptor.json", "SqlScripts/UsrView/UsrView.sql"], key=lambda path: path.lower() if os.name == "nt" else path),
-            ("Files", "Files/cs/UsrA.cs"): ["Files/cs/UsrA.cs"], ("Files", "Files/cs/UsrB.cs"): ["Files/cs/UsrB.cs"], ("Data", "UsrOrder"): ["Data/UsrOrder/data.json"]}
-        assert [node.collection for node in found] == ["Schemas", "Schemas", "SqlScripts", "Files", "Files", "Data"] and {node.package for node in found} == {"UsrPkg"}
-        size, time = found[NodeId("UsrPkg", "Files", "Files/cs/UsrA.cs")]["Files/cs/UsrA.cs"]
-        assert (size, time) == (16, (folder / "Files/cs/UsrA.cs").stat().st_mtime_ns)
-
-
-def test_who_a_resource_folder_belongs_to():
-    """The snapshot and `resources` say the same: of the names that claim a folder the longest, of a schema and a script the schema."""
-    order, script, longer, view = (NodeId("UsrPkg", *item) for item in (("Schemas", "UsrOrder"), ("SqlScripts", "UsrOrder"), ("SqlScripts", "UsrOrder.Entity"), ("SqlScripts", "UsrView")))
-    with tempfile.TemporaryDirectory() as temp:
-        folder = package(Path(temp))
-        for path in ("Schemas/UsrOrder/metadata.json", "SqlScripts/UsrOrder/descriptor.json", "SqlScripts/UsrOrder.Entity/descriptor.json", "SqlScripts/UsrView/descriptor.json", "SqlScripts/UsrOrder.X/x.sql",
-                     *(f"Resources/{name}/resource.en-US.xml" for name in ("UsrOrder.Entity", "UsrOrder.X.Entity", "UsrOrder.Entity.Sql", "UsrView.Sql", "UsrOrders.Entity", "UsrOrder"))):
-            write(folder / path)
-        (folder / "Schemas/UsrView").mkdir()  # without a file it is no schema
-
-        def owned():
-            found = Workspace(folder)
-            said = {node: [path.split("/")[1] for path in files if path.startswith("Resources/")] for node, files in found.snapshot("UsrPkg").items()}
-            assert said == {node: [path.split("/")[1] for _, path in found.resources(node) or ()] for node in said}
-            return said
-
-        assert owned() == {order: ["UsrOrder.Entity", "UsrOrder.X.Entity"], script: [], longer: ["UsrOrder.Entity.Sql"], view: ["UsrView.Sql"]}
-        assert Workspace(folder).resources(script) is None
-        shutil.rmtree(folder / "SqlScripts/UsrOrder.Entity")
-        assert owned() == {order: ["UsrOrder.Entity", "UsrOrder.Entity.Sql", "UsrOrder.X.Entity"], script: [], view: ["UsrView.Sql"]}
-        shutil.rmtree(folder / "Schemas/UsrOrder")
-        assert owned() == {script: ["UsrOrder.Entity", "UsrOrder.Entity.Sql", "UsrOrder.X.Entity"], view: ["UsrView.Sql"]}
-        write(folder / "Schemas/UsrOrder/metadata.json")
-        write(folder / "SqlScripts/UsrOrder.Entity/Descriptor.json")  # another name than the scan asks for, which Windows finds all the same: no item
-        write(folder / "Resources/UsrOrder..Entity/resource.en-US.xml")  # `UsrOrder.` is no name in the listing, and `UsrOrder` for Windows
-        assert owned() == {order: ["UsrOrder..Entity", "UsrOrder.Entity", "UsrOrder.Entity.Sql", "UsrOrder.X.Entity"], script: [], view: ["UsrView.Sql"]}
-
 
 def test_the_text_of_a_file():
     with tempfile.TemporaryDirectory() as temp:
@@ -141,35 +97,6 @@ def test_what_the_descriptor_of_a_package_says():
         assert Workspace(folder).package("UsrPkg").name == "UsrPkg"  # that of the folder
 
 
-def test_the_resources():
-    with tempfile.TemporaryDirectory() as temp:
-        folder, strings = package(Path(temp)), "<Resources>{}</Resources>"
-        for path, keys in (("UsrA.Entity/resource.en-US.xml", 2), ("UsrB.Entity/resource.en-US.xml", 1), ("UsrA.Entity/resource.uk-UA.xml", 0), ("UsrA.X/resource.de-DE.xml", 1)):
-            write(folder / "Resources" / path, strings.format('<Item Name="k" Value="v" />' * keys))
-        write(folder / "Resources/UsrA.Entity/resource.fr-FR.xml", "x".encode("utf-16"))  # it is not counted
-        (folder / "Resources/UsrC.Entity").mkdir()
-        for number, name in enumerate(("UsrA", "UsrC", "UsrD")):
-            schema(folder, name, number)
-        found = Workspace(folder)
-        assert found.cultures("UsrPkg") == {"en-US": 3, "uk-UA": 0, "de-DE": 1}
-        assert found.resources(NodeId("UsrPkg", "Schemas", "UsrA")) == [(culture, f"Resources/{path}/resource.{culture}.xml") for path, culture in (
-            ("UsrA.Entity", "en-US"), ("UsrA.Entity", "fr-FR"), ("UsrA.Entity", "uk-UA"), ("UsrA.X", "de-DE"))]
-        assert found.resources(NodeId("UsrPkg", "Schemas", "UsrC")) == [] and found.resources(NodeId("UsrPkg", "Schemas", "UsrD")) is None  # an empty folder is not none
-        assert Workspace(package(Path(temp), "UsrBare")).cultures("UsrBare") == {}
-
-
-def test_the_files_of_a_binding():
-    with tempfile.TemporaryDirectory() as temp:
-        folder = package(Path(temp))
-        for path, content in (("data.json", "{}"), ("Deep/data.json", "{}"), ("Empty/data.json", ""), ("localization/data.json", "{}"), ("filter.json", "{}")):
-            write(folder / "Data/UsrX" / path, content)
-        assert Workspace(folder).rows_of(NodeId("UsrPkg", "Data", "UsrX")) == ([f"Data/UsrX/{path}" for path in (("data.json", "Deep/data.json") if os.name == "nt" else ("Deep/data.json", "data.json"))], [])
-        shutil.rmtree(folder / "Data/UsrX/localization")
-        for culture in ("de-DE", "uk-UA", "en-US"):
-            write(folder / f"Data/UsrX/Localization/data.{culture}.json", "{}")
-        assert Workspace(folder).rows_of(NodeId("UsrPkg", "Data", "UsrX"))[1] == [f"Data/UsrX/Localization/data.{culture}.json" for culture in ("en-US", "de-DE", "uk-UA")]
-
-
 def test_a_folder_that_lost_its_descriptor():
     with tempfile.TemporaryDirectory() as temp:
         folder = package(Path(temp))
@@ -182,60 +109,49 @@ def test_a_folder_that_lost_its_descriptor():
 
 # ---------- all packages ----------
 
-def test_a_scan_is_used_again_until_a_folder_changes_or_it_is_dropped():
+def test_the_schemas_of_a_look():
+    """By their place in the order of the paths, also those of a folder that is no package. One that came after the look is not there, one that went is left out."""
     with tempfile.TemporaryDirectory() as temp:
         folder = package(Path(temp))
         schema(folder, "UsrOrder", 1)
-        first, read = scans(lambda: Workspace(folder).identities())
-        assert read == 1 and [s.name for s in first] == ["UsrOrder"]
-        again, read = scans(lambda: Workspace(folder).identities())
-        assert read == 0 and again == first and again is not first
-        schema(folder, "UsrShipment", 2)
-        os.utime(folder / "Schemas", ns=(7, 7))  # the clock of the folder may stand still between two writes
-        assert len(uids(folder)) == 2
+        schema(folder, "usrLate", 3)
+        schema(folder, "usrAlpha", 2)
+        schema(Path(temp) / "UsrOther", "UsrFar", 4)
+        found = Workspace(folder)
+        look = found.look()
+        schema(folder, "UsrNew", 5)
+        shutil.rmtree(folder / "Schemas/usrLate")
+        order = ["UsrOther/Schemas/UsrFar", *(path.relative_to(temp).as_posix() for path in sorted((folder / "Schemas/UsrOrder", folder / "Schemas/usrAlpha")))]
+        assert list(found.schemas(look)) == order and {schema.uid for schema in found.schemas(look).values()} == {uid(4), uid(1), uid(2)}
         descriptor = folder / "Schemas/UsrOrder/descriptor.json"
-        descriptor.write_text(descriptor.read_text().replace(uid(1), uid(3)))  # no folder time moves
-        assert uid(1) in uids(folder)
-        Workspace(folder).forget()
-        assert uids(folder) == [uid(3), uid(2)]
-        Workspace(folder).forget()
+        descriptor.write_text(descriptor.read_text().replace(uid(1), uid(7)))
+        assert {*uids(folder)} == {uid(2), uid(4), uid(5), uid(7)}  # nothing is remembered between two
 
 
-def test_two_copies_with_the_same_times_are_told_apart():
-    """A copied packages folder keeps every folder time (fixed 2026-12-25): each answers from its own files, in any order."""
+def test_of_two_schemas_the_first_is_that_of_the_first_path():
+    """As this system sorts paths, which is not how it compares them: capital and final sigma are one letter for the one rule and two for the other."""
     with tempfile.TemporaryDirectory() as temp:
-        first, second = Path(temp) / "a/packages", Path(temp) / "b/packages"
-        schema(package(first), "UsrOrder", 1)
-        shutil.copytree(first, second)
-        descriptor = second / "UsrPkg/Schemas/UsrOrder/descriptor.json"
-        descriptor.write_text(descriptor.read_text().replace(uid(1), uid(2)))
-        for folder in [first, *(path for path in first.rglob("*") if path.is_dir())]:
-            os.utime(second / folder.relative_to(first), ns=(folder.stat().st_atime_ns, folder.stat().st_mtime_ns))
-        assert workspace._fingerprint(first) == workspace._fingerprint(second)
-        for root, number in ((first, 1), (second, 2), (first, 1)):
-            assert uids(root) == [uid(number)], root
-        assert scans(lambda: Workspace(first / ".." / "packages" / "UsrPkg").identities())[1] == 0  # one folder, two spellings
-        Workspace(first).forget()
-        Workspace(second).forget()
+        names = ("UsrOrder\u03a3\u03a3", "UsrOrder\u03c3\u03c2A", "usrB", "UsrA", "UsrC")
+        folder = package(Path(temp))
+        for number, name in enumerate(names):
+            schema(folder, name, number)
+            schema(package(Path(temp), name), "UsrOrder", 10 + number)
+        found = Workspace(folder)
+        assert list(found.schemas(found.look())) == [path.parent.relative_to(temp).as_posix() for path in sorted(Path(temp).glob("*/Schemas/*/descriptor.json"))]
 
 
-def test_a_descriptor_that_cannot_be_read_is_left_out():
+def test_a_descriptor_that_says_nobody_is_left_out():
+    """The rule for everyone who looks a schema up."""
     with tempfile.TemporaryDirectory() as temp:
         folder = package(Path(temp))
-        for number, raw in enumerate((b"{", b"\x98", "{}".encode("utf-16"), b"{}")):
+        says = {"UId": uid(1), "Name": "UsrOrder"}
+        for number, raw in enumerate((b"{", b"\x98", "{}".encode("utf-16"), b"{}", b"[]", b'{"Descriptor": []}', *(json.dumps({"Descriptor": bad}).encode() for bad in (
+                {}, {"UId": uid(1)}, {"Name": "UsrOrder"}, says | {"UId": None}, says | {"UId": ""}, says | {"Name": 7}, says | {"Parent": "x"})))):
             write(folder / f"Schemas/Usr{number}/descriptor.json", raw)
         schema(folder, "UsrGood", 9)
-        assert [s.name for s in Workspace(folder).identities()] == ["UsrGood"]
-
-
-def test_the_scripts_and_the_code_of_all_packages():
-    """Also of a folder that is no package: its names are in the way as well."""
-    with tempfile.TemporaryDirectory() as temp:
-        folder = package(Path(temp))
-        for path in ("UsrPkg/SqlScripts/UsrView/descriptor.json", "UsrPkg/SqlScripts/UsrLost/x.sql", "UsrOther/SqlScripts/UsrFar/descriptor.json", "UsrOther/Files/x.cs", "UsrPkg/Files/cs/y.cs"):
-            write(Path(temp) / path)
+        write(folder / "Schemas/UsrLayer/descriptor.json", json.dumps({"Descriptor": says | {"ExtendParent": True, "Parent": {"UId": None, "Name": 7}}}))  # a parent that says nothing is none
         found = Workspace(folder)
-        assert found.scripts() == ["UsrFar", "UsrView"] and list(found.code()) == [("UsrOther", "Files/x.cs"), ("UsrPkg", "Files/cs/y.cs")]
+        assert {place: (schema.name, schema.parent) for place, schema in found.schemas(found.look()).items()} == {"UsrPkg/Schemas/UsrGood": ("UsrGood", None), "UsrPkg/Schemas/UsrLayer": ("UsrOrder", None)}
 
 
 # ---------- the settings ----------

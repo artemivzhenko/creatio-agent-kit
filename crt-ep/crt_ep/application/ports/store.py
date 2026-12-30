@@ -18,6 +18,9 @@ class Resources(TypedDict):
     missing: dict[str, int]
 
 
+type MadeFrom = dict[str, dict | list | str]  # its form: `application/index/inputs.py`
+
+
 class Entry(TypedDict, total=False):
     """What the index knows of one item. An item that cannot be read has `error`; only a part that is lost has its own."""
     kind: str
@@ -38,6 +41,7 @@ class Entry(TypedDict, total=False):
     uid: str | None
     resources: Resources
     error: str
+    made_from: MadeFrom  # it has a column of its own and is no part of an answer
     schema: str | None  # the object a binding fills
     rows: int
     keys: list[dict]

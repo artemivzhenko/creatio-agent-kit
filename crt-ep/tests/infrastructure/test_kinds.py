@@ -1,8 +1,7 @@
 """The bridge writes down everything an item is made from:  python tests/infrastructure/test_kinds.py  (crt-ep on PYTHONPATH)
 
 The observer below and the recorder of the bridge share no code: it hears what Python itself reports of files opened and folders read, and stands in
-for the questions of `os`. It leaves out the scan of the workspace, which an item uses through its look-ups, and what `glob` asks on its way, which
-the listing says. Not seen by either: a file opened by a library in C.
+for the questions of `os`. It leaves out what `glob` asks on its way, which the listing says. Not seen by either: a file opened by a library in C.
 """
 
 import json
@@ -20,9 +19,10 @@ sys.path += [str(ROOT / "parity"), str(ROOT.parent / "creatio-knowledge-base/no-
 
 from creatio_schemas.describe import registry  # noqa: E402
 from creatio_schemas.workspace import Workspace as OldWorkspace  # noqa: E402
-from workspaces import break_files, fixture_workspace  # noqa: E402
+from workspaces import add_nameless, break_files, fixture_workspace, shapes_workspace  # noqa: E402
 
 from crt_ep.domain.schema.identity import NodeId  # noqa: E402
+from crt_ep.infrastructure.files.workspace import Workspace  # noqa: E402
 from crt_ep.infrastructure.legacy import kinds  # noqa: E402
 
 seen = None  # {what: paths from the workspace} while an item is watched
@@ -35,9 +35,15 @@ def around(package):
     return (packages.parent if packages.name == "packages" else packages), packages
 
 
+def readers(package):
+    """Over the schemas that lie around a package now."""
+    files = Workspace(around(package)[1])
+    return kinds.CurrentKinds(*around(package)).over(files.schemas(files.look()))
+
+
 def build_item(package, name):
     collection = "Files" if name.endswith(".cs") else "SqlScripts" if (package / "SqlScripts" / name).is_dir() else "Schemas"
-    return kinds.CurrentKinds(*around(package)).build_item(NodeId(package.name, collection, name), [], "en-US", "")
+    return readers(package).build_item(NodeId(package.name, collection, name), [], "en-US", "")
 
 
 def inside(path):
@@ -55,7 +61,6 @@ def below(*names):
     return False
 
 
-SCAN = ("creatio_schemas/workspace.py", ("__init__", "_fingerprint"))
 GLOB = ("pathlib", ("glob", "rglob"))
 
 
@@ -63,7 +68,7 @@ def hear(event, args):
     what = {"open": "opened", "os.scandir": "listed", "os.listdir": "listed"}.get(event)
     if seen is not None and what and not isinstance(args[0], int):
         path = inside(args[0] or ".")
-        if path is not None and not below(SCAN):
+        if path is not None:
             seen[what].add(path)
 
 
@@ -71,7 +76,7 @@ def ask(real):
     def asked(path, *args, **kwargs):
         def heard(what):
             name = inside(path) if seen is not None and not isinstance(path, int) else None
-            if name is not None and not below(SCAN, GLOB):
+            if name is not None and not below(GLOB):
                 seen[what].add(name)
         try:
             answer = real(path, *args, **kwargs)
@@ -99,10 +104,10 @@ def missed(workspace, call):
         heard = seen
     finally:
         seen = None
-    there = inputs.files | {path for path, found in inputs.bases.items() if found}
+    there = inputs.files
     folders = {folder for folder, _ in inputs.listed}
     lost = {"opened": heard["opened"] - there, "there": heard["there"] - there - inputs.folders - folders,
-            "absent": heard["absent"] - inputs.absent - {path for path, found in inputs.bases.items() if not found},
+            "absent": heard["absent"] - inputs.absent,
             "listed": {path for path in heard["listed"] - inputs.absent if not any(path == folder or folder == "" or path.startswith(folder + "/") for folder in folders)}}
     assert heard["opened"] or not inputs.files, "the observer is deaf"
     return answer, inputs, {what: paths for what, paths in lost.items() if paths}
@@ -110,8 +115,8 @@ def missed(workspace, call):
 
 def items(workspace):
     """(label, call) of every item: what the index asks the bridge."""
-    for package in sorted((workspace / "packages").iterdir()):
-        bound = kinds.CurrentKinds(*around(package))
+    for package in sorted(path.parent for path in workspace.glob("packages/*/descriptor.json")):
+        bound = readers(package)
         found = [path.name for top in ("Schemas", "SqlScripts") if (package / top).is_dir() for path in sorted((package / top).iterdir())]
         found += [path.relative_to(package).as_posix() for path in sorted((package / "Files").rglob("*.cs"))]
         for name in found:
@@ -125,12 +130,12 @@ def items(workspace):
 
 
 def test_every_item_says_what_it_was_made_from():
+    """And it reads no descriptor to look a schema up: that would be a file nobody wrote down."""
     for broken in (False, True):
         with tempfile.TemporaryDirectory() as temp:
             workspace = fixture_workspace(Path(temp).resolve() / "ws")
             if broken:
                 break_files(workspace)
-            OldWorkspace(next((workspace / "packages").iterdir()))  # the scan is there before the first item
             count, foreign, misses, errors = 0, 0, 0, 0
             for label, call in items(workspace):
                 answer, inputs, lost = missed(workspace, call)
@@ -151,7 +156,7 @@ def test_the_collection_chooses_the_reader():
         (package / "Schemas/UsrOrder/metadata.json").write_text('{"MetaData": {"Schema": {}}}')
 
         def read(collection):
-            return kinds.CurrentKinds(*around(package)).build_item(NodeId("UsrPkg", collection, "UsrOrder"), [], "en-US", "")[0]
+            return readers(package).build_item(NodeId("UsrPkg", collection, "UsrOrder"), [], "en-US", "")[0]
 
         assert (read("Schemas").kind, read("Schemas").uid[-1]) == ("object", "1") and (read("SqlScripts").kind, read("SqlScripts").uid[-1]) == ("sql", "3")
         (package / "Schemas/UsrOrder/descriptor.json").unlink()
@@ -191,14 +196,14 @@ def small(temp):
 
 
 def written(package, read):
-    with kinds.recording(*around(package)) as recorder:
+    with kinds.recording(*around(package), readers(package).table) as recorder:
         read()
     return recorder.inputs()
 
 
 def said(inputs):
     """The fields that say anything."""
-    return {name: value for name, value in ((name, getattr(inputs, name)) for name in ("files", "folders", "absent", "listed", "lookups", "bases")) if value} | (
+    return {name: value for name, value in ((name, getattr(inputs, name)) for name in ("files", "folders", "absent", "failed", "listed", "lookups")) if value} | (
         {} if inputs.complete else {"complete": False})
 
 
@@ -213,13 +218,13 @@ def test_the_fields():
                 (lambda: (order / "descriptor.json").is_dir(), {"files": {file}}),
                 (lambda: order.is_file(), {"folders": {"packages/UsrPkg/Schemas/UsrOrder"}}),  # there, and no file: not absent
                 (lambda: (order / "gone.json").exists(), {"absent": {"packages/UsrPkg/Schemas/UsrOrder/gone.json"}}),
-                (lambda: (package / "Empty").glob("*.js"), {"listed": {("packages/UsrPkg/Empty", "*.js"): ()}}),
-                (lambda: order.rglob("*.json"), {"listed": {("packages/UsrPkg/Schemas/UsrOrder", "**/*.json"): ("descriptor.json",)}}),
-                (lambda: (package / "Schemas").glob("*/*.xml"), {"listed": {("packages/UsrPkg/Schemas", "*/*.xml"): ("UsrOrder/note.xml",)}}),
-                (lambda: (package / "Schemas").iterdir(), {"listed": {("packages/UsrPkg/Schemas", "*"): ("UsrOrder", "UsrOrderPage")}}),
+                (lambda: (package / "Empty").glob("*.js"), {"listed": {("packages/UsrPkg/Empty", "*.js"): frozenset()}}),
+                (lambda: order.rglob("*.json"), {"listed": {("packages/UsrPkg/Schemas/UsrOrder", "**/*.json"): {"descriptor.json"}}}),
+                (lambda: (package / "Schemas").glob("*/*.xml"), {"listed": {("packages/UsrPkg/Schemas", "*/*.xml"): {"UsrOrder/note.xml"}}}),
+                (lambda: (package / "Schemas").iterdir(), {"listed": {("packages/UsrPkg/Schemas", "*"): {"UsrOrder", "UsrOrderPage"}}}),
                 (lambda: (package / "NoData").glob("*"), {"absent": {"packages/UsrPkg/NoData"}}),
-                (lambda: package.parents[1].iterdir(), {"listed": {("", "*"): ("packages",)}}),  # the workspace folder itself is inside
-                (lambda: base.is_file(), {"bases": {".creatio-bases/UsrPkg/UsrOrder.json": False}})):
+                (lambda: package.parents[1].iterdir(), {"complete": False}),  # beside the folder of packages: nobody looks there
+                (lambda: base.is_file(), {"absent": {".creatio-bases/UsrPkg/UsrOrder.json"}})):
             assert said(written(package, read)) == expected, expected
         for fail, expected in ((lambda: (package / "NoData").iterdir(), "packages/UsrPkg/NoData"), (lambda: (order / "gone.json").read_text(), "packages/UsrPkg/Schemas/UsrOrder/gone.json"),
                                (lambda: kinds.old_files.read_text(order / "gone.json"), "packages/UsrPkg/Schemas/UsrOrder/gone.json")):
@@ -227,22 +232,66 @@ def test_the_fields():
             assert said(inputs) == {"absent": {expected}}, inputs
         base.parent.mkdir(parents=True)
         base.write_text("{}")
-        assert said(written(package, lambda: kinds.old_files.read_text(base))) == {"bases": {".creatio-bases/UsrPkg/UsrOrder.json": True}}
+        assert said(written(package, lambda: kinds.old_files.read_text(base))) == {"files": {".creatio-bases/UsrPkg/UsrOrder.json"}}
+
+
+def test_a_file_that_is_there_and_does_not_open_is_to_be_tried_again():
+    """Also when the answer to `is it there` is another a moment later."""
+    with tempfile.TemporaryDirectory() as temp:
+        package = small(temp)
+        order, file = package / "Schemas/UsrOrder", "packages/UsrPkg/Schemas/UsrOrder/descriptor.json"
+        closed = kinds._opening(lambda path: (_ for _ in ()).throw(PermissionError("closed")))
+        for read in (lambda: raises(PermissionError, lambda: closed(order / "descriptor.json")), lambda: kinds._asking(lambda path: False, "files")(order / "descriptor.json"),
+                     lambda: kinds._asking(lambda path: False, "")(order / "descriptor.json")):
+            assert said(written(package, read)) == {"failed": {file}}
+        assert said(written(package, lambda: raises(PermissionError, lambda: closed(package / "Shut/x.json")))) == {"failed": {"packages/UsrPkg/Shut/x.json"}}  # in a closed folder nothing seems to be there
+        assert said(written(package, lambda: raises(PermissionError, lambda: closed(order)))) == {"folders": {"packages/UsrPkg/Schemas/UsrOrder"}}  # Windows says so of a folder
+
+
+def test_a_folder_that_does_not_say_what_is_in_it_is_to_be_tried_again():
+    """`iterdir` raises, and `glob` finds nothing: the look has it as a folder without names, so that is one answer for both."""
+    with tempfile.TemporaryDirectory() as temp:
+        package = small(temp)
+        closed = kinds._iterating(lambda folder: (_ for _ in ()).throw(PermissionError("closed")))
+        assert said(written(package, lambda: raises(PermissionError, lambda: closed(package / "Empty")))) == {"failed": {"packages/UsrPkg/Empty"}}
+        assert said(written(package, lambda: kinds._listing(lambda folder, pattern: [])(package / "Schemas", "*"))) == {"listed": {("packages/UsrPkg/Schemas", "*"): frozenset()}}
+
+
+def test_a_list_nobody_can_check_makes_the_item_incomplete():
+    """The look knows the patterns the readers use, and says so of the others."""
+    with tempfile.TemporaryDirectory() as temp:
+        package = small(temp)
+        for pattern in ("*", "*.js", "resource.*.xml", "*/descriptor.json", "**/*.cs", "*/Schemas/*/descriptor.json"):
+            assert written(package, lambda: (package / "Schemas").glob(pattern)).complete, pattern
+        for pattern in ("*/", "**", "UsrOrder/**", "./*", "[U]*", "UsrOrde?", "UsrOrder./*", "UsrOrder\\*"):
+            assert said(written(package, lambda: (package / "Schemas").glob(pattern))) == {"complete": False}, pattern
+
+
+def test_the_folders_that_are_looked_at_in_another_case():
+    if os.name != "nt":
+        return
+    with tempfile.TemporaryDirectory() as temp:
+        package = small(temp)
+        other = package.parents[1] / "PACKAGES" / package.name / "descriptor.json"
+        assert said(written(package, other.read_bytes)) == {"files": {f"PACKAGES/{package.name}/descriptor.json"}}  # the look finds it in any case
+        assert said(written(package, lambda: (package.parents[1] / ".CREATIO-BASES/x.json").is_file())) == {"absent": {".CREATIO-BASES/x.json"}}
+        flat = Path(temp).resolve() / "flat"
+        shutil.copytree(package.parent, flat)
+        (flat / ".CREATIO-INDEX").mkdir()
+        assert said(written(flat / "UsrPkg", lambda: flat.glob("*"))) == {"listed": {("", "*"): {"UsrPkg"}}}
 
 
 def test_look_ups_with_their_misses():
     with tempfile.TemporaryDirectory() as temp:
         package = small(temp)
         hit = kinds.Hit("UsrPkg/Schemas/UsrOrder", "UsrOrder", "5d2a1c3e-0000-4000-8000-000000000001", "5d2a1c3e-0000-4000-8000-000000000001", "EntitySchemaManager")
-        workspace = OldWorkspace(package)
-        assert said(written(package, lambda: workspace.find("UsrOrder"))) == {"lookups": {("usrorder", None): (hit,)}}
-        assert said(written(package, lambda: workspace.find("UsrOrder", "ProcessSchemaManager"))) == {"lookups": {("usrorder", "ProcessSchemaManager"): ()}}
-        resolver = kinds.Resolver(workspace, "")
-        assert said(written(package, lambda: [resolver.object_named(word) for word in ("UsrOrder", "UsrGhost")])) == {
+        assert said(written(package, lambda: OldWorkspace(package).find("UsrOrder"))) == {"lookups": {("usrorder", None): (hit,)}}
+        assert said(written(package, lambda: OldWorkspace(package).find("UsrOrder", "ProcessSchemaManager"))) == {"lookups": {("usrorder", "ProcessSchemaManager"): ()}}
+        assert said(written(package, lambda: [kinds.Resolver(OldWorkspace(package), "").object_named(word) for word in ("UsrOrder", "UsrGhost")])) == {
             "lookups": {("usrorder", "EntitySchemaManager"): (hit,), ("usrghost", "EntitySchemaManager"): ()}}
-        found, inputs = kinds.CurrentKinds(*around(package)).object_named("UsrOrder", "")
+        found, inputs = readers(package).object_named("UsrOrder", "")
         assert found == ("UsrOrder", hit.uid) and inputs.lookups == {("usrorder", "EntitySchemaManager"): (hit,)}
-        assert kinds.CurrentKinds(*around(package)).object_named("UsrGhost", "")[0] == ("UsrGhost", None)
+        assert readers(package).object_named("UsrGhost", "")[0] == ("UsrGhost", None)
         layer = package.parent / "UsrPkg2/Schemas/UsrOrder/descriptor.json"
         layer.parent.mkdir(parents=True)
         layer.write_text(json.dumps({"Descriptor": {"UId": "own", "Name": "UsrOrder", "ManagerName": "EntitySchemaManager", "ExtendParent": True, "Parent": {"UId": hit.uid}}}))
@@ -250,21 +299,29 @@ def test_look_ups_with_their_misses():
             ("own", None): (kinds.Hit("UsrPkg2/Schemas/UsrOrder", "UsrOrder", "own", hit.uid, hit.manager),)}
 
 
-def test_a_scan_that_stops_makes_the_item_incomplete():
+def test_a_schema_that_comes_after_the_table_was_made_is_not_found():
+    """The disk is not asked again: else an item could be made from a schema that is gone before anybody writes it down."""
     with tempfile.TemporaryDirectory() as temp:
-        workspace = fixture_workspace(Path(temp).resolve() / "ws")
-        calls = dict(items(workspace))
-        broken = workspace / "packages/UsrOther/Schemas/UsrBroken/descriptor.json"
-        broken.parent.mkdir(parents=True)
-        whole = {}
-        for text in ("{}", '{"Descriptor": {}}', "{}"):
-            broken.write_text(text)
-            for label in ("objects_UsrPkg/UsrOrder", "process_UsrPkg/UsrDeleteOldLogs_Process"):
-                OldWorkspace.forget(workspace / "packages")
-                item, inputs = calls[label]()
-                assert inputs.complete == (text == "{}") == (not item.edges_error), (label, text, item.edges_error)
-                if inputs.complete:
-                    assert whole.setdefault(label, (item, inputs)) == (item, inputs)
+        package = small(temp)
+        known = readers(package)
+        late = package / "Schemas/UsrLate/descriptor.json"
+        for text in (json.dumps({"Descriptor": {"UId": "5d2a1c3e-0000-4000-8000-000000000003", "Name": "UsrLate", "ManagerName": "EntitySchemaManager"}}), json.dumps({"Descriptor": {"Name": "UsrLate"}}), "{"):
+            late.parent.mkdir(exist_ok=True)
+            late.write_text(text)
+            found, inputs = known.object_named("UsrLate", "")
+            assert found == ("UsrLate", None) and said(inputs) == {"lookups": {("usrlate", "EntitySchemaManager"): ()}}, text
+
+
+def test_a_descriptor_that_says_nobody_is_no_matter_for_the_others():
+    """No UId, no name, null, nothing: the current tree ends every look-up at such a one."""
+    with tempfile.TemporaryDirectory() as temp:
+        workspace = shapes_workspace(Path(temp).resolve() / "ws")
+        package = workspace / "packages/UsrShapes"
+        before = build_item(package, "UsrChild"), readers(package).object_named("UsrOrder", "")
+        add_nameless(workspace)
+        assert (build_item(package, "UsrChild"), readers(package).object_named("UsrOrder", "")) == before and not before[0][0].edges_error and before[1][0][1]
+        assert [(build_item(package, name)[0].name, build_item(package, name)[0].uid) for name in ("UsrNoUId", "UsrNoName", "UsrNull")] == [
+            ("UsrNoUId", None), (None, "5d2a1c3e-0000-4000-8000-000000000020"), ("UsrNull", None)]
 
 
 def test_a_look_up_in_another_workspace_makes_the_item_incomplete():
@@ -274,6 +331,8 @@ def test_a_look_up_in_another_workspace_makes_the_item_incomplete():
             assert written(package, lambda: OldWorkspace(same).find("UsrOrder")).complete, same
         for other in (small(Path(temp) / "two"), small(package.parents[1] / "nested")):
             assert not written(package, lambda: OldWorkspace(other).find("UsrOrder")).complete, other
+            known = OldWorkspace(other)
+            assert not written(package, lambda: known.find("UsrOrder")).complete, other  # it opens nothing any more
 
 
 def test_what_cannot_be_written_down_is_said():
@@ -351,7 +410,6 @@ def test_another_thread_is_answered_and_not_written_down():
 def test_two_builds_at_once_are_both_right():
     with tempfile.TemporaryDirectory() as temp:
         workspace = fixture_workspace(Path(temp).resolve() / "ws")
-        OldWorkspace(next((workspace / "packages").iterdir()))
         todo = list(items(workspace))
         alone = {label: call() for label, call in todo}
         together, start = [{}, {}], threading.Barrier(2)
@@ -379,13 +437,14 @@ def test_the_functions_are_replaced_once():
 def test_an_item_inside_an_item_is_refused_and_an_exception_ends_the_recording():
     with tempfile.TemporaryDirectory() as temp:
         package = small(temp)
-        with kinds.recording(*around(package)) as recorder:
-            raises(RuntimeError, lambda: build_item(package, "UsrOrder"))
+        known = readers(package)
+        with kinds.recording(*around(package), known.table) as recorder:
+            raises(RuntimeError, lambda: known.build_item(NodeId("UsrPkg", "Schemas", "UsrOrder"), [], "en-US", ""))
             (package / "descriptor.json").read_bytes()  # the outer one goes on
         assert recorder.files == {"packages/UsrPkg/descriptor.json"}
 
         def fails():
-            with kinds.recording(*around(package)):
+            with kinds.recording(*around(package), readers(package).table):
                 raise KeyboardInterrupt
 
         raises(KeyboardInterrupt, fails)
@@ -409,7 +468,7 @@ def test_a_page_in_a_flat_folder_of_packages():
         flat = Path(temp).resolve() / "flat"
         shutil.copytree(workspace / "packages", flat)
         page = next(path for path in sorted(flat.glob("pages_*/Schemas/*/*.js")))
-        with kinds.recording(*around(page.parents[2])) as recorder:
+        with kinds.recording(*around(page.parents[2]), readers(page.parents[2]).table) as recorder:
             list(flat.iterdir())
             (flat / "packages").is_dir()
         assert recorder.complete and recorder.absent == {"packages"} and ("", "*") in recorder.listed
@@ -435,12 +494,13 @@ def test_kinds_columns_and_stock_lookups():
         bound = kinds.CurrentKinds(workspace, workspace / "packages")
         assert bound.names()[:2] == ("sql", "data") and "object" in bound.names()
         script = sorted((workspace / "packages/sqlscripts_UsrPkg/SqlScripts").iterdir())[0]
+        known = readers(workspace / "packages/sqlscripts_UsrPkg")
         with patch.object(kinds, "Resolver", side_effect=kinds.Resolver) as made:  # the version picks the stock objects an edge can lead to
-            bound.build_item(NodeId("sqlscripts_UsrPkg", "SqlScripts", script.name), [], "en-US", "8.2.3")
-            bound.object_named("UsrOrder", "8.2.3")
+            known.build_item(NodeId("sqlscripts_UsrPkg", "SqlScripts", script.name), [], "en-US", "8.2.3")
+            known.object_named("UsrOrder", "8.2.3")
         assert [call.args[1] for call in made.call_args_list] == ["8.2.3", "8.2.3"]
         assert "ActivityPriority" in bound.stock_lookups("") and bound.stock_lookups("8.2.3")
-        columns = bound.own_columns("UsrOrder")
+        columns = known.own_columns("UsrOrder")
         assert {"Id", "CreatedOn"} < columns and any(name.startswith("Usr") for name in columns)
 
 

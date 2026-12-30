@@ -18,8 +18,11 @@ REQUIRED = ("UId", "Name")  # what every descriptor says, of a schema, a script 
 
 
 def identity_of(descriptor: dict) -> Identity:
+    """KeyError or ValueError for one that does not say what `REQUIRED` names."""
+    if not all(isinstance(descriptor[key], str) and descriptor[key] for key in REQUIRED):
+        raise ValueError(f"no text in one of {', '.join(REQUIRED)}")
     said = descriptor.get("Parent") or {}
-    parent = Reference(said.get("UId") or "", said.get("Name") or "")
+    parent = Reference(*(value if isinstance(value, str) else "" for value in (said.get("UId"), said.get("Name"))))
     return Identity(descriptor["UId"], descriptor["Name"], descriptor.get("ManagerName"), parent if parent.uid or parent.name else None, bool(descriptor.get("ExtendParent")))
 
 

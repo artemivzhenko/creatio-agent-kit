@@ -32,7 +32,6 @@
   },
   "bridge": {"module": "infrastructure.legacy.kinds", "package": "creatio_schemas"},
   "state_owners": {
-    "infrastructure.files.workspace:_CACHE": "whoever starts a refresh drops it: coordinator.refresh",
     "infrastructure.legacy.kinds:_HERE": "the bridge itself; it goes with the bridge, stage 2",
     "infrastructure.legacy.kinds:_HERE.recorder": "the bridge itself; it goes with the bridge, stage 2",
     "infrastructure.legacy.kinds:_installed": "the bridge itself; it goes with the bridge, stage 2"

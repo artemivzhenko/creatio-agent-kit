@@ -102,13 +102,13 @@ Inside `infrastructure` one adapter does not import another: `files`, `index` an
 ## The one temporary bridge
 
 The index cannot be separated completely in this stage. To describe a schema it calls the readers of objects, pages, rules and processes, and
-those move in stage 2. They also open the current tree's own workspace scan, which has its own cache.
+those move in stage 2. They look a schema up in the table the index made of the descriptors it read; the scan and the cache of the current tree are not used.
 
 So `application/ports` names what the index needs (`kinds`, and `build_item`, which gives an entry and its inputs), and one file, `infrastructure/legacy/kinds.py`, implements it
 with the current tree. Four conditions keep the bridge honest:
 
 - it is the only file in `crt_ep` that may import the current tree, and the architecture check enforces that;
-- the coordinator drops the old workspace cache together with its own, so that both see the same files;
+- it is given the schemas of the workspace and looks for none on the disk, so both sides see the same files at one moment;
 - **it returns the inputs of every result, not only the result** (below);
 - stage 2 takes one kind after the other out of this file. The choice of the kind and the look-ups move into the building of an entry (`application/index`); nothing else in the index changes.
 

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+
 CRLF = "\r\n"
 
 
@@ -80,3 +83,8 @@ def mask(text: str) -> str:
                 prev = ch
             i += 1
     return "".join(out)
+
+
+def digest(said) -> str:
+    """Of anything JSON can write; equal for equal values in equal order."""
+    return hashlib.blake2b(json.dumps(said, ensure_ascii=False).encode(errors="surrogatepass"), digest_size=16).hexdigest()

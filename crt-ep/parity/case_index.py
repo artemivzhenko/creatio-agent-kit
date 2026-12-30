@@ -17,7 +17,8 @@ from functools import partial
 from pathlib import Path
 
 from run import TREES, Case
-from workspaces import BROKEN_AT, break_files, fixture_workspace
+from shadow import without_itself
+from workspaces import BROKEN_AT, add_nameless, break_files, fixture_workspace, shapes_workspace
 
 TRAINING = TREES["current"].parents[4] / "training-ground"
 WS = Path("ws")
@@ -113,7 +114,7 @@ class Current:
 class New:
     """`crt_ep`, with the current tree behind the bridge."""
 
-    STORE, FORMAT = "crt-ep.sqlite", "7"
+    STORE, FORMAT = "crt-ep.sqlite", "8"
 
     def __init__(self):
         sys.modules["orjson"] = None
@@ -264,7 +265,8 @@ def types_of(path: Path) -> list[str]:
 
 def tables(tree, names=TABLES) -> list[dict]:
     """Every row in the order it was written, with all its columns but the time of the refresh, the format of the store, and what only the new side has:
-    the collection, the compared form of a name, and the declared types of a C# file. Each is held against the files or the name here."""
+    the collection, the compared form of a name, what an item was made from, and the declared types of a C# file. Each but the third, which has its own test, is
+    held against the files or the name here."""
     connection = sqlite3.connect(WS / ".creatio-index" / tree.STORE)
     rows = []
     for table in names:
@@ -283,6 +285,7 @@ def tables(tree, names=TABLES) -> list[dict]:
         items = {(row["package"], row["name"], row["collection"]) for row in rows if row["table"] == "nodes"}
         for row in rows:
             if row["table"] == "nodes":
+                assert json.loads(row.pop("made_from")) is not None, row
                 entry = json.loads(row["entry"])
                 assert {path.split("/")[0] for path in entry["files"]} - {"Resources"} == {row["collection"]}, row
                 if row["collection"] == "Files":
@@ -375,6 +378,45 @@ def broken(tree) -> dict:
     assert len(damaged) == 12
     return {"first refresh": [tree.index.index_workspace(WS)], "tables": tables(tree), "answers": answers(tree),
             "the broken ones": [tree.index.find_schema(WS, path.split("/")[2]) for path in damaged]}
+
+
+def by_one_rule(tree, rows: list[dict]) -> list[dict]:
+    """The folder `usrorder` holds the schema `UsrOrder`: for the current tree the item names another one, which is itself."""
+    if not isinstance(tree, Current):
+        return rows
+    entries = {(row["package"], row["name"]): json.loads(row["entry"]) for row in rows if row["table"] == "nodes"}
+    found = [without_itself(row, entries) if row["table"] in ("nodes", "refs") else row for row in rows]
+    tree.named[CASE] += sum(before != after for before, after in zip(rows, found))
+    return [row for row in found if row]
+
+
+def of_a_real_disk(tree) -> dict:
+    shapes_workspace(WS)
+    said = {"first refresh": [tree.index.index_workspace(WS)], "tables": by_one_rule(tree, tables(tree))}
+    return said | {"answers": [tree.index.find_schema(WS, name) for name in ("UsrShipment", "UsrInside", "UsrBare", "UsrMade", "UsrStates")]}
+
+
+def with_a_nameless_one(tree) -> dict:
+    """A schema arrives whose descriptor says no UId. The current tree ends the refresh there and keeps what it had. What is expected is that, and of `crt_ep` the
+    same rows beside those of the one item, which says what is missing."""
+    shapes_workspace(WS)
+    tree.index.index_workspace(WS)
+    add_nameless(WS, "UsrNoUId")
+    try:
+        tree.index.index_workspace(WS)
+        said = "refreshed"
+    except KeyError as error:
+        said = str(error)
+        tree.named["a descriptor without a UId ends the refresh"] += 1
+    rows = by_one_rule(tree, tables(tree))
+    if isinstance(tree, New):
+        own = [row for row in rows if row.get("node", row.get("name")) == "UsrNoUId"]
+        assert said == "refreshed" and {row["table"] for row in own} == {"nodes", "files"} and "missing UId" in json.loads(own[0]["entry"])["error"], (said, own)
+        rows = [row for row in rows if row not in own]
+        package = next(row for row in rows if row["table"] == "packages" and row["name"] == "UsrShapes")
+        package["unreadable"] -= 1
+        rows.sort(key=lambda row: (TABLES.index(row["table"]), row.get("package", row.get("name"))))  # the package was saved again, so it stands last
+    return {"tables": rows if isinstance(tree, New) else sorted(rows, key=lambda row: (TABLES.index(row["table"]), row.get("package", row.get("name"))))}
 
 
 def utf_16(tree) -> dict:
@@ -536,6 +578,8 @@ MENDED = {"the label of a mended file": 1, "the label of a mended file, in an an
 CASES = [
     index_case("index of the fixtures, twelve changes", partial(after_each_change, partial(fixture_workspace, WS)), {**MENDED, CASE: 11, "a renamed C# type told to the other packages": 1}),
     index_case("index of broken files", broken, {}),
+    index_case("index of the shapes of a real disk", of_a_real_disk, {CASE: 2}),
+    index_case("index beside a descriptor without a UId", with_a_nameless_one, {"a descriptor without a UId ends the refresh": 1, CASE: 2}),
     index_case("index of files in UTF-16", utf_16, {"UTF-16 is not cp1251": 2, "UTF-16 is an error": 2}),
     index_case("index with a project", with_a_project, {}),
     index_case("index of an object and a script of one name", with_one_name, {"a row of a script beside the object of its name": 10, "an answer about both": 3, "a lookup the script uses as well": 2}),

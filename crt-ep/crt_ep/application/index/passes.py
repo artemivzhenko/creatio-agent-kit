@@ -85,14 +85,15 @@ def _installed(parts: Parts, store: PassStore, installation: Installation, cultu
 def _on_site(parts: Parts, store: PassStore, site: Site, states: list[State], prefixes: set[str]) -> FromSite:
     """Every object of the index with the columns the workspace gives it, every schema name with its base UId."""
     at = parts.now().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    schemas = parts.files.identities()
+    table = parts.files.schemas(parts.files.look())
+    schemas, readers = list(table.values()), parts.kinds.over(table)
     # A layer that spells the name otherwise is the same object: the site knows it as the one that brings it does, else as the first layer.
     spelled = {folded(schema.name): schema.name for schema in reversed(schemas) if schema.manager == "EntitySchemaManager" and schema.uid.lower() == logical_uid(schema)}
     objects: dict[str, tuple[str, frozenset[str]]] = {}
     for state in states:
         for node, entry in state.entries.items():
             if entry.get("kind") == "object" and (name := spelled.setdefault(folded(node.name), node.name)) not in objects:
-                objects[name] = state.package, parts.kinds.own_columns(name)
+                objects[name] = state.package, readers.own_columns(name)
     prefixes = prefixes or shared_prefixes([schema.name for schema in schemas if schema.uid.lower() == logical_uid(schema)])
     culture = next((state.head["culture"] for state in states if state.head.get("culture")), "en-US")
     beyond = site.beyond(objects, {schema.name: logical_uid(schema) for schema in schemas}, prefixes, lambda name, key: store.platform_caption(name, key, culture))

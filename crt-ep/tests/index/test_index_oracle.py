@@ -677,7 +677,7 @@ def s16_page_attribute_rebound_and_base_page_changed(ctx: OracleContext) -> None
 def s17_two_page_scripts_both_listing_orders(ctx: OracleContext) -> None:
     """17. Two script files of one page give one attribute two columns, the folder listed in both orders.
 
-    Runs outside the thread pool because it temporarily wraps `Path.glob` process-wide.
+    Runs outside the thread pool because it changes what the bridge hears, for the whole process.
     """
     ws = ctx.clone()
     page_dir = ws / "packages" / "UsrBase" / "Schemas" / "UsrOrder_BasePage"

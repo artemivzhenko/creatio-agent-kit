@@ -9,7 +9,7 @@ search      what a person types: no case, several hits allowed   `matches`
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from .names import folded
@@ -56,8 +56,22 @@ def logical_uid(schema: Identity) -> str:
     return (schema.parent.uid if schema.replacing and schema.parent and schema.parent.uid else schema.uid).lower()
 
 
+def keys_of(schema: Identity) -> set[str]:
+    """What finds it: its name as names are compared, its UId and that of its base."""
+    return {folded(schema.name), schema.uid.lower(), logical_uid(schema)}
+
+
+def by_key(schemas: Mapping[str, Identity]) -> dict[str, list[str]]:
+    """{what finds a schema: the places of those it finds, in their order}: `matches` turned round, for many questions over all schemas."""
+    found: dict[str, list[str]] = {}
+    for place, schema in schemas.items():
+        for key in keys_of(schema):
+            found.setdefault(key, []).append(place)
+    return found
+
+
 def matches(schema: Identity, typed: str) -> bool:
-    return folded(typed) in (folded(schema.name), schema.uid.lower(), logical_uid(schema))
+    return folded(typed) in keys_of(schema)
 
 
 def resolve(wanted: str, schemas: Iterable[Identity], manager: str | None = None) -> list[str]:

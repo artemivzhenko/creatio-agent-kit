@@ -7,7 +7,7 @@ from pathlib import Path
 from crt_ep.domain.schema import constants
 from crt_ep.domain.schema.captions import Captions, Culture, captions_in, caption_of, missing, remove, remove_prefix, rename_prefix, set_text
 from crt_ep.domain.schema.diff import SchemaDiff
-from crt_ep.domain.schema.identity import Identity, NodeId, Reference, is_uid, key_of, logical_uid, matches, resolve, with_descendants
+from crt_ep.domain.schema.identity import Identity, NodeId, Reference, by_key, is_uid, key_of, logical_uid, matches, resolve, with_descendants
 from crt_ep.domain.schema.model import Schema, effective, identity_of, set_caption, set_value
 from crt_ep.domain.schema.names import check_name, folded, is_name
 from crt_ep.domain.schema.rules import Problem, check_identity, check_uid_unchanged, errors, is_at_least, is_known_type, repeated, without_caption
@@ -92,6 +92,26 @@ def test_a_parent_that_says_half_of_itself():
                                       ({"UId": BASE}, Reference(BASE, ""), BASE)):
         found = identity_of(says | {"Parent": parent})
         assert (found.parent, logical_uid(found)) == (expected, logical), parent
+
+
+def test_a_descriptor_that_says_nobody():
+    says = {"UId": BASE, "Name": "UsrOrder"}
+    for key in says:
+        for bad in ({k: v for k, v in says.items() if k != key}, says | {key: None}, says | {key: ""}, says | {key: 7}):
+            try:
+                identity_of(bad)
+                raise AssertionError(bad)
+            except (KeyError, ValueError):
+                pass
+
+
+def test_the_table_of_what_finds_a_schema_is_the_rule_turned_round():
+    schemas = {"UsrA/Schemas/UsrOrder": Identity(BASE.upper(), "UsrOrder"), "UsrB/Schemas/x": Identity(LAYER, "USRORDER", None, Reference(BASE, "UsrOrder"), True),
+               "UsrB/Schemas/UsrOther": Identity(OTHER, "UsrOther", None, Reference(BASE, "UsrOrder"))}
+    found = by_key(schemas)
+    for typed in ("usrorder", "usrother", "usrnone", BASE, LAYER, OTHER):
+        assert found.get(typed, []) == [place for place, schema in schemas.items() if matches(schema, typed)], typed
+    assert found["usrorder"] == ["UsrA/Schemas/UsrOrder", "UsrB/Schemas/x"] == found[BASE]
 
 
 def test_the_key_of_an_item():

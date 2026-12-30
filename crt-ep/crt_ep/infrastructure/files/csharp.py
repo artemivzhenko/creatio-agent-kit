@@ -9,14 +9,6 @@ from crt_ep.domain.csharp.outline import Outline, outline
 from .files import UnreadableFile, read_text
 
 
-def csharp_files(package: Path | str) -> list[Path]:
-    """The plain C# files of a package: Files/cs and anything else under Files that is not build output."""
-    files = Path(package) / "Files"
-    if not files.is_dir():
-        return []
-    return sorted(p for p in files.rglob("*.cs") if not any(part.lower() in ("bin", "obj") for part in p.relative_to(files).parts))
-
-
 def read_outline(path: Path | str) -> Outline:
     path = Path(path)
     text = read_text(path).text

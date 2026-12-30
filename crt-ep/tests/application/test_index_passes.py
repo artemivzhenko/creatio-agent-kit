@@ -20,8 +20,18 @@ class Around:
     def __init__(self):
         self.said, self.captions_there, self.saved, self.wanted, self.fails = {}, 0, [], None, None
 
-    def identities(self):
-        return SCHEMAS
+    schemas_there = SCHEMAS
+
+    def look(self):
+        return "the look"
+
+    def schemas(self, look):
+        assert look == "the look"
+        return {f"UsrPkg/Schemas/{number}": schema for number, schema in enumerate(self.schemas_there)}
+
+    def over(self, schemas):
+        assert list(schemas.values()) == self.schemas_there
+        return self
 
     def own_columns(self, name):
         return frozenset({f"{name}Column"})
@@ -88,7 +98,7 @@ def test_the_site_is_asked_in_the_spelling_of_the_one_that_brings_the_object():
     schemas = [Identity("U5", "usrorder", "EntitySchemaManager", base, True), Identity("U6", "CRTACCOUNT", "EntitySchemaManager", far, True), Identity("U7", "UsrORDER", "ClientUnitSchemaManager"),
                Identity("U1", "UsrOrder", "EntitySchemaManager"), Identity("U4", "USRORDER", "EntitySchemaManager"), Identity("U8", "CrtAccount", "EntitySchemaManager", far, True)]
     states = [State(package, {}, {NodeId(package, "Schemas", name): {"kind": "object"} for name in names}) for package, names in (("UsrA", ("usrorder", "CRTACCOUNT")), ("UsrB", ("UsrOrder", "CrtAccount")))]
-    with patch.object(around, "identities", lambda: schemas), patch.object(passes, "refresh", return_value=Refreshed(states, states, around)):
+    with patch.object(around, "schemas_there", schemas), patch.object(passes, "refresh", return_value=Refreshed(states, states, around)):
         passes.index(Parts(around, around, around, lambda: datetime(2026, 1, 1, tzinfo=timezone.utc)), around, site=around)
     assert around.wanted[0] == {"UsrOrder": ("UsrA", frozenset({"UsrOrderColumn"})), "CRTACCOUNT": ("UsrA", frozenset({"CRTACCOUNTColumn"}))}
 
