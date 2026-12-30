@@ -12,6 +12,7 @@ and **words** about it. The SQL script is the finished example. What a script ca
 | repository | `scripts(package)` returns `FileRepository(package, read_script, stored_script)` | `FileRepository(package, read_entity, stored_entity)`; a kind that is a `Schema` and nothing more binds `suffix` with `partial` on `read_schema` and `stored_schema` |
 | use case | `application/sqlscript/change.py` | `application/object/change.py` |
 | words | `interfaces/text/sqlscript.py` | `interfaces/text/object.py` |
+| door | one `Action` per command in `interfaces/actions.py` | the same; `interfaces/cli` and `interfaces/mcp` build from that table |
 
 ## The steps
 
@@ -133,6 +134,34 @@ Nothing here needs one yet. The first kind whose parent lies in another package 
 A small table is Python data in the domain, as the data types in `domain/schema/constants.py`. A large one, such as the stock objects, stays a file that `infrastructure` reads and hands in.
 A caption that stands in two places is changed by one function: `set_caption(schema, text, cultures)` writes the resource string and, for en-US, the descriptor.
 A new schema has no culture yet: name one, or it is a `ValueError`.
+
+## The door
+
+Both doors — the command line (`interfaces/cli`) and the MCP server (`interfaces/mcp`) — are built from one table in `interfaces/actions.py`.
+A new capability is one `Action(name, tool, verb, source, description, answer)` in its context; neither door gets code of its own for it.
+
+- **Arguments** of `answer(call, cut, ...)` are `str`, `int` or `bool`. One without a default is required and is a `str`. The first argument is positional on the command line, the others are `--options`; the server merges arguments per `tool` and dispatches on `action=<verb>`.
+- **Hints and caps** come from the door through `call` and `cut` (`crt_ep.interfaces.text`). A hint is written once (`call("package", f"{folder!r}, kind='error'")` with `/` in paths, `call(None, "limit=0")`), so the command line prints a command runnable in bash, PowerShell and `cmd` (`crt-ep index package --kind error ...`, `--limit 0`) and the server prints a tool call (`describe("package", ..., kind='error')`, `limit=0`). The action name passed to `render(action, lines, cut)` must be `Action.name`. Server character caps live in `CAPS` in `interfaces/mcp/__main__.py` (any action not listed uses `DEFAULT_CAP`, 6,000 characters, with the full lines in a `details:` file). No name of a command or tool of the current tree belongs in `crt_ep` outside `infrastructure/legacy/`.
+- **Three states of an answer.** An answer that met something unreadable or unseen says so in its first line (`text.stale`) and never states absence (`"none"`, `"nothing"`, `"no schema named"`) below it.
+- **Contexts are independent.** One context failing to build (for example, no knowledge base) leaves that context out with one message from the door; the other contexts still run. A bridged context is always offered at start and answers with an error naming what is missing when called without the current library.
+- **Bridged actions.** While an action still reads through the legacy bridge, its `source` is `"bridged"`, its body imports the bridged module lazily (so starting either door loads nothing of the current tree), and its server tool is listed in `BRIDGED` in `tests/interfaces/test_nothing_old.py`. `BRIDGED` and the server instructions name whole tools today and become `(tool, verb)` pairs with the first kind that moves off the bridge. Extend `tests/interfaces/test_doors.py` (parity between CLI and MCP, plus runnable hints for both doors) and `BRIDGED` for every new action.
+
+Example — `find` from the `index` context (`interfaces/actions.py`, `interfaces/index.py`, `interfaces/text/index.py`):
+
+```python
+def _index_door():
+    from crt_ep.interfaces import index  # bridged: loaded on the first call, not at start
+    return index
+
+def find_schema(call: Call, cut: Cut, path: str, schema: str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
+    return _index_door().find_schema(path, schema, limit=limit, offset=offset, call=call, cut=cut)
+
+Action("find", "find", "schema", "bridged",
+       "where a schema lives and what touches it: package, kind, files, bindings, what it depends on and who uses it",
+       find_schema)
+```
+
+In `interfaces/text/index.py`, `whereabouts(..., call)` passes `call` (with no default) to `page` (which formats `next:` and `limit=0` with `call(None, ...)`) and `_skipped_line` (which formats the unreadable-items hint with `call("package", f"{folder!r}, kind='error'")`), and `render("find", lines, cut)` from `crt_ep.interfaces.text` hands the finished text to the door's `cut`.
 
 ## Its tests
 

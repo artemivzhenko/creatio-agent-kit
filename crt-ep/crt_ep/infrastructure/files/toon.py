@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from crt_ep.shared.errors import UnreadableFile
 from crt_ep.shared.toon import ToonError, read_blocks
-
-from .files import UnreadableFile
 
 
 def read_file(path: Path | str) -> list[list[list[str]]]:

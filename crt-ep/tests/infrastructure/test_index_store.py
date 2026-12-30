@@ -78,7 +78,7 @@ def test_a_package_comes_back_as_it_was_saved():
             assert found.files("UsrPkg") == {node: entry["files"] for node, entry in ENTRIES.items()}
         assert rows(path, "select name, version, depends_on, culture, cultures, refreshed_at, unreadable from packages") == [
             ("UsrPkg", "1.0", '["UsrBase"]', "en-US", '{"en-US": 2}', "2026-12-27T00:00:00", 1)]
-        assert rows(path, "select json_extract(head, '$.store') from packages") == [("10",)]
+        assert rows(path, "select json_extract(head, '$.store') from packages") == [("11",)]
         assert [(name, in_entry, made_from and json.loads(made_from)) for name, in_entry, made_from in rows(path, "select name, entry like '%made_from%', made_from from nodes order by rowid")] == [
             ("UsrBroken", 0, None), ("UsrOrder", 0, ENTRIES[ORDER]["made_from"]), ("Data/UsrStates", 0, None)]  # what is in it is not for the store to know
         assert rows(path, "select name, kind, parent, uid from nodes order by rowid") == [("UsrBroken", "?", None, None), ("UsrOrder", "object", "BaseEntity", "u1"), ("Data/UsrStates", "data", "UsrStatus", None)]
@@ -227,12 +227,12 @@ def test_an_older_store_and_no_store():
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / "none.sqlite"
         with opened(path) as found:
-            assert (found.formats(), found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ((None, "10"), {}, {}, None) and not path.exists()
+            assert (found.formats(), found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ((None, "11"), {}, {}, None) and not path.exists()
         path = stored(temp)
         with opened(path) as found:
-            assert found.formats() == ("10", "10") and found.reset == ""
+            assert found.formats() == ("11", "11") and found.reset == ""
         connection = sqlite3.connect(path)
-        connection.execute("update packages set head = replace(head, '\"store\": \"10\"', '\"store\": \"3\"')")
+        connection.execute("update packages set head = replace(head, '\"store\": \"11\"', '\"store\": \"3\"')")
         connection.commit()
         connection.close()
         with opened(path) as found:
@@ -332,9 +332,9 @@ def an_older_store_becomes_a_new_one(number, make):
         make(path)
         for at in (path, new):
             with opened(at) as found:
-                assert found.head("UsrPkg") == {} and found.formats() == ((number if at == path else None), "10")
+                assert found.head("UsrPkg") == {} and found.formats() == ((number if at == path else None), "11")
                 found.save("UsrPkg", HEAD, ENTRIES | {SCRIPT: SQL})
-                assert found.entries("UsrPkg") == ENTRIES | {SCRIPT: SQL} and found.formats() == ("10", "10")
+                assert found.entries("UsrPkg") == ENTRIES | {SCRIPT: SQL} and found.formats() == ("11", "11")
         assert everything(path) == everything(new)  # the columns, every index, the rows: the package that is gone is gone here too
         with opened(path) as found:  # the disk could not give these back
             assert found.platform() == ({"platform_version": "8.3.2"}, 1) and found.platform_caption("UsrBase", "Caption", "en-US") == "Base" and [hit.schema.package for hit in found.on_sites("UsrFar")] == ["UsrFarPkg"]
@@ -424,7 +424,7 @@ def test_a_store_that_is_locked_or_empty_is_not_thrown_away():
         empty = Path(temp) / "empty.sqlite"
         empty.write_bytes(b"")
         with opened(empty) as found:
-            assert found.head("UsrPkg") == {} and found.formats() == (None, "10") and found.reset == "" and empty.is_file()
+            assert found.head("UsrPkg") == {} and found.formats() == (None, "11") and found.reset == "" and empty.is_file()
             with found.reading():
                 assert found.head("UsrPkg") == {}  # no tables yet: that is an answer
 
@@ -628,7 +628,7 @@ def test_what_a_site_brought():
 def test_the_size_of_a_store():
     with tempfile.TemporaryDirectory() as temp, opened(stored(temp)) as found:
         size = found.statistics()
-        assert (size.format, size.own_format, size.fts5, size.platform, size.packages) == ("10", "10", store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
+        assert (size.format, size.own_format, size.fts5, size.platform, size.packages) == ("11", "11", store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
         assert size.kilobytes > 1 and size.rows == {"packages": 1, "nodes": 3, "files": 3, "edges": 1, "refs": 2, "captions": 4, "platform_captions": 0, "site_columns": 0, "site_schemas": 0}
 
 

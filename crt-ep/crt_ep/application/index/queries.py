@@ -11,10 +11,7 @@ from crt_ep.application.ports.kinds import Kinds
 from crt_ep.application.ports.store import Binding, Dependent, Entry, Facts, Head, ObjectFact, Referrer, SiteHit
 from crt_ep.domain.schema.identity import NodeId
 from crt_ep.domain.schema.names import folded
-
-
-class QueryError(ValueError):
-    """A question that cannot be answered as it is asked."""
+from crt_ep.shared.errors import QueryError
 
 
 # ---------- one schema ----------

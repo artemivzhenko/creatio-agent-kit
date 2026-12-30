@@ -22,7 +22,7 @@ OLD = ROOT.parent / "creatio-knowledge-base"
 OLD_SOURCES = [path for path in OLD.rglob("*.py") if ".venv" not in path.parts]
 OLD_NAMES = {path.parent.name if path.stem == "__init__" else path.stem for path in OLD_SOURCES} - set(sys.stdlib_module_names) - {"__main__"}
 
-BRIDGED = []  # tools that still read through the old library; the list only shrinks, and it is empty when stage 2 ends
+BRIDGED = ["index_workspace", "find", "describe"]  # tools that still read through the old library; the list only shrinks, and it is empty when stage 2 ends
 GIVEN = {"query": "event", "recipe_id": "tools/objects", "symbol": "EntitySchemaQuery", "id": "P-A4"}
 
 WATCHER = """
@@ -46,11 +46,14 @@ real = actions.contexts
 def planted(call, cut):
     BODY
     return "done"
-actions.contexts = lambda: real() | {"planted": [actions.Action("planted", "planted", "run", "SOURCE", "planted", planted)]}
+actions.contexts = lambda skipped=None: real(skipped) | {"planted": [actions.Action("planted", "planted", "run", "SOURCE", "planted", planted)]}
+"""
+START_PLANT = """
+BODY
 """
 
 
-def found(plant="", source="platform", bridged=()):
+def found(plant="", source="platform", bridged=BRIDGED, at_start=""):
     """What of the old tree the server used, a line each, after every action of every tool that is not in `bridged`; also an action that failed."""
     from mcp import Client
     from mcp.client.stdio import StdioServerParameters
@@ -71,7 +74,9 @@ def found(plant="", source="platform", bridged=()):
     with tempfile.TemporaryDirectory() as temp:
         report, work = Path(temp) / "report.json", Path(temp) / "work"
         work.mkdir()
-        text = f"REPORT = {str(report)!r}\n{WATCHER}" + (PLANT.replace("BODY", plant).replace("SOURCE", source) if plant else "")
+        text = (f"REPORT = {str(report)!r}\n{WATCHER}"
+                + (PLANT.replace("BODY", plant).replace("SOURCE", source) if plant else "")
+                + (START_PLANT.replace("BODY", at_start) if at_start else ""))
         (Path(temp) / "sitecustomize.py").write_text(text, encoding="utf-8")
         asyncio.run(call_all(StdioServerParameters(command=sys.executable, args=["-m", "crt_ep.interfaces.mcp"], cwd=work, env={"PYTHONPATH": os.pathsep.join([temp, str(ROOT)])})))
         seen = json.loads(report.read_text(encoding="utf-8"))
@@ -113,7 +118,9 @@ def test_a_planted_tool_is_found():
     assert lines == ["opened families.py", "opened pyproject.toml"], lines
     lines = found(f"open({str(tools / 'creatio_schemas/jsrun/harness.js')!r}).close()")  # a script of the old library has the suffix of a recipe
     assert lines == ["opened harness.js"], lines
-    assert not found(old_import, "bridged", ["planted"])  # allowed by its name, and then it is not called here
+    assert not found(old_import, "bridged", [*BRIDGED, "planted"])  # allowed by its name, and then it is not called here
+    lines = found(at_start="from crt_ep.interfaces import index", bridged=BRIDGED)  # the start alone loads the bridge: still fails
+    assert "loaded creatio_schemas" in lines and any(line.startswith("on the path:") for line in lines), lines
 
 
 if __name__ == "__main__":

@@ -5,8 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from crt_ep.domain.csharp.outline import Outline, outline
+from crt_ep.shared.errors import UnreadableFile
 
-from .files import UnreadableFile, read_text
+from .files import read_text
 
 
 def read_outline(path: Path | str) -> Outline:

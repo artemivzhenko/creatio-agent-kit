@@ -3,8 +3,8 @@ from pathlib import Path
 
 from crt_ep.domain.csharp.outline import find, member, members, operations, outline
 from crt_ep.infrastructure.files.csharp import read_outline
-from crt_ep.infrastructure.files.files import UnreadableFile
 from crt_ep.interfaces.text.csharp import describe, describe_unreadable, summary, summary_of_unreadable
+from crt_ep.shared.errors import UnreadableFile
 
 PACKAGE = Path(__file__).resolve().parents[3] / "creatio-knowledge-base/no-code/tools/describe/tests/fixtures/UsrPkg"
 

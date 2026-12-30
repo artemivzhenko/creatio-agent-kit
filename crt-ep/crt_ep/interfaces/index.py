@@ -1,4 +1,4 @@
-"""The index put together: one call is one refresh and one answer. It reads the schemas through the bridge, so no action of the server uses it yet."""
+"""The index put together: one call is one refresh and one answer. The actions of the index context import it lazily so the doors load nothing old at start."""
 
 from __future__ import annotations
 
@@ -17,11 +17,12 @@ from crt_ep.infrastructure.index.store import INDEX_DIR, STORE_NAME, SqliteStore
 from crt_ep.infrastructure.legacy.kinds import CurrentKinds, site_rows
 from crt_ep.infrastructure.site.installation import Installation, platform_version
 from crt_ep.infrastructure.site.site_pass import SiteBeyond
+from crt_ep.interfaces.text import DEFAULT_LIMIT, Call, Cut, default_call, render, uncut
 from crt_ep.interfaces.text import index as text
-from crt_ep.interfaces.text.index import DEFAULT_LIMIT
 
 
-def index_workspace(path: Path | str, rebuild: bool = False, stats: bool = False, env: str | None = None, project: str | None = None, db: Path | None = None) -> str:
+def index_workspace(path: Path | str, rebuild: bool = False, stats: bool = False, env: str | None = None, project: str | None = None, db: Path | None = None,
+                    call: Call = default_call, cut: Cut = uncut) -> str:
     """Refresh every package under `path`; a line for each with what changed. `stats` adds the size of the store. `env`, a clio environment: then what the
     site has beyond the workspace, read-only. `project`, a project.json: its platform version picks the stock objects. `db`: another file for the store."""
     parts, settings = _parts(Path(path), db)
@@ -30,37 +31,37 @@ def index_workspace(path: Path | str, rebuild: bool = False, stats: bool = False
     try:
         said = passes.index(parts, parts.store, rebuild=rebuild, platform=version or None, installation=Installation(installed, _text) if installed else None,
                             site=SiteBeyond(env, site_rows) if env else None, prefixes=set(settings.get("prefixes") or ()), stats=stats)
-        return "\n".join(text.indexed(said, parts.store.place, parts.store.log) + (text.statistics(said.statistics, parts.store.place) if stats else []))
+        return render("index", text.indexed(said, parts.store.place, parts.store.log, call) + (text.statistics(said.statistics, parts.store.place, call) if stats else []), cut)
     finally:
         parts.store.close()
 
 
-def find_schema(path: Path | str, name: str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
+def find_schema(path: Path | str, name: str, limit: int = DEFAULT_LIMIT, offset: int = 0, call: Call = default_call, cut: Cut = uncut) -> str:
     """Where a schema lives and what touches it: package, kind, files, what it refers to, who refers to it, its data bindings."""
-    text.cut([], limit, offset=offset)
+    text.page([], call, limit, offset=offset)
     with refreshed(path) as (parts, done, places):
-        return _answer(done, text.whereabouts(name, queries.find_schema(done.store, parts.files, name), places, limit, offset))
+        return _answer("find", done, text.whereabouts(name, queries.find_schema(done.store, parts.files, name), places, limit, offset, call, incomplete=bool(done.unseen or done.unread)), cut)
 
 
-def lookups(path: Path | str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
+def lookups(path: Path | str, limit: int = DEFAULT_LIMIT, offset: int = 0, call: Call = default_call, cut: Cut = uncut) -> str:
     """Every lookup of the workspace with package, caption, own columns, data bindings and how many items refer to it."""
-    text.cut([], limit, offset=offset)
+    text.page([], call, limit, offset=offset)
     with refreshed(path) as (parts, done, places):
-        return _answer(done, text.lookups(queries.lookups(done.store, parts.kinds, [state.head for state in done.states]), places, limit, offset))
+        return _answer("lookups", done, text.lookups(queries.lookups(done.store, parts.kinds, [state.head for state in done.states]), places, limit, offset, call), cut)
 
 
-def find_text(path: Path | str, pattern: str, kind: str = "", context: int = 0, limit: int = DEFAULT_LIMIT) -> str:
+def find_text(path: Path | str, pattern: str, kind: str = "", context: int = 0, limit: int = DEFAULT_LIMIT, call: Call = default_call, cut: Cut = uncut) -> str:
     """A regex over the lines of every indexed file: `<Package>/<Item> (<kind>) <line>: <text>`."""
     wanted = queries.searched(pattern, context)
-    text.cut([], limit)
+    text.page([], call, limit)
     with refreshed(path) as (parts, done, places):
-        return _answer(done, text.hits(pattern, queries.find_text(done.store, parts.files, wanted, kind, context), places, kind, limit))
+        return _answer("find-text", done, text.hits(pattern, queries.find_text(done.store, parts.files, wanted, kind, context), places, kind, limit, call, incomplete=bool(done.unseen or done.unread)), cut)
 
 
-def package_lines(path: Path | str, kind: str = "") -> str:
+def package_lines(path: Path | str, kind: str = "", call: Call = default_call, cut: Cut = uncut) -> str:
     """One line per item of every package under `path`: kind, name, caption, summary. `kind="error"` lists only the unreadable ones."""
     with refreshed(path) as (parts, done, places):
-        return _answer(done, [line for package in places for line in text.package(done.store.entries(package), kind)])
+        return _answer("package", done, [line for package in places for line in text.package(done.store.entries(package), kind)], cut)
 
 
 @contextmanager
@@ -90,5 +91,5 @@ def _text(path: Path) -> str:
     return read_text(path).text
 
 
-def _answer(done: Refreshed, lines: list[str]) -> str:
-    return "\n".join([*text.stale(done), *lines])
+def _answer(action: str, done: Refreshed, lines: list[str], cut: Cut = uncut) -> str:
+    return render(action, [*text.stale(done), *lines], cut)

@@ -43,7 +43,7 @@ from crt_ep.application.ports.store import Entry
 from crt_ep.domain.schema.identity import NodeId, key_of
 from crt_ep.domain.schema.names import folded
 
-STORE_FORMAT = "10"  # a new table, column, entry key or head key bumps it, and a change of `folded`: every package is made anew
+STORE_FORMAT = "11"  # a new table, column, entry key or head key bumps it, a change of `folded`, or of what an entry means while `INDEX_FORMAT` is that of the current tree: every package is made anew
 # Another format drops the tables of the packages, which the disk gives back, and every index. The tables of the passes keep their rows and their shape: a
 # change of one is a step of its own.
 OF_ITEMS = ("nodes", "files", "edges", "refs", "captions")

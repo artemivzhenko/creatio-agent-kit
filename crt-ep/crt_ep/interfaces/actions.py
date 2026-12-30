@@ -9,8 +9,8 @@ from pathlib import Path
 from crt_ep.application.knowledge import queries
 from crt_ep.application.knowledge.queries import KnowledgeBase
 from crt_ep.infrastructure.knowledge.folder import Folder, default_root
+from crt_ep.interfaces.text import DEFAULT_LIMIT, Call, Cut
 from crt_ep.interfaces.text import knowledge as text
-from crt_ep.interfaces.text.knowledge import Call, Cut
 
 
 @dataclass(frozen=True)
@@ -27,12 +27,73 @@ class Action:
         return list(signature(self.answer).parameters.values())[2:]
 
 
-def contexts() -> dict[str, list[Action]]:
-    """The actions by context. The knowledge base is the folder in CREATIO_KB_ROOT, or the one beside this package."""
+def _build_knowledge() -> list[Action]:
     root = Path(os.environ.get("CREATIO_KB_ROOT") or default_root()).expanduser().resolve()
     if not (root / "code").is_dir():
-        raise SystemExit(f"No knowledge base at {root}: set CREATIO_KB_ROOT to the folder that holds code/ and no-code/.")
-    return {"knowledge": _knowledge(KnowledgeBase(Folder(root)))}
+        raise FileNotFoundError(f"No knowledge base at {root}: set CREATIO_KB_ROOT to the folder that holds code/ and no-code/.")
+    return _knowledge(KnowledgeBase(Folder(root)))
+
+
+def _index_door():
+    from crt_ep.interfaces import index  # bridged: loaded on the first call, not at start
+    return index
+
+
+def _index() -> list[Action]:
+    def refresh(call: Call, cut: Cut, path: str, rebuild: bool = False, stats: bool = False, env: str = "", project: str = "") -> str:
+        return _index_door().index_workspace(path, rebuild=rebuild, stats=stats, env=env or None, project=project or None, call=call, cut=cut)
+
+    def find_schema(call: Call, cut: Cut, path: str, schema: str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
+        return _index_door().find_schema(path, schema, limit=limit, offset=offset, call=call, cut=cut)
+
+    def find_text(call: Call, cut: Cut, path: str, pattern: str, kind: str = "", context: int = 0, limit: int = DEFAULT_LIMIT) -> str:
+        return _index_door().find_text(path, pattern, kind=kind, context=context, limit=limit, call=call, cut=cut)
+
+    def lookups(call: Call, cut: Cut, path: str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
+        return _index_door().lookups(path, limit=limit, offset=offset, call=call, cut=cut)
+
+    def package(call: Call, cut: Cut, package: str, kind: str = "") -> str:
+        return _index_door().package_lines(package, kind=kind, call=call, cut=cut)
+
+    return [
+        Action("index", "index_workspace", "refresh", "bridged",
+               "build or refresh the package index of a workspace or package; `rebuild` starts anew, `stats` adds the store's size and rows, `env` adds the site's extra columns and schemas, `project` picks the platform version",
+               refresh),
+        Action("find", "find", "schema", "bridged",
+               "where a schema lives and what touches it: package, kind, files, bindings, what it depends on and who uses it",
+               find_schema),
+        Action("find-text", "find", "text", "bridged",
+               "a regex over the lines of every indexed file; `kind` keeps one kind (or `resource` for resource XML), `context` adds lines around each hit",
+               find_text),
+        Action("lookups", "find", "lookups", "bridged",
+               "every lookup object of a workspace or package: parent chain, own columns, data bindings and users",
+               lookups),
+        Action("package", "describe", "package", "bridged",
+               "one line per schema of a package or workspace: kind, name, caption, summary; `kind='error'` lists the unreadable ones",
+               package),
+    ]
+
+
+_BUILDERS: tuple[tuple[str, Callable[[], list[Action]]], ...] = (
+    ("knowledge", _build_knowledge),
+    ("index", _index),
+)
+
+
+def contexts(skipped: list[str] | None = None) -> dict[str, list[Action]]:
+    """The actions by context. A context that cannot be built is left out and its reason appended to `skipped`; with none at all the program ends."""
+    offered: dict[str, list[Action]] = {}
+    reasons: list[str] = []
+    for name, build in _BUILDERS:
+        try:
+            offered[name] = build()
+        except Exception as error:  # one missing context must not stop the others
+            reasons.append(f"{name}: {error}")
+    if not offered:
+        raise SystemExit("\n".join(reasons))
+    if skipped is not None:
+        skipped.extend(reasons)
+    return offered
 
 
 def run(action: Action, arguments: dict, call: Call, cut: Cut) -> tuple[str, bool]:

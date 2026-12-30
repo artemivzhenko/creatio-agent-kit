@@ -76,7 +76,7 @@ def check(folder: Path, config: dict) -> tuple[list[str], list[str]]:
             continue
         allowed = {(package, folder) for package, folder in outside if use.target.split(".")[0] == package and _is_under(use.source, folder)}
         imported |= allowed
-        problems = [_foreign(use, root, config["bridge"], bool(allowed)), _past_the_imports(use), _star(use), _computed(use, modules, names), _out_of_the_bridge(use, modules, names, root, config["bridge"]),
+        problems = [_foreign(use, root, config["bridge"], bool(allowed)), _past_the_imports(use, root, config["bridge"]), _star(use), _computed(use, modules, names), _out_of_the_bridge(use, modules, names, root, config["bridge"]),
                     _passed_on(use, graph.origins(use.target, modules, names), root, config["outside"])]
         targets = _targets(use, modules, names)
         for module, _ in targets:
@@ -210,7 +210,9 @@ def _computed(use: Use, modules: dict[str, Module], names: dict[str, Names]) -> 
     return "an import of a computed name, or an import function under another name: the check cannot follow it" if taken or use.how == "computed" else None
 
 
-def _past_the_imports(use: Use) -> str | None:
+def _past_the_imports(use: Use, root: str, bridge: dict[str, str]) -> str | None:
+    if use.source == f"{root}.{bridge['module']}" and use.target == "sys.path.append":
+        return None
     return next((problem for name, problem in PAST_THE_IMPORTS.items() if _is_under(use.target, name)), None)
 
 

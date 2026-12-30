@@ -20,7 +20,11 @@ QUOTED_OR_OPEN = re.compile(r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|<(\w+)>""")
 def main(argv: list[str] | None = None, program: str = "crt-ep") -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
-    given = vars(_parser(program).parse_args(argv))
+    skipped: list[str] = []
+    parser = _parser(program, skipped)
+    if skipped:
+        print("\n".join(skipped), file=sys.stderr, flush=True)
+    given = vars(parser.parse_args(argv))
     answer, failed = run(given["action"], given, given["call"], _whole)
     stream = sys.stderr if failed else sys.stdout
     try:
@@ -33,10 +37,10 @@ def main(argv: list[str] | None = None, program: str = "crt-ep") -> int:
     return int(failed)
 
 
-def _parser(program: str) -> argparse.ArgumentParser:
+def _parser(program: str, skipped: list[str] | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=program, description="The engineering platform for Creatio.")
     groups = parser.add_subparsers(metavar="context", required=True)
-    for context, actions in contexts().items():
+    for context, actions in contexts(skipped).items():
         commands = groups.add_parser(context, help=", ".join(action.name for action in actions)).add_subparsers(metavar="command", required=True)
         call = partial(_call, f"{program} {context}", {action.name: action for action in actions})
         for action in actions:
@@ -47,6 +51,8 @@ def _parser(program: str) -> argparse.ArgumentParser:
                     command.add_argument(argument.name, type=argument.annotation, default=argument.default, nargs=None if argument.default is argument.empty else "?")
                 elif argument.annotation is bool:
                     command.add_argument(f"--{argument.name}", action="store_true")
+                elif argument.default is argument.empty:
+                    command.add_argument(f"--{argument.name}", type=argument.annotation, required=True)
                 else:
                     command.add_argument(f"--{argument.name}", type=argument.annotation, default=argument.default)
     return parser
@@ -70,7 +76,7 @@ def _word(value: ast.expr) -> str:
     if isinstance(value, ast.Name):
         return f"<{value.id}>"
     word = str(value.value)
-    if re.fullmatch(r"[\w./-]+", word):
+    if re.fullmatch(r"[\w./:-]+", word):
         return word
     return shlex.quote(word) if re.search(r'["$`\\%!]', word) else f'"{word}"'
 

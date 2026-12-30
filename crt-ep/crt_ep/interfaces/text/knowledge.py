@@ -1,18 +1,10 @@
 """Knowledge answers."""
 
 import json
-from collections.abc import Callable
 
 from crt_ep.application.knowledge.queries import PAGE_SIZE, Fact, Facts, Guide, Overview, Page, Selection
 from crt_ep.application.knowledge.recipes import Recipe
-
-# call(action, None) gives the action name alone for use in prose, call(None, args) the arguments alone.
-Call = Callable[[str | None, str | None], str]
-Cut = Callable[[str, str], str]
-
-
-def _uncut(action: str, text: str) -> str:
-    return text
+from crt_ep.interfaces.text import Call, Cut, uncut as _uncut
 
 
 def overview(base: Overview, call: Call) -> str:

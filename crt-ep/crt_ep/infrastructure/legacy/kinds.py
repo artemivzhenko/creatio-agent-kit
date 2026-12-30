@@ -10,14 +10,30 @@ these only `Path.stat`, for the size of an item's own files. `tests/infrastructu
 
 from __future__ import annotations
 
+import importlib.util
 import io
+import json
 import os
+import sys
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 from types import MappingProxyType
+
+_TOOLS = Path(__file__).resolve().parents[4] / "creatio-knowledge-base" / "no-code" / "tools"
+
+
+def _ensure_legacy_path(tools: Path = _TOOLS) -> None:
+    if importlib.util.find_spec("creatio_schemas") is not None:
+        return
+    if not (tools / "creatio_schemas").is_dir():
+        raise FileNotFoundError(f"legacy bridge needs creatio-knowledge-base/no-code/tools at {tools}")
+    sys.path.append(str(tools))
+
+
+_ensure_legacy_path()
 
 from creatio_schemas import environment as old_environment
 from creatio_schemas import files as old_files
@@ -91,6 +107,8 @@ def _item(package: Path, node: NodeId, files: Iterable[str], culture: str, platf
     try:
         item = _opened(package, node)
         found["kind"] = kind_of(item)
+        if found["kind"] == "object":
+            _check_object_metadata(item)
         found["caption"] = _caption(item)
         found["summary"] = summary(item)
         found["parent"] = _parent_of(item)
@@ -113,6 +131,20 @@ def _item(package: Path, node: NodeId, files: Iterable[str], culture: str, platf
     except Exception as error:  # noqa: BLE001 - one broken schema must not stop the index
         found["error"] = located(package, files, _without_hook(error))
     return Item(**found)
+
+
+def _check_object_metadata(item) -> None:
+    """The frozen EntitySchema treats non-`{` text as a diff; valid JSON that is not an object (`null`, `[]`, a number or string) is an error."""
+    if getattr(item, "full", True) or getattr(item, "delta", None) is None or item.delta.lines:
+        return
+    raw = old_files.read_text(item.metadata_path)[0].strip()
+    if raw:
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return
+        if not isinstance(parsed, dict):
+            raise ValueError(f"Schemas/{item.name}/metadata.json: expected a JSON object")
 
 
 def _opened(package: Path, node: NodeId):

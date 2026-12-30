@@ -9,9 +9,10 @@ from crt_ep.application.ports.files import Text
 from crt_ep.domain.package.model import Package
 from crt_ep.domain.schema.identity import Identity
 from crt_ep.domain.schema.model import identity_of
+from crt_ep.shared.errors import UnreadableFile
 
 from . import scan
-from .files import UnreadableFile, decode_text, read_text
+from .files import decode_text, read_text
 from .look import Look, look
 
 

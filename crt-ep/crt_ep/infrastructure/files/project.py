@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .files import UnreadableFile
+from crt_ep.shared.errors import UnreadableFile
+
 from .formats import JSON
 from .store import read_part
 

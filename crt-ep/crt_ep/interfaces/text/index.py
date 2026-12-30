@@ -7,13 +7,14 @@ from dataclasses import dataclass
 
 from crt_ep.application.index.coordinator import Refreshed, State
 from crt_ep.application.index.passes import Failed, FromInstallation, FromSite, Indexed
-from crt_ep.application.index.queries import Found, Hits, Lookup, Lookups, QueryError, Whereabouts
+from crt_ep.application.index.queries import Found, Hits, Lookup, Lookups, Whereabouts
 from crt_ep.application.ports.files import Stats
 from crt_ep.application.ports.store import Entry, Statistics
 from crt_ep.domain.schema.identity import NodeId, key_of
 from crt_ep.domain.schema.references import SchemaEdge
+from crt_ep.interfaces.text import DEFAULT_LIMIT, Call
+from crt_ep.shared.errors import QueryError
 
-DEFAULT_LIMIT = 40
 WIDTH = 160
 STALE = "(index stale: built from disk - the store cannot be written here: {})"
 UNSEEN = "(index stale: {} is as it was last seen - it cannot be looked at: {})"
@@ -41,10 +42,10 @@ def unread(paths: tuple[str, ...]) -> list[str]:
     return [UNREAD.format(f"{len(paths)} file{'s' if len(paths) > 1 else ''}", ", ".join(paths[:3]) + (" ..." if len(paths) > 3 else ""))] if paths else []
 
 
-def cut(lines: list[str], limit: int = DEFAULT_LIMIT, hint: str = "", offset: int = 0, paged: bool = False) -> list[str]:
+def page(lines: list[str], call: Call, limit: int = DEFAULT_LIMIT, hint: str = "", offset: int = 0, paged: bool = False) -> list[str]:
     """The first `limit` lines (0 = all) and, when something was left out, one tail line saying how much.
 
-    `offset` skips that many lines first (the page after the one a tail left): the tail then also says `next: offset=<offset + limit>`; `paged` says it
+    `offset` skips that many lines first (the page after the one a tail left): the tail then also says `next: ...`; `paged` says it
     on the first page too. An offset past the end of a list is one note line, not an empty answer."""
     if limit < 0 or offset < 0:
         raise QueryError("limit and offset must be non-negative integers")
@@ -53,15 +54,15 @@ def cut(lines: list[str], limit: int = DEFAULT_LIMIT, hint: str = "", offset: in
     window = lines[offset:]
     if not limit or len(window) <= limit:
         return window
-    following = f" next: offset={offset + limit};" if offset or paged else ""
-    return window[:limit] + [f"  ... {len(window) - limit} more;{following} add limit=0 for all" + (f"; {hint}" if hint else "")]
+    following = f" next: {call(None, f'offset={offset + limit}')};" if offset or paged else ""
+    return window[:limit] + [f"  ... {len(window) - limit} more;{following} add {call(None, 'limit=0')} for all" + (f"; {hint}" if hint else "")]
 
 
-def _listed(title: str, items: list[str], between: str, limit: int, offset: int) -> list[str]:
+def _listed(title: str, items: list[str], between: str, limit: int, offset: int, call: Call) -> list[str]:
     """`title` and the items in one line, the tail in a line of its own; nothing without items."""
     if not items:
         return []
-    shown = cut(items, limit, offset=offset, paged=True)
+    shown = page(items, call, limit, offset=offset, paged=True)
     tail = [shown.pop()] if limit and len(shown) > limit else []
     return [title + between.join(shown), *tail]
 
@@ -75,38 +76,39 @@ def _is_partial(skipped: dict[NodeId, str], kind: str = "") -> bool:
     return any(other in ("?", None) or kind in ("", "resource") or other == kind for other in skipped.values())
 
 
-def _skipped_line(skipped: dict[NodeId, str], unreadable: dict[NodeId, str], places: Places, kind: str = "") -> list[str]:
+def _skipped_line(skipped: dict[NodeId, str], unreadable: dict[NodeId, str], places: Places, call: Call, kind: str = "") -> list[str]:
     """`unreadable`: those of them that the index itself could not read; a command lists these."""
     if not skipped:
         return []
     names = ", ".join(sorted(f"{node.package}/{key_of(node)}" for node in skipped)[:5])
     line = f"{'partial' if _is_partial(skipped, kind) else 'outside scope'}: skipped {len(skipped)} unreadable items ({names})"
-    broken = [place.folder for package, place in places.items() if any(node.package == package for node in unreadable)]
+    broken = [place.folder.replace("\\", "/") for package, place in places.items() if any(node.package == package for node in unreadable)]
     if not broken:
         return [line]
-    where = ", ".join(f"describe.py package {folder} --kind error" for folder in broken[:3]) + (" ..." if len(broken) > 3 else "")
+    where = ", ".join(call("package", f"{folder!r}, kind='error'") for folder in broken[:3]) + (" ..." if len(broken) > 3 else "")
     return [f"{line} - {len(unreadable)} items unreadable ({where} lists them)"]
 
 
 # ---------- one schema ----------
 
-def whereabouts(name: str, said: Whereabouts, places: Places, limit: int, offset: int) -> list[str]:
+def whereabouts(name: str, said: Whereabouts, places: Places, limit: int, offset: int, call: Call, incomplete: bool = False) -> list[str]:
     out = [f"skipped {folder}: no descriptor.json" for folder in said.without_descriptor]
     schemas, scripts = ({found.node.name for found in said.found if found.node.collection == collection and "error" not in found.entry} for collection in ("Schemas", "SqlScripts"))
     if schemas and scripts:  # all found by one name, whatever their spelling
         both = sorted(schemas | scripts)
         out.append((f"{both[0]} is both a schema and an SQL script." if len(both) == 1 else f"{' and '.join(both)} are one name, of a schema and an SQL script.")
                    + " Bindings, dependents and users are found by name, so both show the same ones.")
+    partial = bool(said.skipped) or incomplete
     for found in said.found:
-        out += _found(found, places, bool(said.skipped), limit, offset)
+        out += _found(found, places, partial, limit, offset, call)
     out += [f"{hit.schema.name}  {hit.schema.kind}" + (f" {hit.schema.caption!r}" if hit.schema.caption else "")
             + f"  site: {hit.schema.package} (not in workspace)  ({hit.environment}, {hit.at[:10]})" for hit in said.on_sites]
     if not out:
-        out = [f"{name}: not found in what could be read" if said.skipped else f"no schema named {name} in {', '.join(places)}"]
-    return out + _skipped_line(said.skipped, said.skipped, places)
+        out = [f"{name}: not found in what could be read" if partial else f"no schema named {name} in {', '.join(places)}"]
+    return out + _skipped_line(said.skipped, said.skipped, places, call)
 
 
-def _found(found: Found, places: Places, is_partial: bool, limit: int, offset: int) -> list[str]:
+def _found(found: Found, places: Places, is_partial: bool, limit: int, offset: int, call: Call) -> list[str]:
     node, entry, place = found.node, found.entry, places[found.node.package]
     if "error" in entry:  # the one asked for is broken: say so in one line, list nothing of it
         return [f"{key_of(node)}  cannot read, in {place.name}: {entry['error']}"]
@@ -120,12 +122,12 @@ def _found(found: Found, places: Places, is_partial: bool, limit: int, offset: i
     if resources is not None:
         missing = ", ".join(f"{culture}={count}" for culture, count in resources["missing"].items()) or "none"
         out.append(f"  resources: {', '.join(resources['cultures'])}; {resources['keys']} keys; missing: {missing}")
-    out += _listed("  bindings: ", [f"{key_of(binding.node)} ({binding.rows} rows, {binding.node.package})" for binding in found.bindings], ", ", limit, offset)
+    out += _listed("  bindings: ", [f"{key_of(binding.node)} ({binding.rows} rows, {binding.node.package})" for binding in found.bindings], ", ", limit, offset, call)
     out += ["  files:", *_file_lines(place.folder, entry["files"])]
-    out += _listed("  depends on: ", [edge_line(SchemaEdge.from_dict(edge)) for edge in entry.get("deps", [])], "; ", limit, offset)
-    out += _listed("  dependents: ", sorted(f"{user.kind} {key_of(user.node)}{elsewhere(user.node)} ({user.edge.via})" for user in found.dependents), "; ", limit, offset)
-    out += _listed("  refers to: ", entry.get("refs", []), ", ", limit, offset)
-    users = _listed("  used by: ", [f"{user.node.name} ({user.kind}{elsewhere(user.node)})" for user in found.referrers], ", ", limit, offset)
+    out += _listed("  depends on: ", [edge_line(SchemaEdge.from_dict(edge)) for edge in entry.get("deps", [])], "; ", limit, offset, call)
+    out += _listed("  dependents: ", sorted(f"{user.kind} {key_of(user.node)}{elsewhere(user.node)} ({user.edge.via})" for user in found.dependents), "; ", limit, offset, call)
+    out += _listed("  refers to: ", entry.get("refs", []), ", ", limit, offset, call)
+    users = _listed("  used by: ", [f"{user.node.name} ({user.kind}{elsewhere(user.node)})" for user in found.referrers], ", ", limit, offset, call)
     return out + (users or ["  used by: not found in what could be read" if is_partial else "  used by: nothing in the workspace"])
 
 
@@ -144,12 +146,12 @@ def _file_lines(folder: str, files: Stats) -> list[str]:
 
 # ---------- the lookups, a text, a package ----------
 
-def lookups(said: Lookups, places: Places, limit: int, offset: int) -> list[str]:
-    out = [f"{len(said.found)} lookups in {', '.join(places)}", *cut([_lookup(found, places) for found in said.found], limit, offset=offset, paged=True)]
+def lookups(said: Lookups, places: Places, limit: int, offset: int, call: Call) -> list[str]:
+    out = [f"{len(said.found)} lookups in {', '.join(places)}", *page([_lookup(found, places) for found in said.found], call, limit, offset=offset, paged=True)]
     if said.undecided:
         out.append(f"  not decided ({len(said.undecided)}; parent outside the workspace and the stock list):")
-        out += cut([f"    {fact.node.name} (parent {parent}, {places[fact.node.package].name})" for fact, parent in said.undecided], limit, offset=offset, paged=True)
-    return out + _skipped_line(said.skipped, said.skipped, places)
+        out += page([f"    {fact.node.name} (parent {parent}, {places[fact.node.package].name})" for fact, parent in said.undecided], call, limit, offset=offset, paged=True)
+    return out + _skipped_line(said.skipped, said.skipped, places, call)
 
 
 def _lookup(found: Lookup, places: Places) -> str:
@@ -158,13 +160,13 @@ def _lookup(found: Lookup, places: Places) -> str:
             + " -> ".join([*found.chain, "BaseLookup"]) + (f"  {found.own_columns} own columns" if found.own_columns else "") + f"  bindings: {bindings}  used by {found.users}")
 
 
-def hits(pattern: str, said: Hits, places: Places, kind: str, limit: int) -> list[str]:
-    tail = _skipped_line(said.skipped, said.unreadable, places, kind)
+def hits(pattern: str, said: Hits, places: Places, kind: str, limit: int, call: Call, incomplete: bool = False) -> list[str]:
+    tail = _skipped_line(said.skipped, said.unreadable, places, call, kind)
     if not said.lines:
-        return [f"/{pattern}/ not found in what could be read" if _is_partial(said.skipped, kind) else f"no line matches /{pattern}/ in {', '.join(places)}", *tail]
+        return [f"/{pattern}/ not found in what could be read" if _is_partial(said.skipped, kind) or incomplete else f"no line matches /{pattern}/ in {', '.join(places)}", *tail]
     matched = [line for line in said.lines if line.is_hit]
     lines = [f"{places[line.node.package].name}/{key_of(line.node)} ({line.kind}) {line.number}{':' if line.is_hit else '-'} {line.text.strip()[:WIDTH]}" for line in said.lines]
-    return [f"{len(matched)} lines match /{pattern}/ in {len({(places[line.node.package].name, line.node.collection, line.node.name) for line in matched})} items", *cut(lines, limit), *tail]
+    return [f"{len(matched)} lines match /{pattern}/ in {len({(places[line.node.package].name, line.node.collection, line.node.name) for line in matched})} items", *page(lines, call, limit), *tail]
 
 
 def package(entries: dict[NodeId, Entry], kind: str = "") -> list[str]:
@@ -182,20 +184,20 @@ def package(entries: dict[NodeId, Entry], kind: str = "") -> list[str]:
 
 # ---------- the command `index` ----------
 
-def indexed(said: Indexed, place: str, log: str) -> list[str]:
+def indexed(said: Indexed, place: str, log: str, call: Call) -> list[str]:
     stored, own = said.formats
     out = [f"{place}: store format {stored}, this toolkit writes {own}; every package rebuilt"] if stored and stored != own else []
     out += [f"{place}: not a store this toolkit reads ({said.reset}); rebuilt from disk"] if said.reset else []
     out += unread(said.unread)
     for state in said.states:
-        out += _changed(state, place, log)
+        out += _changed(state, place, log, call)
     for part, words in ((said.installation, _installation), (said.site, _site)):
         if part is not None:
             out += [f"{part.what}: {part.reason}"] if isinstance(part, Failed) else words(part)
     return out
 
 
-def _changed(state: State, place: str, log: str) -> list[str]:
+def _changed(state: State, place: str, log: str, call: Call) -> list[str]:
     changes, bindings = state.changes, sum(node.collection == "Data" for node in state.entries)
     counts = f"; +{len(changes.added)} added, ~{len(changes.changed)} changed, -{len(changes.removed)} removed in {state.head.get('seconds', 0)} s" if changes else "; up to date"
     out = [f"{state.package}: {len(state.entries) - bindings} schemas, {bindings} data bindings{counts}  -> {place}"]
@@ -206,8 +208,9 @@ def _changed(state: State, place: str, log: str) -> list[str]:
         out.append(f"    not in line with the disk ({len(state.unsettled)}), so the next call looks again: {'; '.join(state.unsettled[:5])}" + (" ..." if len(state.unsettled) > 5 else ""))
     broken = [f"{key_of(node)} - {entry['error'][:100]}" for node, entry in state.entries.items() if entry.get("error")]
     if broken:  # named here, not only counted: the agent reads this answer, not the store
-        out.append(f"    unreadable ({len(broken)}): " + "; ".join(broken[:5]) + (f" ... +{len(broken) - 5} (describe_package kind=error lists all)" if len(broken) > 5 else "")
-                   + f"; errors.log: {log}")
+        hint = call("package", "<package>, kind='error'")
+        more = f" ... +{len(broken) - 5} ({hint} lists all)" if len(broken) > 5 else ""
+        out.append(f"    unreadable ({len(broken)}): " + "; ".join(broken[:5]) + more + f"; errors.log: {log}")
     return out
 
 
@@ -227,9 +230,9 @@ def _site(said: FromSite) -> list[str]:
             *(f"  {name} on the site has UId {there}, the workspace {here}" for name, there, here in said.beyond.clashes)]
 
 
-def statistics(said: Statistics | None, place: str) -> list[str]:
+def statistics(said: Statistics | None, place: str, call: Call) -> list[str]:
     if said is None:
-        return [f"{place}: no store yet (the first describe call or `index` builds it)"]
+        return [f"{place}: no store yet (the first {call('index', None)} builds it)"]
     return [f"{place}: {said.kilobytes:.0f} KB, format {said.format}"
             + ("" if said.format == said.own_format else f" (this toolkit writes {said.own_format}: the next refresh rebuilds every package)")
             + f", FTS5 {'on' if said.fts5 else 'off (captions is a plain table)'}" + (f", platform {said.platform}" if said.platform else ""),

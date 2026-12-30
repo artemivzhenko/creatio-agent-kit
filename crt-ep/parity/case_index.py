@@ -35,7 +35,8 @@ CHANGING = {  # what differs without a meaning -> what stands there on both side
     "store": (re.compile(r"\b(?:index|crt-ep)\.sqlite\b"), "<store>"), "log": (re.compile(r"\b(?:crt-ep-)?errors\.log\b(?!:)"), "<log>"),
     "raised in the index": (re.compile(r"\(raised at (?:index|build)\.py:\d+\)"), "(raised)"), "seconds": (re.compile(r"\bin [\d.]+ s\b"), "in <s>"),
     "built": (re.compile(r"\bbuilt \d\S+"), "built <at>"), "format of the store": (re.compile(r"(?<=KB, format )\d+\b"), "<format>"), "size": (re.compile(r"<store>: \d+ KB"), "<store>: <n> KB"),
-    "time of a pass": (re.compile(r"\d{4}-\d\d-\d\dT[\d:]+Z"), "<at>"), "day of a pass": (re.compile(r"(?<=[( ])\d{4}-\d\d-\d\d(?=\))"), "<day>")}
+    "time of a pass": (re.compile(r"\d{4}-\d\d-\d\dT[\d:]+Z"), "<at>"), "day of a pass": (re.compile(r"(?<=[( ])\d{4}-\d\d-\d\d(?=\))"), "<day>"),
+    "hint": (re.compile(r"(?<=\()(?:describe\.py package .+? --kind error(?: \.\.\.)?|describe_package kind=error|package\(.+?\)(?:, package\(.+?\))*(?: \.\.\.)?)(?= lists (?:them|all)\))"), "<hint>")}
 
 
 class Current:
@@ -116,7 +117,7 @@ class Current:
 class New:
     """`crt_ep`, with the current tree behind the bridge."""
 
-    STORE, FORMAT = "crt-ep.sqlite", "10"
+    STORE, FORMAT = "crt-ep.sqlite", "11"
 
     def __init__(self):
         sys.modules["orjson"] = None
@@ -549,6 +550,29 @@ class MadeUpSite:
         return [{"name": "UsrOnlyThere", "uid": uid("there").upper(), "manager": "EntitySchemaManager", "package": "UsrFar", "caption": ""}]
 
 
+def null_object_metadata(tree) -> dict:
+    """An object whose metadata is `null` or `[]`: the current tree reads it as an object without columns, `crt_ep` makes it an error."""
+    fixture_workspace(WS, "objects_UsrPkg")
+    package = WS / "packages/objects_UsrPkg"
+    targets = sorted(path.parent.name for path in package.glob("Schemas/*/metadata.json"))[:2]
+    assert len(targets) == 2, targets
+    for name, raw in zip(targets, ("null", "[]")):
+        path = package / "Schemas" / name / "metadata.json"
+        path.write_text(raw, encoding="utf-8")
+        os.utime(path, (BROKEN_AT, BROKEN_AT))
+    tree.index.index_workspace(WS)
+    rows = tables(tree)
+    if isinstance(tree, Current):
+        tree.named["object metadata null or [] is an error"] += len(targets)
+        rows = [row for row in rows if row.get("node", row.get("name")) not in targets]
+    else:
+        bad = [row for row in rows if row["table"] == "nodes" and row["name"] in targets]
+        assert len(bad) == len(targets) and all("expected a JSON object" in json.loads(row["entry"]).get("error", "") for row in bad), bad
+        next(row for row in rows if row["table"] == "packages" and row["name"] == "objects_UsrPkg")["unreadable"] -= len(targets)
+        rows = [row for row in rows if row.get("node", row.get("name")) not in targets]
+    return {"tables": rows}
+
+
 def two_passes(tree) -> dict:
     fixture_workspace(WS, "describe_UsrPkg", "objects_UsrPkg", "pages_UsrPkg")
     strings = WS / "install/UsrBase/Resources/BaseEntity.Entity/resource.en-US.xml"
@@ -574,6 +598,7 @@ CASES = [
     index_case("index with a project", with_a_project, {}),
     index_case("index of an object and a script of one name", with_one_name, {"a row of a script beside the object of its name": 10, "an answer about both": 3, "a lookup the script uses as well": 2}),
     index_case("index of a name in other spellings", with_other_spellings, {CASE: 5}),
+    index_case("index of object metadata null and list", null_object_metadata, {"object metadata null or [] is an error": 2}),
     index_case("site and installation of the index", two_passes, {}),
 ]
 if TRAINING.is_dir():

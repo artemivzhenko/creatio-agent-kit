@@ -1,10 +1,11 @@
 """The three questions, asked of facts that are values."""
 
-from crt_ep.application.index.queries import Line, QueryError, find_schema, find_text, lookups, searched
+from crt_ep.application.index.queries import Line, find_schema, find_text, lookups, searched
 from crt_ep.application.ports.files import Text
 from crt_ep.application.ports.store import Binding, Dependent, ItemFiles, ObjectFact, Referrer
 from crt_ep.domain.schema.identity import NodeId
 from crt_ep.domain.schema.references import SchemaEdge
+from crt_ep.shared.errors import QueryError
 
 
 def schema(name, package="UsrPkg"):

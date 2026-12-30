@@ -28,6 +28,7 @@ if HAS_MCP:
 
 CONTEXTS = actions.contexts()
 KNOWLEDGE = {action.name: action for action in CONTEXTS["knowledge"]}
+INDEX = {action.name: action for action in CONTEXTS["index"]}
 PROGRAM = "python -m crt_ep.interfaces.cli"
 ID = "Backend/C#/HowToRunBackgroundTask"
 
@@ -40,7 +41,7 @@ def needs_mcp(test):
     return test if HAS_MCP else skipped
 
 
-def command(*argv, contexts=lambda: CONTEXTS):
+def command(*argv, contexts=lambda skipped=None: CONTEXTS):
     """(the answer, whether it is an error) of the command line; an error comes out of the error stream."""
     out, err = (io.TextIOWrapper(io.BytesIO(), encoding="ascii", newline="\n") for _ in range(2))
     with patch.object(cli, "contexts", contexts), redirect_stdout(out), redirect_stderr(err):
@@ -52,7 +53,7 @@ def command(*argv, contexts=lambda: CONTEXTS):
     return texts[failed].removesuffix("\n"), bool(failed)
 
 
-def tool(name, given, contexts=lambda: CONTEXTS):
+def tool(name, given, contexts=lambda skipped=None: CONTEXTS):
     """The same of a tool, asked by the client of the SDK."""
     async def ask():
         with patch.object(mcp, "contexts", contexts):
@@ -63,14 +64,22 @@ def tool(name, given, contexts=lambda: CONTEXTS):
     return result.content[0].text, bool(result.is_error)
 
 
+def in_context_cli(context, table, name, given, **contexts):
+    first = next((argument.name for argument in table[name].arguments), None)
+    options = [f"--{key}" if value is True else f"--{key}={value}" for key, value in given.items() if key != first and value is not False]
+    return command(context, name, *options, *(["--", str(given[first])] if first in given else []), **contexts)
+
+
+def in_context_server(table, name, given, **contexts):
+    return tool(table[name].tool, {"action": table[name].verb, **given}, **contexts)
+
+
 def in_command_line(name, given, **contexts):
-    first = next((argument.name for argument in KNOWLEDGE[name].arguments), None)
-    options = [f"--{key}" if value is True else f"--{key}={value}" for key, value in given.items() if key != first]
-    return command("knowledge", name, *options, *(["--", given[first]] if first in given else []), **contexts)
+    return in_context_cli("knowledge", KNOWLEDGE, name, given, **contexts)
 
 
 def in_server(name, given, **contexts):
-    return tool(KNOWLEDGE[name].tool, {"action": KNOWLEDGE[name].verb, **given}, **contexts)
+    return in_context_server(KNOWLEDGE, name, given, **contexts)
 
 
 def in_both(name, given, **contexts):
@@ -215,7 +224,7 @@ def test_an_error_has_the_same_words_and_the_next_call_works():
         (root / "code/Backend/SQL/UsrLead.sql").write_bytes(b"\xff")
         with patch.dict(os.environ, CREATIO_KB_ROOT=str(root)):
             offered = actions.contexts()
-        broken = {"contexts": lambda: offered}
+        broken = {"contexts": lambda skipped=None: offered}
         answer, failed = in_both("facts", {"query": "process"}, **broken)
         assert failed and answer.startswith("error: FileNotFoundError: ") and "facts.jsonl" in answer and "Traceback" not in answer, answer
         answer, failed = in_both("overview", {}, **broken)
@@ -251,7 +260,7 @@ def test_the_command_line_writes_utf_8():
         done = started("cli", "knowledge", "search", "\u2014 \u0416", **code_page)
         assert done.returncode == 0 and 'No recipe matched "\u2014 \u0416"' in done.stdout.decode("utf-8"), done
         done = started("cli", "knowledge", "overview", CREATIO_KB_ROOT="Usr\u0416", **code_page)
-        assert done.returncode == 1 and "Usr\u0416" in done.stderr.decode("utf-8"), done
+        assert done.returncode == 2 and "Usr\u0416" in done.stderr.decode("utf-8"), done
 
 
 def test_a_reader_that_has_enough_is_no_error():
@@ -262,15 +271,135 @@ def test_a_reader_that_has_enough_is_no_error():
 
 
 def test_the_help_names_the_commands():
-    assert "knowledge  search, get, api, overview, facts, evidence, style" in started("cli", "--help").stdout.decode()
+    out = started("cli", "--help").stdout.decode()
+    assert "knowledge  search, get, api, overview, facts, evidence, style" in out and "index      index, find, find-text, lookups, package" in out, out
 
 
-def test_a_folder_that_is_no_knowledge_base_stops_the_start():
-    with tempfile.TemporaryDirectory() as folder:
-        for door in ["cli", "mcp"] if HAS_MCP else ["cli"]:
-            done = started(door, *["knowledge", "overview"][:2 * (door == "cli")], CREATIO_KB_ROOT=folder)
-            lines = done.stderr.decode().splitlines()
-            assert done.returncode == 1 and not done.stdout and len(lines) == 1 and str(Path(folder).resolve()) in lines[0] and "CREATIO_KB_ROOT" in lines[0], done
+def test_one_context_works_without_another_and_none_stops_the_start():
+    import shutil
+    fixture = Path(__file__).resolve().parents[3] / "creatio-knowledge-base/no-code/tools/pages/tests/fixtures/UsrPkg"
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        ws = Path(folder) / "ws"
+        shutil.copytree(fixture, ws / "packages/UsrPkg")
+        empty = Path(folder) / "empty"
+        empty.mkdir()
+        done = started("cli", "index", "find", str(ws), "--schema", "UsrOrder", CREATIO_KB_ROOT=str(empty))
+        err_lines = done.stderr.decode("utf-8").splitlines()
+        assert done.returncode == 0 and "UsrOrder  object in UsrPkg" in done.stdout.decode("utf-8"), done
+        assert len(err_lines) == 1 and str(empty.resolve()) in err_lines[0] and "CREATIO_KB_ROOT" in err_lines[0], err_lines
+        if HAS_MCP:
+            async def check_mcp():
+                with patch.dict(os.environ, CREATIO_KB_ROOT=str(empty)), redirect_stderr(buf := io.StringIO()):
+                    srv = mcp.server()
+                assert buf.getvalue().count("CREATIO_KB_ROOT") == 1 and "unavailable: knowledge:" in srv.instructions
+                async with Client(srv) as client:
+                    names = {item.name for item in (await client.list_tools()).tools}
+                    assert names == {"index_workspace", "find", "describe"}, names
+                    res = await client.call_tool("find", {"action": "schema", "path": str(ws), "schema": "UsrOrder"})
+                    assert not res.is_error and "UsrOrder  object in UsrPkg" in res.content[0].text
+            asyncio.run(check_mcp())
+        # Without any context at all, the program ends with SystemExit as before.
+        with patch.object(actions, "_BUILDERS", (("knowledge", lambda: (_ for _ in ()).throw(FileNotFoundError("no kb"))),)):
+            try:
+                actions.contexts()
+                raise AssertionError("expected SystemExit")
+            except SystemExit as stop:
+                assert "no kb" in str(stop)
+        # Without the legacy tree beside crt-ep, knowledge works and index reports what is missing.
+        isolated = Path(folder) / "isolated/crt-ep"
+        shutil.copytree(Path(__file__).resolve().parents[2] / "crt_ep", isolated / "crt_ep")
+        kb = str(Path(__file__).resolve().parents[3] / "creatio-knowledge-base")
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONUTF8")} | {"PYTHONPATH": str(isolated), "CREATIO_KB_ROOT": kb}
+        ok_kb = subprocess.run([sys.executable, "-m", "crt_ep.interfaces.cli", "knowledge", "overview"], cwd=isolated, env=env, stdin=subprocess.DEVNULL, capture_output=True)
+        assert ok_kb.returncode == 0 and "recipes." in ok_kb.stdout.decode("utf-8"), ok_kb
+        missing = subprocess.run([sys.executable, "-m", "crt_ep.interfaces.cli", "index", "find", str(ws), "--schema", "UsrOrder"], cwd=isolated, env=env, stdin=subprocess.DEVNULL, capture_output=True)
+        err = missing.stderr.decode("utf-8")
+        assert missing.returncode == 1 and "creatio-knowledge-base/no-code/tools" in err and not missing.stdout, missing
+
+
+@needs_mcp
+def test_index_actions_in_both_doors():
+    import shutil
+    fixture = Path(__file__).resolve().parents[3] / "creatio-knowledge-base/no-code/tools/pages/tests/fixtures/UsrPkg"
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        ws = Path(folder) / "ws"
+        shutil.copytree(fixture, ws / "packages/UsrPkg")
+        assert not in_context_cli("index", INDEX, "index", {"path": str(ws)})[1]
+        cases = [
+            ("index", {"path": str(ws), "stats": True}),
+            ("find", {"path": str(ws), "schema": "UsrOrder"}),
+            ("find-text", {"path": str(ws), "pattern": "UsrOrder"}),
+            ("lookups", {"path": str(ws)}),
+            ("package", {"package": str(ws / "packages/UsrPkg")}),
+            ("package", {"package": str(ws / "packages/UsrPkg"), "kind": "object"}),
+        ]
+        command_line, server = alike()
+        with command_line, server:
+            for name, given in cases:
+                printed = in_context_cli("index", INDEX, name, given)
+                answered = in_context_server(INDEX, name, given)
+                assert printed == answered and not printed[1] and printed[0].startswith(f"<{name}>"), (name, printed, answered)
+        # Hints come from the door's `call`: CLI produces a runnable CLI command, MCP a runnable tool call.
+        (ws / "packages/UsrPkg/Files/cs").mkdir(parents=True, exist_ok=True)
+        (ws / "packages/UsrPkg/Files/cs/UsrBroken.cs").write_bytes(b"\x98\xff")
+        cli_out, failed = in_context_cli("index", INDEX, "find", {"path": str(ws), "schema": "UsrOrder", "limit": 1})
+        assert not failed and "next: --offset 1; add --limit 0 for all" in cli_out, cli_out
+        cli_hint = re.search(r"items unreadable \((.+?) lists them\)", cli_out).group(1)
+        assert f"{PROGRAM} index package --kind error" in cli_hint and not command(*shlex.split(cli_hint)[3:])[1], cli_hint
+        mcp_out, failed = in_context_server(INDEX, "find", {"path": str(ws), "schema": "UsrOrder", "limit": 1})
+        assert not failed and "next: offset=1; add limit=0 for all" in mcp_out, mcp_out
+        mcp_hint = re.search(r"items unreadable \((.+?) lists them\)", mcp_out).group(1)
+        parsed = ast.parse(mcp_hint, mode="eval").body
+        assert parsed.func.id == "describe" and parsed.args[0].value == "package", mcp_hint
+        assert not tool("describe", {"action": "package", "package": parsed.args[1].value, "kind": parsed.keywords[0].value.value})[1], mcp_hint
+        assert in_context_cli("index", INDEX, "find", {"path": str(ws), "schema": ""}) == ("error: find needs schema", True)
+        try:
+            command("index", "find", str(ws))
+            raise AssertionError("missing required --schema")
+        except SystemExit as stop:
+            assert stop.code == 2
+
+
+def test_index_hints_run_in_every_shell():
+    import shutil
+    fixture = Path(__file__).resolve().parents[3] / "creatio-knowledge-base/no-code/tools/pages/tests/fixtures/UsrPkg"
+    root = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        for name, quoted in (("plain", False), ("my ws", True), ("my ws's", True)):
+            ws = Path(folder) / name / "ws"
+            shutil.copytree(fixture, ws / "packages/UsrPkg")
+            (ws / "packages/UsrPkg/Files/cs").mkdir(parents=True, exist_ok=True)
+            (ws / "packages/UsrPkg/Files/cs/UsrBroken.cs").write_bytes(b"\x98\xff")
+            cli_out, failed = in_context_cli("index", INDEX, "find", {"path": str(ws), "schema": "UsrOrder"})
+            assert not failed, cli_out
+            cli_hint = re.search(r"items unreadable \((.+?) lists them\)", cli_out).group(1)
+            pkg_posix = (ws / "packages/UsrPkg").as_posix()
+            expected_arg = f'"{pkg_posix}"' if quoted else pkg_posix
+            assert "\\" not in cli_hint and cli_hint == f"{PROGRAM} index package --kind error {expected_arg}", (name, cli_hint, expected_arg)
+            if os.name == "nt":
+                cmd_hint = cli_hint.replace(PROGRAM, f'"{sys.executable}" -m crt_ep.interfaces.cli', 1)
+                env = dict(os.environ, PYTHONPATH=str(root), PYTHONUTF8="1")
+                done = subprocess.run(f'cmd /c "{cmd_hint}"', env=env, capture_output=True, text=True, encoding="utf-8")
+                assert done.returncode == 0 and "cannot read:" in done.stdout, (name, cmd_hint, done)
+
+
+@needs_mcp
+def test_the_server_caps_every_action_without_a_cap_of_its_own():
+    import shutil
+    fixture = Path(__file__).resolve().parents[3] / "creatio-knowledge-base/no-code/tools/pages/tests/fixtures/UsrPkg"
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, patch.object(tempfile, "tempdir", folder):
+        ws = Path(folder) / "ws"
+        pkg = ws / "packages/UsrPkg"
+        shutil.copytree(fixture, pkg)
+        (pkg / "Files/cs").mkdir(parents=True, exist_ok=True)
+        for n in range(70):
+            (pkg / f"Files/cs/UsrLongSchemaName{n:03d}.cs").write_text(f"namespace Usr {{ public class UsrLongSchemaName{n:03d} {{ public void Run() {{ }} }} }}\n", encoding="utf-8")
+        cli_out, cli_err = in_context_cli("index", INDEX, "package", {"package": str(pkg)})
+        mcp_out, mcp_err = in_context_server(INDEX, "package", {"package": str(pkg)})
+        assert not cli_err and not mcp_err and len(cli_out) > 6000 and "details: " not in cli_out, len(cli_out)
+        assert len(mcp_out) <= 6000 and "\ndetails: " in mcp_out, (len(mcp_out), mcp_out[-200:])
+        details_path = Path(mcp_out.splitlines()[-1].removeprefix("details: "))
+        assert [json.loads(line) for line in details_path.read_text(encoding="utf-8").splitlines()] == cli_out.splitlines()
 
 
 def test_an_old_mcp_skips_the_server_checks():
@@ -319,9 +448,16 @@ def test_the_server_cuts_a_long_answer_and_keeps_it_whole_in_a_file():
 @needs_mcp
 def test_the_instructions_name_every_tool_with_its_source():
     bridged = actions.Action("deps", "uses", "deps", "bridged", "", lambda call, cut: "")
-    with patch.object(mcp, "contexts", lambda: CONTEXTS | {"schemas": [bridged]}):
+    with patch.object(mcp, "contexts", lambda skipped=None: CONTEXTS | {"schemas": [bridged]}):
         server = mcp.server()
-    assert server.instructions.splitlines()[1:] == ["recipe (platform): search, get, api, overview, facts, evidence", "code_style (platform): get", "uses (bridged): deps"]
+    assert server.instructions.splitlines()[1:] == [
+        "recipe (platform): search, get, api, overview, facts, evidence",
+        "code_style (platform): get",
+        "index_workspace (bridged): refresh",
+        "find (bridged): schema, text, lookups",
+        "describe (bridged): package",
+        "uses (bridged): deps",
+    ]
 
 
 if __name__ == "__main__":

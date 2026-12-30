@@ -9,9 +9,9 @@ from unittest.mock import patch
 
 from crt_ep.application.ports.files import Text
 from crt_ep.infrastructure.files import workspace
-from crt_ep.infrastructure.files.files import UnreadableFile
 from crt_ep.infrastructure.files.project import culture_of, installation_of, read_settings, usable_settings
 from crt_ep.infrastructure.files.workspace import Workspace
+from crt_ep.shared.errors import UnreadableFile
 
 
 def uid(number):

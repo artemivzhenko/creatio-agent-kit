@@ -66,7 +66,9 @@ def new():
     os.environ["CREATIO_KB_ROOT"] = str(ROOT)
     from crt_ep.interfaces.mcp.__main__ import server
 
-    return json.dumps(asyncio.run(ask(server(), lambda action: f"crt-ep/{action}-12345678.jsonl")), ensure_ascii=False).encode()
+    tools, answers = asyncio.run(ask(server(), lambda action: f"crt-ep/{action}-12345678.jsonl"))
+    tools = [tool for tool in tools if tool["name"] in ("recipe", "code_style")]
+    return json.dumps([tools, answers], ensure_ascii=False).encode()
 
 
 async def ask(server, file_of):

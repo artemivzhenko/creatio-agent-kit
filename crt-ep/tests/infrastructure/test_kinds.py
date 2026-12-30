@@ -551,6 +551,19 @@ def test_a_replaced_function_still_says_who_it_is():
     assert pickle.loads(pickle.dumps(Path.read_text)) is Path.read_text
 
 
+def test_an_object_with_null_or_list_metadata_is_an_error():
+    with tempfile.TemporaryDirectory() as temp:
+        package = small(temp)
+        for bad in ("null", "[]", " 42 ", '"text"'):
+            (package / "Schemas/UsrOrder/metadata.json").write_text(bad, encoding="utf-8")
+            item, inputs = build_item(package, "UsrOrder")
+            assert item.kind == "object" and "expected a JSON object" in item.error and item.parent is None and item.edges is None and inputs.complete, (bad, item)
+        for good in ("", "   ", '{"MetaData": {"Schema": {}}}', '= MetaData.Schema.A2 "UsrOrder"'):
+            (package / "Schemas/UsrOrder/metadata.json").write_text(good, encoding="utf-8")
+            item, inputs = build_item(package, "UsrOrder")
+            assert not item.error and inputs.complete, (good, item)
+
+
 if __name__ == "__main__":
     for name, test in sorted(globals().items()):
         if name.startswith("test_"):

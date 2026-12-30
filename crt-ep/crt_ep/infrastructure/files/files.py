@@ -5,15 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from crt_ep.shared.errors import UnreadableFile
+
 BOM = "\ufeff"
-
-
-class UnreadableFile(ValueError):
-    """A file that cannot be read whole, be it text, JSON, a diff or XML. No model is made of it."""
-
-    def __init__(self, path: Path, reason: str):
-        super().__init__(f"{path}: {reason}")
-        self.path, self.reason = path, reason
 
 
 @dataclass(frozen=True)

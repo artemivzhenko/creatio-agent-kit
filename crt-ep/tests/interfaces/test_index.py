@@ -28,7 +28,6 @@ from creatio_schemas.workspace import Workspace as OldWorkspace  # noqa: E402
 from workspaces import add_nameless, break_files, fixture_workspace, shapes_workspace  # noqa: E402
 
 from crt_ep.application.index.coordinator import Refreshed, State  # noqa: E402
-from crt_ep.application.index.queries import QueryError  # noqa: E402
 from crt_ep.application.ports.kinds import Inputs, Item  # noqa: E402
 from crt_ep.domain.schema.identity import NodeId  # noqa: E402
 from crt_ep.infrastructure.files.workspace import Workspace  # noqa: E402
@@ -36,6 +35,7 @@ from crt_ep.infrastructure.index import store  # noqa: E402
 from crt_ep.infrastructure.legacy import kinds  # noqa: E402
 from crt_ep.interfaces import index as door  # noqa: E402
 from crt_ep.interfaces.index import find_schema, find_text, index_workspace, lookups, package_lines  # noqa: E402
+from crt_ep.shared.errors import QueryError  # noqa: E402
 
 PAGES, RULES, PROCESSES, SCRIPTS, DATA, OBJECTS, CODE = (
     TOOLS / kit / "tests/fixtures/UsrPkg" for kit in ("pages", "rules", "process", "sqlscripts", "data", "objects", "describe"))
@@ -541,7 +541,7 @@ def test_a_broken_item_costs_one_line():
         errors = package_lines(package, "error").splitlines()
         assert len(errors) == 3 and "Files/cs/UsrBroken.cs" in errors[0] and "cannot read: UnicodeDecodeError: 'charmap'" in errors[0], errors
         assert "Data/UsrEmpty/data.json: empty file (raised at " in errors[1] and "Data/UsrNoDescriptor/descriptor.json: missing" in errors[2], errors
-        tail = f"3 items unreadable (describe.py package {package} --kind error lists them)"
+        tail = f"3 items unreadable (package({package.as_posix()!r}, kind='error') lists them)"
         where = find_schema(package, "UsrOrderStatus")
         assert "bindings: Data/UsrStatus (3 rows" in where and where.endswith(tail) and lookups(package).endswith(tail), where
         assert find_schema(package, "UsrBroken.cs").startswith("Files/cs/UsrBroken.cs  cannot read, in UsrPkg: UnicodeDecodeError")
@@ -971,6 +971,166 @@ def test_text_in_the_indexed_files():
             except QueryError:
                 continue
             raise AssertionError(wrong)
+
+
+def test_three_states_table():
+    """Each of the four questions across complete, counting broken, non-counting broken, unread file, closed package, and healthy package asked alone."""
+    def make_ws():
+        ctx = workspace(UsrPkg=PAGES, UsrOther=PROCESSES)
+        ws = ctx.__enter__()
+        shutil.copytree(ws / "packages/UsrPkg/Schemas/UsrOrder", ws / "packages/UsrPkg/Schemas/UsrUnused")
+        path = ws / "packages/UsrPkg/Schemas/UsrUnused/descriptor.json"
+        raw = path.read_text(encoding="utf-8-sig").replace("UsrOrder", "UsrUnused")
+        raw = re.sub(r'"UId":\s*"[^"]+"', '"UId": "5d2a1c3e-0000-4000-8000-000000000099"', raw, count=1)
+        write(path, raw)
+        write(ws / "packages/UsrPkg/Schemas/UsrUnused/metadata.json", '{"MetaData": {"Schema": {"A2": "UsrUnused"}}}')
+        return ctx, ws
+
+    def ask_all(target, text_kind="", pkg_kind=""):
+        return {
+            "find_missing": find_schema(target, "UsrNobody"),
+            "find_unused": find_schema(target, "UsrUnused"),
+            "lookups": lookups(target),
+            "find_text": find_text(target, "UsrNowhere", text_kind),
+            "package": package_lines(target, pkg_kind),
+        }
+
+    # 1. complete
+    ctx, ws = make_ws()
+    try:
+        ans = ask_all(ws)
+        assert ans["find_missing"].startswith("no schema named UsrNobody") and "partial:" not in ans["find_missing"], ans["find_missing"]
+        assert "used by: nothing in the workspace" in ans["find_unused"] and "partial:" not in ans["find_unused"], ans["find_unused"]
+        assert "lookups in UsrOther, UsrPkg" in ans["lookups"] and "skipped" not in ans["lookups"], ans["lookups"]
+        assert ans["find_text"].startswith("no line matches /UsrNowhere/") and "skipped" not in ans["find_text"], ans["find_text"]
+        assert "UsrUnused" in ans["package"] and "cannot read" not in ans["package"], ans["package"]
+    finally:
+        ctx.__exit__(None, None, None)
+
+    # 2. one broken item that counts
+    ctx, ws = make_ws()
+    try:
+        write(ws / "packages/UsrPkg/Files/cs/UsrBroken.cs", b"\x98\xff")
+        ans = ask_all(ws)
+        for key, out in ans.items():
+            assert "nothing" not in out.lower() and "no schema named" not in out.lower(), (key, out)
+        assert "UsrNobody: not found in what could be read" in ans["find_missing"] and "partial: skipped 1" in ans["find_missing"], ans["find_missing"]
+        assert "used by: not found in what could be read" in ans["find_unused"] and "partial: skipped 1" in ans["find_unused"], ans["find_unused"]
+        assert "partial: skipped 1" in ans["lookups"], ans["lookups"]
+        assert "/UsrNowhere/ not found in what could be read" in ans["find_text"] and "partial: skipped 1" in ans["find_text"], ans["find_text"]
+        assert "cannot read:" in ans["package"], ans["package"]
+    finally:
+        ctx.__exit__(None, None, None)
+
+    # 3. one broken item that does not count (csharp broken while asking page / object)
+    ctx, ws = make_ws()
+    try:
+        write(ws / "packages/UsrPkg/Files/cs/UsrBroken.cs", b"\x98\xff")
+        ans = ask_all(ws, text_kind="page", pkg_kind="object")
+        assert ans["find_text"].startswith("no line matches /UsrNowhere/") and "outside scope: skipped 1" in ans["find_text"], ans["find_text"]
+        assert "UsrUnused" in ans["package"] and "cannot read" not in ans["package"], ans["package"]
+        # For find_schema and lookups, any unreadable item can hold a reference so it still counts as partial.
+        assert "partial: skipped 1" in ans["find_missing"] and "partial: skipped 1" in ans["lookups"], ans
+    finally:
+        ctx.__exit__(None, None, None)
+
+    # 4. a file that did not open (Refreshed.unread)
+    ctx, ws = make_ws()
+    try:
+        write(ws / "packages/UsrPkg/Files/cs/UsrMade.cs", "class UsrMade { }")
+        real_text = Workspace.text
+
+        def closed_text(self, package, path):
+            if path.endswith("UsrMade.cs"):
+                raise PermissionError("closed")
+            return real_text(self, package, path)
+
+        with patch.object(Workspace, "text", closed_text):
+            ans = ask_all(ws)
+        for key, out in ans.items():
+            assert "(index incomplete:" in out, (key, out)
+            assert "nothing" not in out.lower() and "no schema named" not in out.lower(), (key, out)
+        assert "UsrNobody: not found in what could be read" in ans["find_missing"], ans["find_missing"]
+        assert "used by: not found in what could be read" in ans["find_unused"], ans["find_unused"]
+        assert "/UsrNowhere/ not found in what could be read" in ans["find_text"], ans["find_text"]
+    finally:
+        ctx.__exit__(None, None, None)
+
+    # 5. a package that is closed (Refreshed.unseen)
+    ctx, ws = make_ws()
+    try:
+        ask(ws)
+        real_scandir = os.scandir
+
+        def closed_pkg(path="."):
+            if Path(path) == ws / "packages/UsrOther/Schemas":
+                raise PermissionError("Access is denied")
+            return real_scandir(path)
+
+        with patch.object(os, "scandir", closed_pkg):
+            ans = ask_all(ws)
+        for key, out in ans.items():
+            assert "(index stale: UsrOther is as it was last seen" in out, (key, out)
+            assert "nothing" not in out.lower() and "no schema named" not in out.lower(), (key, out)
+        assert "UsrNobody: not found in what could be read" in ans["find_missing"], ans["find_missing"]
+        assert "used by: not found in what could be read" in ans["find_unused"], ans["find_unused"]
+        assert "/UsrNowhere/ not found in what could be read" in ans["find_text"], ans["find_text"]
+    finally:
+        ctx.__exit__(None, None, None)
+
+    # 6. the package asked for alone while another one is broken
+    ctx, ws = make_ws()
+    try:
+        write(ws / "packages/UsrOther/Files/cs/UsrBroken.cs", b"\x98\xff")
+        ans = ask_all(ws / "packages/UsrPkg")
+        assert ans["find_missing"] == "no schema named UsrNobody in UsrPkg", ans["find_missing"]
+        assert "used by: nothing in the workspace" in ans["find_unused"] and "skipped" not in ans["find_unused"], ans["find_unused"]
+        assert "lookups in UsrPkg" in ans["lookups"] and "skipped" not in ans["lookups"], ans["lookups"]
+        assert ans["find_text"] == "no line matches /UsrNowhere/ in UsrPkg", ans["find_text"]
+        assert "UsrUnused" in ans["package"] and "cannot read" not in ans["package"], ans["package"]
+    finally:
+        ctx.__exit__(None, None, None)
+
+
+def test_object_null_or_list_metadata_and_malformed_descriptors():
+    """An object whose metadata is `null` or `[]` is an error, not an object without columns; malformed descriptors are skipped without stopping the scan."""
+    with workspace(UsrPkg=OBJECTS) as ws:
+        package = ws / "packages/UsrPkg"
+        for bad in ("null", "[]"):
+            write(package / "Schemas/UsrOrder/metadata.json", bad)
+            entry = refreshed(package)[0].entries["UsrOrder"]
+            assert entry["kind"] == "object" and "expected a JSON object" in entry["error"] and entry["parent"] is None and "deps" not in entry, (bad, entry)
+            assert find_schema(ws, "UsrOrder").startswith("UsrOrder  cannot read, in UsrPkg: "), bad
+    with workspace(UsrPkg=OBJECTS) as ws:
+        package = ws / "packages/UsrPkg"
+        for number, raw in enumerate(("null", "[]", '{"Descriptor": null}', '{"Descriptor": []}')):
+            write(package / f"Schemas/UsrBad{number}/descriptor.json", raw)
+            write(package / f"Schemas/UsrBad{number}/metadata.json", '{"MetaData": {"Schema": {}}}')
+        found = refreshed(package)[0].entries
+        assert "error" not in found["UsrOrder"] and all("error" in found[f"UsrBad{number}"] for number in range(4)), found
+        where = find_schema(ws, "UsrOrder")
+        assert where.startswith("UsrOrder  object in UsrPkg") and "partial: skipped 4 unreadable items" in where, where
+
+
+def test_store_format_10_rebuilds_null_metadata_object():
+    with workspace(UsrPkg=OBJECTS) as ws:
+        package, db = ws / "packages/UsrPkg", ws / ".creatio-index" / store.STORE_NAME
+        assert store.STORE_FORMAT == "11"
+        write(package / "Schemas/UsrOrder/metadata.json", "null")
+        index_workspace(ws)
+        assert "expected a JSON object" in stored(package).entries["UsrOrder"]["error"]
+        # Simulate a store written under format 10 that kept UsrOrder as a good object under the current `seen`.
+        changed(
+            ws,
+            "pragma user_version = 10",
+            "update meta set value = '10' where key = 'format'",
+            "update packages set unreadable = 0, head = replace(head, '\"store\": \"11\"', '\"store\": \"10\"')",
+            "update nodes set summary = '6 columns (0 own), parent BaseEntity', parent = 'BaseEntity', "
+            "entry = json_remove(entry, '$.error') where name = 'UsrOrder'",
+        )
+        assert find_schema(ws, "UsrOrder").startswith("UsrOrder  cannot read, in UsrPkg: ")
+        assert "expected a JSON object" in stored(package).entries["UsrOrder"]["error"]
+        assert rows(ws, "pragma user_version")[0] == [(11,)]
 
 
 if __name__ == "__main__":

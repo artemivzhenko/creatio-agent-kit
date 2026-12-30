@@ -19,21 +19,14 @@ from typing import NamedTuple
 
 from crt_ep.domain.schema.model import MODIFIED_ON, REQUIRED
 from crt_ep.domain.schema.rules import check_uid_unchanged
+from crt_ep.shared.errors import RefusedSave, UnreadableFile
 from crt_ep.shared.json_text import open_brackets
 from crt_ep.shared.text import CRLF, newline_of, plain_lines
 
-from .files import TextFile, UnreadableFile, read_text, write_text
+from .files import TextFile, read_text, write_text
 from .formats import JSON, Format
 
 _STAMP = re.compile(rf'("{MODIFIED_ON}"\s*:\s*)"(?:(\\?)/Date\([^)"]*\)\\?/)?"')
-
-
-class RefusedSave(ValueError):
-    """Nothing was written."""
-
-    def __init__(self, path: str, reason: str):
-        super().__init__(f"{path}: {reason}; nothing was written")
-        self.path, self.reason = path, reason
 
 
 class Part(NamedTuple):

@@ -54,7 +54,7 @@ crt-ep/
       legacy/           the bridge, until stage 2
     interfaces/       how it is called
       actions.py        the one table of what both doors offer, and the parts put together
-      index.py          the index put together; its calls join the table with S72-T01B
+      index.py          the index put together; both doors offer it as a context of its own, bridged: it is loaded with its first call
       cli/  mcp/        two equal doors to the same use cases
       text/             results as text, one renderer for both
     gates/            the check of this structure
@@ -107,7 +107,7 @@ those move in stage 2. They look a schema up in the table the index made of the 
 So `application/ports` names what the index needs (`kinds`, and `build_item`, which gives an entry and its inputs), and one file, `infrastructure/legacy/kinds.py`, implements it
 with the current tree. Four conditions keep the bridge honest:
 
-- it is the only file in `crt_ep` that may import the current tree, and the architecture check enforces that;
+- it is the only file in `crt_ep` that may import the current tree, which it finds by its place beside `crt-ep`, and the architecture check enforces that;
 - it is given the schemas of the workspace and looks for none on the disk, so both sides see the same files at one moment;
 - **it returns the inputs of every result, not only the result** (below);
 - stage 2 takes one kind after the other out of this file. The choice of the kind and the look-ups move into the building of an entry (`application/index`); nothing else in the index changes.

@@ -1,8 +1,8 @@
 import tempfile
 from pathlib import Path
 
-from crt_ep.infrastructure.files.files import UnreadableFile
 from crt_ep.infrastructure.files.toon import read_file
+from crt_ep.shared.errors import UnreadableFile
 
 
 def test_a_toon_file():

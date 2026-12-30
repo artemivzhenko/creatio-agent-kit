@@ -5,6 +5,10 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S72-T01B: both doors of `crt-ep` offer the index: `index`, `find`, `find-text`, `lookups` and `package` on the command line, `index_workspace`, `find` and `describe` on the server. They still read through the old library and say so (`bridged`); it is
+  loaded with the first of these calls and not before. A context that cannot work, as the knowledge base without its folder, no longer stops the other. A hint names a command or a tool of its own door and can be run as it stands in bash, PowerShell and `cmd`.
+  "Nothing refers to it" and "no schema named" are not said while a file did not open or a package cannot be looked at. An object whose metadata is `null` or `[]` is an error. An answer of the server ends at 6,000 characters, with the rest in a file. The store
+  has format 11: every package is built once more.
 - S72-T05C: several processes that make the store of the `crt-ep` index at one moment wait for each other, and none answers with "database is locked" any more; an answer is of one state of the store, so an object is not listed without the
   binding another process has just dropped; a head that goes into the store of one call is that of its rows. The store stays as it is.
 - S72-T05B: the index of `crt-ep` follows what stands around the items. A new version or another `DependsOn` in the descriptor of a package is in its head with the next call, without an item built again; another `culture` in `project.json`

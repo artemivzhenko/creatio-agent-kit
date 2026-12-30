@@ -211,6 +211,10 @@ def test_an_edit_of_the_import_path():
                  "import site\nsite.addsitedir('x')\n"):
         only({"infrastructure/site/sql.py": text}, "sys.path")
     clean({"infrastructure/site/sql.py": "import sys\nX = sys.platform, sys.path_hooks\n"})
+    clean({"infrastructure/legacy/kinds.py": "import sys\nsys.path.append('x')\n"})
+    for text in ("import sys\nsys.path.insert(0, 'x')\n", "import sys\nsys.path += ['x']\n", "from sys import path\n", "import site\nsite.addsitedir('x')\n"):
+        only({"infrastructure/legacy/kinds.py": text}, "sys.path")
+    only({"infrastructure/legacy/kinds.py": "import sys\nX = sys.modules\n"}, "sys.modules")
 
 
 def test_a_private_name_of_another_folder():

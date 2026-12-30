@@ -13,13 +13,14 @@ from crt_ep.application.sqlscript.change import change
 from crt_ep.domain.sqlscript.model import new_script
 from crt_ep.domain.schema.captions import set_text
 from crt_ep.domain.schema.model import set_caption
-from crt_ep.infrastructure.files.files import TextFile, UnreadableFile, read_text
+from crt_ep.infrastructure.files.files import TextFile, read_text
 from crt_ep.infrastructure.files.formats import CAPTIONS, DIFF, JSON, TEXT, Format
 from crt_ep.infrastructure.files.package import read_package
 from crt_ep.infrastructure.files.project import read_project
 from crt_ep.infrastructure.files.schema import read_descriptor, read_schema, stored_schema
 from crt_ep.infrastructure.files.sqlscript.reader import read_script, script_uids, scripts
-from crt_ep.infrastructure.files.store import Part, RefusedSave, Stored, read_part
+from crt_ep.infrastructure.files.store import Part, Stored, read_part
+from crt_ep.shared.errors import RefusedSave, UnreadableFile
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 STAMP = int(NOW.timestamp()) * 1000
