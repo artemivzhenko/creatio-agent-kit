@@ -94,7 +94,9 @@ class WorkspaceFiles(Protocol):
         """OSError when the file is gone or closed to us."""
         ...
 
-    def package(self, package: str) -> Package: ...
+    def package(self, package: str) -> Package:
+        """Its name, version and dependencies are texts. OSError when its descriptor does not open, ValueError when it is none; that one begins with its path."""
+        ...
 
     def schemas(self, look: Look) -> tuple[dict[str, Identity], frozenset[str]]:
         """`<folder>/Schemas/<name>` -> what its descriptor says, over all folders, in the order of the paths. One that is no JSON, or says no

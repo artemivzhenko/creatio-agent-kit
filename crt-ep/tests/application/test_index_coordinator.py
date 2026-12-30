@@ -143,6 +143,14 @@ class Memory:
             assert self.rows[package][0]["save"] == head["save"]
             self.rows[package] = head, self.rows[package][1]
 
+    def packages(self):
+        return set(self.rows)
+
+    def forget(self, packages):
+        self.log.append(("forget", *sorted(packages)))
+        for package in packages:
+            del self.rows[package]
+
     def close(self):
         self.log.append(("close",))
 
@@ -190,7 +198,7 @@ def test_the_first_time_everything_is_built_and_saved_once():
     assert entry(world, READS)["refs"] == ["UsrOrder"] and world.seen() == [True] * 3
     head = world.store.head("B")
     assert all(isinstance(head.pop(digest), str) for digest in ("names", "strings", "seen")) and len({head["names"] for head, _ in world.store.rows.values()}) == 1
-    assert head == {"format": 9, "registry": "object|csharp", "package": "B", "version": "1.0", "platform": "", "depends_on": ["CrtBase"], "culture": "en-US",
+    assert head == {"format": 9, "registry": "object|csharp", "package": "B", "version": "1.0", "platform": "", "depends_on": ["CrtBase"], "descriptor": [1, 1], "culture": "en-US",
                     "cultures": {"en-US": 1, "uk-UA": 1}, "built": "2026-01-01T00:00:04", "seconds": 1.0, "save": 2}
     assert [state.changes for state in done.states] == [Changes(added=tuple(items)) for items in world.disk.values()]
     assert all("made_from" in entry for _, entries in world.store.rows.values() for entry in entries.values())
@@ -300,11 +308,20 @@ def test_a_version_a_registry_and_a_culture_make_everything_anew():
     world.kinds.known = ("csharp", "object")
     assert world.refresh() and world.kinds.built == EVERYTHING
     world.refresh(culture="uk-UA")
-    assert world.kinds.built == []  # the culture of the project is looked at only when something changed (M3)
-    world.disk["C"][OTHER] += " "
-    world.refresh(culture="uk-UA")
     assert world.kinds.built == EVERYTHING and {head["culture"] for head, _ in world.store.rows.values()} == {"uk-UA"}
     assert world.refresh(rebuild=True) and world.kinds.built == EVERYTHING
+
+
+def test_a_package_that_went_is_forgotten_by_a_call_for_all():
+    world = World()
+    world.refresh()
+    del world.disk["B"]
+    world.refresh("A")
+    assert set(world.store.rows) == {"A", "B", "C"}
+    world.refresh()
+    assert world.store.log[-1] == ("forget", "B") and set(world.store.rows) == {"A", "C"}
+    world.refresh()
+    assert world.store.log == []
 
 
 def test_the_cultures_are_counted_when_a_file_of_them_changed():

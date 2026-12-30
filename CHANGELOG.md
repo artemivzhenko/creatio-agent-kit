@@ -5,6 +5,9 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S72-T05B: the index of `crt-ep` follows what stands around the items. A new version or another `DependsOn` in the descriptor of a package is in its head with the next call, without an item built again; another `culture` in `project.json`
+  is followed at once, and only by the packages where it decides a tie; a package that went loses its rows with the next call for the whole workspace, one in a closed folder does not. A package whose descriptor is broken, or that is closed to us
+  as a whole, is named and stays as it was last seen, and no longer ends a question about the others; `index` makes the others first and then says which file it is. The store has format 10: every package is built once more, what the passes brought stays. Restart a server that ran before the update.
 - S72-T05 (step 2): an item of the index of `crt-ep` is made again when something it was made from is another now, and no longer when its text has the name of a changed object. So the rule of a page follows the page and its object, a child the
   look-up of its parent, a layer its base, a page its parent, a reader the base that was fetched into `.creatio-bases`, a binding the object that arrives; one line added to an object no longer reads everybody again who has its name. A package
   keeps the digest of the names its texts were matched with and of the look all of it is in line with, so it sees by itself that it is behind: after a refresh of one package alone, a save that was refused, a second process, a file that did

@@ -243,6 +243,7 @@ In this order:
    arrives in an existing file or moves to another one is seen. No package tells another one anything.
 3. Each entry records what it was computed from: files, what was not there, lists, look-ups with their results **and their misses**. It is computed again when any of these changed. An entry is made from the disk and never from another entry, so
    one round is all. The culture is that of the whole package and is in its head. The head also keeps the digest of the look at the disk that all its items are in line with; what a head promises stands above `Head` in `application/ports/store.py`.
+   A package that is no longer there loses its rows in a call for all packages, and only "not found" says that it is not there.
 4. An answer that skipped something unreadable says so. This one is also fixed in the current tree. An answer built from other answers inherits
    their gaps, but only those that could change **this** answer: an unreadable page does not make "which processes write this column" partial, an
    unreadable process does. What could not even be recognised counts for every question.

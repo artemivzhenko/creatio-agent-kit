@@ -116,7 +116,7 @@ class Current:
 class New:
     """`crt_ep`, with the current tree behind the bridge."""
 
-    STORE, FORMAT = "crt-ep.sqlite", "9"
+    STORE, FORMAT = "crt-ep.sqlite", "10"
 
     def __init__(self):
         sys.modules["orjson"] = None
@@ -267,7 +267,7 @@ def tables(tree, names=TABLES) -> list[dict]:
                 head = json.loads(row["head"])
                 assert head.pop("built") and head.pop("seconds") >= 0 and head.pop("store") == tree.FORMAT
                 head.pop("touched", None)
-                assert isinstance(tree, Current) or all(head.pop(mine) for mine in ("names", "seen", "save", "strings")), head
+                assert isinstance(tree, Current) or all(head.pop(mine) for mine in ("names", "seen", "save", "strings", "descriptor")), head
                 row["head"] = json.dumps(head, ensure_ascii=False)
             rows.append(row)
     connection.close()

@@ -263,7 +263,7 @@ def test_a_closed_folder_the_index_has_no_use_for_stops_nothing():
                     raise AssertionError(asked)
                 except PermissionError as error:
                     assert str(error) == "closed: schemas"
-        assert "UsrMade.cs" in index_workspace(ws)
+        assert "changed" not in index_workspace(ws) and in_line(ws)  # the others were made before it was said
 
 
 def test_an_empty_folder_of_resources_is_an_input_whatever_its_suffix():
@@ -492,7 +492,7 @@ def test_the_culture_of_the_project_decides_a_tie():
         assert refreshed(package)[0].head["culture"] == "en-US"
         for settings, culture in (('{"culture": "uk-UA"}', "uk-UA"), ("{", "en-US")):
             write(ws / "project.json", settings)
-            assert refreshed(package, rebuild=True)[0].head["culture"] == culture, settings
+            assert refreshed(package)[0].head["culture"] == culture, settings
 
 
 def test_the_values_of_a_lookup_have_their_captions():
@@ -651,7 +651,6 @@ def test_a_package_whose_dependencies_are_said_badly():
         for number, (given, expected) in enumerate((([{"UId": "1"}, {"Name": "CrtBase"}], ["", "CrtBase"]), (None, []))):
             says["Descriptor"]["DependsOn"] = given
             write(path, json.dumps(says))
-            shutil.copytree(ws / "packages/UsrPkg/Schemas/UsrOrder", ws / f"packages/UsrPkg/Schemas/UsrOrder{number}")  # the head is written again when an item changed (M3)
             assert refreshed(ws / "packages/UsrPkg")[0].head["depends_on"] == expected
             assert rows(ws, *TABLES) == rebuilt(ws, f"fresh{number}")
 

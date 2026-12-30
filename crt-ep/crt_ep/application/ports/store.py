@@ -51,7 +51,8 @@ class Entry(TypedDict, total=False):
 #   strings  the digest of the resource files, those of no item as well: while it is the same, `cultures` need not be counted again. "": one of them did not open
 #   names    the digest of the table of names every text was matched with: with another one they are matched again
 #   seen     the digest of the look every item is in line with. A whole look with this digest leaves nothing to do; for a package asked for alone a `seen` that is not
-#            empty is enough, and its own files decide. It promises the items and not the head: `version`, `depends_on` and `culture` can be older. "": ask each item
+#            empty is enough, and its own files decide. It promises the items and what the descriptor says; `culture` hangs on the project as well, which the look does not
+#            have, and is asked for beside it. "": ask each item
 #   save     the store's own: no two saves have the same, so `confirm` knows whether the rows are still those the head was read with. A new head has none
 
 class Head(TypedDict, total=False):
@@ -60,6 +61,7 @@ class Head(TypedDict, total=False):
     package: str
     version: str | None
     depends_on: list[str]
+    descriptor: list[int]  # its size and time in the look
     # how it was built
     format: int
     registry: str
@@ -100,6 +102,14 @@ class Store(Protocol):
 
     def confirm(self, heads: dict[str, Head]) -> None:
         """New heads for packages whose rows stand. Rows that were saved since the head was read keep theirs. A refusal is no matter: the next call looks again."""
+        ...
+
+    def packages(self) -> set[str]:
+        """All it has, those of the call and others."""
+        ...
+
+    def forget(self, packages: set[str]) -> None:
+        """Their rows and their heads, at once. A refusal is no matter: the next call does it."""
         ...
 
     def close(self) -> None:

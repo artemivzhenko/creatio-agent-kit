@@ -27,7 +27,7 @@ class Workspace:
             self.folder = self.root / "packages"  # in the one spelling every reader compares with
 
     def all_packages(self) -> set[str]:
-        return {package.name for package in scan.packages_of(self.folder)}
+        return {package.name for package in scan.packages_in(self.folder)}
 
     def look(self, only: tuple[str, ...] | None = None) -> Look:
         return look(self.folder, self.root, None if only is None else frozenset(map(scan.norm, only)))
@@ -44,7 +44,13 @@ class Workspace:
 
     def package(self, package: str) -> Package:
         """A descriptor without a name has that of the folder."""
-        return Package({"Name": package, **json.loads(read_text(self.folder / package / "descriptor.json").text)["Descriptor"]})
+        file = self.folder / package / "descriptor.json"
+        try:
+            said = Package({"Name": package, **json.loads(read_text(file).text)["Descriptor"]})
+            said.check()
+        except (ValueError, KeyError, TypeError) as error:
+            raise ValueError(f"{file.relative_to(self.root).as_posix()}: {type(error).__name__}: {error}") from error
+        return said
 
     def schemas(self, look: Look) -> tuple[dict[str, Identity], frozenset[str]]:
         found, unread = {}, set()

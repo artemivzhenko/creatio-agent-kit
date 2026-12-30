@@ -111,7 +111,7 @@ def read_store(db: Path, workspace: Path | None = None) -> dict:
                 head.pop("built", None)
                 head.pop("seconds", None)
                 head.pop("store", None)
-                for own in ("save", "strings"):  # of one save, and of the times of the files
+                for own in ("save", "strings", "descriptor"):  # of one save, and of the times of the files
                     head.pop(own, None)
                 marks[name] = {mark: head.pop(mark, "") for mark in ("names", "seen")}
                 head = _strip_ws_value(head, variants)

@@ -22,7 +22,7 @@ from crt_ep.domain.schema.identity import NodeId, key_of
 from crt_ep.domain.schema.names import folded
 from crt_ep.domain.schema.references import SchemaEdge
 
-from .tables import CAPTIONS_FTS, CAPTIONS_PLAIN, DDL, OF_PACKAGES, OF_PASSES, STORE_FORMAT, columns_of, kind_of, node_of, rows_of
+from .tables import CAPTIONS_FTS, CAPTIONS_PLAIN, DDL, OF_ITEMS, OF_PACKAGES, OF_PASSES, STORE_FORMAT, columns_of, kind_of, node_of, rows_of
 
 INDEX_DIR = OWN_FOLDER
 STORE_NAME = "crt-ep.sqlite"  # not the name of the current tree: two trees that write one file would rebuild it for each other for ever
@@ -189,7 +189,7 @@ class SqliteStore:
         con = connect(self.path)
         try:
             with con:  # one transaction: a reader sees the old package or the new one, never half
-                for table in ("nodes", "files", "edges", "captions", "refs"):
+                for table in OF_ITEMS:
                     con.execute(f"delete from {table} where package = ?", (package,))
                 con.execute("insert or replace into packages values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             (package, None, head.get("version"), json.dumps(head.get("depends_on") or []), head.get("culture"),
@@ -218,14 +218,26 @@ class SqliteStore:
                 pass
 
     def confirm(self, heads: dict[str, Head]) -> None:
+        self._write_if_possible("update packages set head = ? where name = ? and json_extract(head, '$.save') = ?",
+                                [(json.dumps({**head, "store": STORE_FORMAT}, ensure_ascii=False), package, head["save"]) for package, head in heads.items()])
+
+    def packages(self) -> set[str]:
+        return {name for (name,) in self._ask_first("select name from packages")}
+
+    def forget(self, packages: set[str]) -> None:
+        gone = [(package,) for package in packages]
+        self._write_if_possible(*(part for table in OF_ITEMS for part in (f"delete from {table} where package = ?", gone)), "delete from packages where name = ?", gone)
+
+    def _write_if_possible(self, *statements: str | list[tuple]) -> None:
+        """Statement and rows in turn, in one transaction. What a refusal leaves undone, the next call does."""
         try:
             con = connect(self.path)
         except (OSError, sqlite3.OperationalError):
             return
         try:
             with con:
-                con.executemany("update packages set head = ? where name = ? and json_extract(head, '$.save') = ?",
-                                [(json.dumps({**head, "store": STORE_FORMAT}, ensure_ascii=False), package, head["save"]) for package, head in heads.items()])
+                for sql, rows in zip(statements[::2], statements[1::2]):
+                    con.executemany(sql, rows)
         except sqlite3.OperationalError:
             pass
         finally:

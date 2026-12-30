@@ -97,6 +97,37 @@ def test_what_the_descriptor_of_a_package_says():
         assert (Workspace(folder).package("UsrPkg").name, Workspace(folder).package("UsrPkg").version) == ("UsrPkg", "1.2")
         write(folder / "descriptor.json", '{"Descriptor": {}}')
         assert Workspace(folder).package("UsrPkg").name == "UsrPkg"  # that of the folder
+        write(folder / "descriptor.json", '{"Descriptor": {"PackageVersion": 8}}')
+        try:
+            Workspace(folder).package("UsrPkg")
+            raise AssertionError("no text")
+        except ValueError as error:
+            assert str(error) == "UsrPkg/descriptor.json: ValueError: a name, a version or a dependency is no text"
+
+
+def test_a_package_that_may_not_be_asked_about_is_one():
+    """Not found is the only no; a folder of the name is no descriptor. What lies deeper is no package of this folder."""
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp) / "ws/packages"
+        for path in (package(root), package(root, "UsrClosed"), package(root / "packages", "UsrDeep")):
+            assert path.is_dir()
+        (root / "UsrNone").mkdir()
+        (root / "UsrFolder/descriptor.json").mkdir(parents=True)
+        real = os.stat
+
+        def stat(path, *given, **more):
+            if str(path).endswith(os.path.join("UsrClosed", "descriptor.json")):
+                raise PermissionError("closed")
+            return real(path, *given, **more)
+
+        with patch.object(os, "stat", stat):
+            found = Workspace(root.parent)
+            assert found.packages == ("UsrClosed", "UsrPkg") and found.all_packages() == set(found.packages)
+            try:
+                Workspace(root / "UsrClosed")  # named by the caller: then it has to be known
+                raise AssertionError("guessed")
+            except PermissionError:
+                pass
 
 
 def test_a_folder_that_lost_its_descriptor():

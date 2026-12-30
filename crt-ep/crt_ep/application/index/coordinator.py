@@ -53,30 +53,25 @@ class Refreshed:
 
 
 class _Closed(Exception):
-    """The descriptor of a package did not open. The store has refusals of its own, and they can be of the same type."""
+    """The descriptor of a package did not open, or is none. The store has refusals of its own, and they can be of the same type."""
 
 
 def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None, whole: bool = False, spare: Callable[[], WholeStore] | None = None) -> Refreshed:
     """`platform`: another version than the stored one makes every entry anew; None keeps it. `whole`: the entries of an unchanged package are
     loaded as well. `spare` makes a store for this call when a package cannot be seen or nothing can be written in the workspace; without it the error goes to
-    the caller."""
-    files, store, stale, unseen = parts.files, parts.store, "", {}
+    the caller, that of a package after the others were made."""
+    files, store, stale, unseen = parts.files, parts.store, "", {}  # unseen: package -> its error
     states = [State(package, store.head(package)) for package in files.packages]
     registry = "|".join(parts.kinds.names())
 
-    def said(error: Exception) -> str:
-        if spare is None:
-            raise error
-        return str(error) or type(error).__name__
-
     def is_good(head: Head) -> bool:
-        return not rebuild and bool(head.get("seen")) and not must_rebuild(head, registry, platform)
+        return not rebuild and bool(head.get("seen")) and not must_rebuild(head, registry, platform) and head["culture"] == primary_culture(head["cultures"], parts.culture)
 
     work, unread, other = _work(parts, states, is_good), (), None
     if work:
         look, closed = work
-        unseen = {package: said(error) for package, error in closed.items()}
-        around, stand = _around(parts, look, unseen), {}
+        unseen = dict(closed)
+        around, stand = _around(parts, look, closed), {}
         unread = tuple(sorted(path for path in around.unread if not any(f"{path}/".startswith(f"{look.path(package)}/") for package in unseen)))
         for at, state in enumerate(states):
             if state.package in unseen:
@@ -89,14 +84,19 @@ def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None,
                     elif made.head["seen"] != state.head.get("seen"):
                         stand[state.package] = made.head
                 except store.refusals as error:
-                    stale = said(error)
+                    if spare is None:
+                        raise
+                    stale = _said(error)
                     if states[at] is state:  # its rows could not be asked for: this answer is made from the disk, for the version that is known
                         other = other or spare()
                         states[at] = _update(replace(parts, store=other), state, around, registry, state.head.get("platform") if platform is None else platform, True)
             except _Closed as error:  # from the second one as well: then both are said, and the package stays as it was last seen
-                unseen[state.package] = said(error.__cause__)
+                unseen[state.package] = error.__cause__
         if stand:
             store.confirm(stand)
+    _forget_gone(files, store)
+    if unseen and spare is None:
+        raise next(iter(unseen.values()))
     if whole:
         states = [replace(state, entries=_entries(store, state)) for state in states]
     if not stale and not unseen:
@@ -107,7 +107,11 @@ def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None,
             other.save(state.package, state.head, _entries(store, state))
     finally:
         store.close()
-    return Refreshed(states, other, stale, unseen, unread)
+    return Refreshed(states, other, stale, {package: _said(error) for package, error in unseen.items()}, unread)
+
+
+def _said(error: Exception) -> str:
+    return str(error) or type(error).__name__
 
 
 def _work(parts: Parts, states: list[State], is_good: Callable[[Head], bool]) -> tuple[Look, Mapping[str, OSError]] | None:
@@ -115,12 +119,22 @@ def _work(parts: Parts, states: list[State], is_good: Callable[[Head], bool]) ->
     files, store = parts.files, parts.store
     if not files.all_packages() <= set(files.packages) and all(is_good(state.head) for state in states):  # one alone: the others are looked at when it has work
         look = files.look(files.packages)
-        if not look.unseen and not any(detect(look.snapshot(state.package), store.files(state.package), False) for state in states):
+        if not look.unseen and not any((state.head["descriptor"], state.head["strings"]) != (look.stamp(look.path(state.package, "descriptor.json")), digest_of_strings(look, state.package))
+                                       or detect(look.snapshot(state.package), store.files(state.package), False) for state in states):
             return None
     look = files.look()
     if look.unseen:
         return look.remembering({package: store.files(package) if store.head(package) else {} for package in look.unseen}), look.unseen
     return None if all(is_good(state.head) and state.head["seen"] == look.digest for state in states) else (look, {})
+
+
+def _forget_gone(files: WorkspaceFiles, store: Store) -> None:
+    """The rows of the packages that are no longer there, when the call is for all there are. The disk is asked after the store: a package that arrived and was saved
+    by another call meanwhile is there."""
+    gone = store.packages() - set(files.packages)
+    if gone and files.all_packages() <= set(files.packages):
+        look = files.look()
+        store.forget(gone - {folder for folder in look.folders if look.stamp(look.path(folder, "descriptor.json"))})
 
 
 def _entries(store: Store, state: State) -> dict[NodeId, Entry]:
@@ -138,7 +152,7 @@ def _update(parts: Parts, state: State, around: Around, registry: str, platform:
     """The package as it is now, not saved; without entries when its rows stand as they are."""
     began, files, store, look, package = parts.now(), parts.files, parts.store, around.now.look, state.package
     disk, reading, before = look.snapshot(package), Reading(files, look), {}
-    strings = digest_of_strings(look, package)
+    descriptor, strings = look.stamp(look.path(package, "descriptor.json")), digest_of_strings(look, package)
     counts = state.head["cultures"] if strings == state.head.get("strings") else cultures(reading, package)
     culture = primary_culture(counts, parts.culture)
     with store.reading():
@@ -146,14 +160,14 @@ def _update(parts: Parts, state: State, around: Around, registry: str, platform:
         rebuild = rebuild or must_rebuild(head, registry, platform)
         was = Known(head, store.files(package), store.made_from(package)) if head else Known()
         todo = complete(detect(disk, was.files, rebuild), was, around.now, around.names_digest, culture)
-        is_new = bool(todo) or rebuild or (culture, strings) != (head.get("culture"), head.get("strings"))
+        is_new = bool(todo) or rebuild or (descriptor, culture, strings) != (head.get("descriptor"), head.get("culture"), head.get("strings"))
         if is_new and head:
             before = store.entries(package)
     entries = {}
     if is_new:
         try:
             described = files.package(package)  # before the work: it may not open
-        except OSError as error:
+        except (OSError, ValueError) as error:
             raise _Closed from error
         platform = head.get("platform", "") if platform is None else platform
         for node in sorted(disk, key=by_place):
@@ -161,7 +175,7 @@ def _update(parts: Parts, state: State, around: Around, registry: str, platform:
                              matched_again(files, around, node, before[node]) if node in todo.match else before[node])
         now = parts.now()
         head = {"format": INDEX_FORMAT, "registry": registry, "package": described.name, "version": described.version, "platform": platform,
-                "depends_on": [needed.name for needed in described.depends_on], "culture": culture, "cultures": dict(sorted(counts.items())), "strings": "" if reading.unread else strings,
+                "depends_on": [needed.name for needed in described.depends_on], "descriptor": descriptor, "culture": culture, "cultures": dict(sorted(counts.items())), "strings": "" if reading.unread else strings,
                 "built": now.strftime("%Y-%m-%dT%H:%M:%S"), "seconds": round((now - began).total_seconds(), 2)}
     unsettled = {f"{path} could not be read": "" for path in reading.unread}
     unsettled |= {what: f" ({key_of(node)})" for node in entries for what in behind(node, entries[node]["made_from"], around.now)}

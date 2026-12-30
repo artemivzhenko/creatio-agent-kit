@@ -98,7 +98,7 @@ def rows_of(db: Path) -> dict[str, Counter]:
             for mine in ("collection", "to_key", "made_from"):  # only the new store has them; the parity cases hold the first two against the files and the name
                 row.pop(mine, None)
             if "head" in row:  # a culture without a key counts as none: the current tree reads a UTF-16 file as an empty one, the copy does not read it
-                head = {key: value for key, value in json.loads(row["head"]).items() if key not in ("built", "seconds", "store", "save", "strings", "names", "seen")}
+                head = {key: value for key, value in json.loads(row["head"]).items() if key not in ("built", "seconds", "store", "save", "strings", "names", "seen", "descriptor")}
                 head["cultures"], cultures = ({culture: keys for culture, keys in counts.items() if keys} for counts in (head["cultures"], json.loads(row["cultures"])))
                 row |= {"head": json.dumps(head), "cultures": json.dumps(cultures)}
             found[table][json.dumps(row, sort_keys=True)] += 1

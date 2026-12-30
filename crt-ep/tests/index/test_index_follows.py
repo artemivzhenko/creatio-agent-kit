@@ -17,7 +17,7 @@ import sqlite3
 import sys
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,6 +30,7 @@ import workspace as W  # noqa: E402
 from creatio_schemas.entity.catalog import stock  # noqa: E402
 
 from crt_ep.application.index import coordinator  # noqa: E402
+from crt_ep.application.ports.site import SiteSchema  # noqa: E402
 from crt_ep.infrastructure.files import workspace as disk  # noqa: E402
 from crt_ep.infrastructure.files.workspace import Workspace  # noqa: E402
 from crt_ep.infrastructure.index.store import SqliteStore  # noqa: E402
@@ -346,7 +347,7 @@ def test_a_file_closed_once_is_tried_again():
 def shut(folder: Path) -> Iterator[None]:
     """The folder does not say what is in it, and what lies in it cannot be asked for or opened, as one that is denied to us. All of it below the bridge, which
     has its own functions in place of those of `pathlib`."""
-    scandir, is_there = os.scandir, {name: getattr(os.path, name) for name in ("exists", "isfile")}
+    scandir, stat, is_there = os.scandir, os.stat, {name: getattr(os.path, name) for name in ("exists", "isfile")}
     text = Workspace.text
 
     def is_in(path) -> bool:
@@ -357,12 +358,17 @@ def shut(folder: Path) -> Iterator[None]:
             raise PermissionError(f"{folder.name} is closed")
         return scandir(path)
 
+    def no_stat(path, *given, **more):
+        if not isinstance(path, int) and is_in(path):
+            raise PermissionError(f"{path} is closed")
+        return stat(path, *given, **more)
+
     def no_text(self, package, path):
         if is_in(self.folder / package / path):
             raise PermissionError(f"{path} is closed")
         return text(self, package, path)
 
-    with (patch.object(os, "scandir", refuse), patch.object(Workspace, "text", no_text),
+    with (patch.object(os, "scandir", refuse), patch.object(os, "stat", no_stat), patch.object(Workspace, "text", no_text),
           patch.object(os.path, "exists", lambda path: not is_in(path) and is_there["exists"](path)), patch.object(os.path, "isfile", lambda path: not is_in(path) and is_there["isfile"](path))):
         yield
 
@@ -636,6 +642,315 @@ def test_an_empty_package_takes_what_the_call_names():
             platforms = [json.loads(head)["platform"] for (head,) in connection.execute("select head from packages")]
             connection.close()
             assert platforms == [version] * 2
+
+
+def head(ws: Path, package: str) -> dict:
+    connection = sqlite3.connect(reach.store_path(ws))
+    try:
+        return json.loads(connection.execute("select head from packages where name = ?", (package,)).fetchone()[0])
+    finally:
+        connection.close()
+
+
+def test_the_head_follows_the_descriptor_of_its_package():
+    """Of an empty package as well, and of one that is asked for alone. No item is made again for it."""
+    for is_alone in (False, True):
+        with two_packages() as (ws, base, other):
+            W.create_object(base, "UsrOrder", "Order")
+            call(ws)
+            for package in (base, other):
+                W.set_pkg_descriptor(package, PackageVersion="8.3.0", DependsOn=[{"UId": W.uid("far"), "Name": "UsrFar", "PackageVersion": "1"}])
+                assert call(package if is_alone else ws) == ([], "")
+                assert (head(ws, package.name)["version"], head(ws, package.name)["depends_on"]) == ("8.3.0", ["UsrFar"]), (package.name, is_alone)
+            call(ws)
+            is_as_new(ws)
+
+
+def test_a_descriptor_of_a_package_that_cannot_be_read_is_said_until_it_can():
+    """Closed, or no descriptor any more: the head stays as it was, the others go on, and the next call tries again."""
+    for is_closed in (True, False):
+        with two_packages() as (ws, base, other):
+            W.create_object(base, "UsrOrder", "Order")
+            call(ws)
+            path = base / "descriptor.json"
+            whole = W.read_text_raw(path).replace("8.2.3", "8.3.0")
+            put(path, whole if is_closed else "{")
+            put(other / "Files/cs/UsrFar.cs", "class UsrFar { }")
+            with closed("UsrBase/descriptor.json") if is_closed else nullcontext():
+                for _ in range(2):
+                    with door.refreshed(ws) as (_, done, _):
+                        assert set(done.unseen) == {"UsrBase"} and not done.stale and len(done.store.entries("UsrBase")) == 1, is_closed
+            assert head(ws, "UsrBase")["version"] == "8.2.3" and entry(ws, "Files/cs/UsrFar.cs", "UsrNext")
+            put(path, whole)
+            assert call(ws) == ([], "") and head(ws, "UsrBase")["version"] == "8.3.0"
+            is_as_new(ws)
+
+
+def test_what_a_descriptor_says_of_the_wrong_kind_is_an_error_of_its_package():
+    """The others are answered; `index` makes them, and then says which file it is."""
+    for says in ('{"DependsOn": [null]}', '{"PackageVersion": {}}', '{"DependsOn": [{"Name": 7}]}', '{"Name": null}', '{"DependsOn": 7}', "[]", None,
+                 '{"DependsOn": [{"Name": 0}]}', '{"DependsOn": [{"UId": false}]}', '{"DependsOn": false}', '{"DependsOn": {}}',  # what the model would fill in
+                 r'{"PackageVersion": "\ud800"}', r'{"Name": "\ud800"}', r'{"DependsOn": [{"Name": "\ud800"}]}'):  # and a text that is none in UTF-8
+        with two_packages() as (ws, base, other):
+            W.create_object(base, "UsrOrder", "Order")
+            W.set_pkg_descriptor(base, DependsOn=[{"UId": W.uid("next"), "Name": "UsrNext"}])
+            call(ws)
+            whole = W.read_text_raw(base / "descriptor.json")
+            put(base / "descriptor.json", "{" if says is None else f'{{"Descriptor": {says}}}')
+            put(other / "Files/cs/UsrFar.cs", "class UsrFar { }")
+            try:
+                door.index_workspace(ws)
+                raise AssertionError(says)
+            except ValueError as error:
+                assert str(error).startswith("packages/UsrBase/descriptor.json: "), (says, error)
+            assert entry(ws, "Files/cs/UsrFar.cs", "UsrNext") and head(ws, "UsrBase")["depends_on"] == ["UsrNext"], says
+            put(other / "Files/cs/UsrFar.cs", "class UsrFar { int edited; }")
+            first, second, *_ = door.find_schema(ws, "UsrFar").splitlines()
+            assert first.startswith("(index stale: UsrBase is as it was last seen - it cannot be looked at: packages/UsrBase/descriptor.json: ") and second.startswith("Files/cs/UsrFar.cs"), (says, first)
+            put(base / "descriptor.json", whole)
+            call(ws)
+            is_as_new(ws)
+
+
+def test_the_strings_of_a_package_asked_for_alone_are_followed():
+    """Those that belong to no item, so no item changed: three more in another culture, or a tie that the project decides since the last call."""
+    for keys, project in ((3, None), (2, "uk-UA")):
+        with two_packages() as (ws, base, _):
+            W.create_object(base, "UsrOrder", "Order", columns=[("UsrCode", W.SHORT_TEXT_UID)])
+            call(ws)
+            if project:
+                put(ws / "project.json", json.dumps({"culture": project}))
+            put(base / "Resources/UsrNobody.Entity/resource.uk-UA.xml", W.resource_xml("uk-UA", {f"UsrS{number}": "x" for number in range(keys)}))
+            call(base)
+            assert head(ws, "UsrBase")["culture"] == "uk-UA" and entry(ws, "UsrOrder")["columns"] == {"UsrCode": None}, keys
+            call(ws)
+            is_as_new(ws)
+
+
+def test_the_culture_of_the_project_is_followed():
+    """Where it decides a tie, for the workspace and for a package alone; the other package has more strings in one culture, and stays."""
+    for is_alone in (False, True):
+        with two_packages() as (ws, base, other):
+            W.create_object(base, "UsrOrder", "Order", columns=[("UsrCode", W.SHORT_TEXT_UID)], extra_cultures={"uk-UA": {"Caption": "Zamovlennya", "Columns.UsrCode.Caption": "Kod"}})
+            W.create_object(other, "UsrFar", "Far")
+            call(ws)
+            for culture, caption in (("uk-UA", "Kod"), ("en-US", "UsrCode")):
+                put(ws / "project.json", json.dumps({"culture": culture}))
+                assert call(base if is_alone else ws)[0] == [("UsrBase", "UsrOrder")], (culture, is_alone)
+                assert head(ws, "UsrBase")["culture"] == culture and entry(ws, "UsrOrder")["columns"] == {"UsrCode": caption}
+                assert call(ws) == ([], "")
+                is_as_new(ws)
+
+
+# ---------- a package that went ----------
+
+def packages_in_store(ws: Path) -> set[str]:
+    """In any table; the captions as well."""
+    connection = sqlite3.connect(reach.store_path(ws))
+    try:
+        return {name for table, column in (("packages", "name"), *((table, "package") for table in ("nodes", "files", "edges", "refs", "captions"))) for (name,) in connection.execute(f"select {column} from {table}")}
+    finally:
+        connection.close()
+
+
+def with_a_guest(base: Path, other: Path) -> None:
+    """The second package has a lookup, a binding of it, and a reader of the object of the first one."""
+    W.create_object(base, "UsrOrder", "Order")
+    W.create_object(other, "UsrStatus", "Status", parent_name="BaseLookup", parent_uid=W.BASE_LOOKUP_UID)
+    W.create_binding(other, "UsrRows", "UsrStatus")
+    put(other / "Files/cs/UsrReader.cs", 'class UsrReader { void Run(UserConnection uc) { var s = new Select(uc).Column("Id").From("UsrOrder"); } }')
+    put(base / "Files/cs/UsrNear.cs", "class UsrNear { UsrStatus s; }")
+
+
+def test_a_package_that_went_leaves_nothing():
+    """Its folder, or only its descriptor. Nobody finds it, its lookup or its reader, and what an installation and a site brought stays."""
+    for is_folder in (True, False):
+        with two_packages() as (ws, base, other):
+            with_a_guest(base, other)
+            call(ws)
+            store = SqliteStore(reach.store_path(ws), ())
+            store.save_platform({"platform_version": "8.3.2"}, [("UsrNext", "UsrStatus", "Caption", "en-US", "Status")])
+            store.save_site("dev", "2026-12-30T00:00:00Z", [], [SiteSchema("UsrFar", "aa", "object", "UsrNext", None)])
+            store.close()
+            assert "UsrStatus" in door.lookups(ws) and "UsrReader.cs" in door.find_schema(ws, "UsrOrder")
+            if is_folder:
+                shutil.rmtree(other)
+            else:
+                (other / "descriptor.json").unlink()
+            call(ws)
+            assert packages_in_store(ws) == {"UsrBase"}
+            assert "in UsrNext" not in door.find_schema(ws, "UsrStatus") and "UsrStatus" not in door.lookups(ws) and "UsrReader.cs" not in door.find_schema(ws, "UsrOrder")
+            assert (not entry(ws, "Files/cs/UsrNear.cs")["refs"]) == is_folder  # without a descriptor it is no package, and its schemas have names all the same
+            store = SqliteStore(reach.store_path(ws), ("UsrBase",))
+            assert store.platform() == ({"platform_version": "8.3.2"}, 1) and len(store.on_sites("UsrFar")) == 1
+            store.close()
+            is_as_new(ws)
+
+
+def test_a_call_for_one_package_deletes_nothing():
+    with two_packages() as (ws, base, other):
+        with_a_guest(base, other)
+        call(ws)
+        shutil.rmtree(other)
+        W.create_package(ws, "UsrThird")
+        call(base)
+        assert packages_in_store(ws) == {"UsrBase", "UsrNext"}
+        call(ws)
+        assert packages_in_store(ws) == {"UsrBase", "UsrThird"}
+        is_as_new(ws)
+
+
+def test_a_package_that_cannot_be_looked_at_did_not_go():
+    """Its folder does not say whether it still has a descriptor: it is named, and what was known of it is the answer. Or only the first asking gets no: then nothing is
+    wrong with it."""
+    is_file = os.path.isfile
+    with two_packages() as (ws, base, other):
+        with_a_guest(base, other)
+        call(ws)
+        wanted = rows(ws)
+        with shut(other):
+            for ask in (lambda: door.find_schema(ws, "UsrStatus"), lambda: door.lookups(ws)):
+                first, *answer = ask().splitlines()
+                assert first.startswith("(index stale: UsrNext is as it was last seen") and "UsrStatus" in "".join(answer), (first, answer)
+            assert rows(ws)["nodes"] == wanted["nodes"]
+        with patch.object(os.path, "isfile", lambda path: Path(path) != other / "descriptor.json" and is_file(path)):
+            assert door.find_schema(ws, "UsrStatus").startswith("UsrStatus  object in UsrNext")
+        call(ws)
+        assert rows(ws) == wanted
+        is_as_new(ws)
+
+
+def test_a_package_whose_folder_is_spelled_otherwise_now_is_one():
+    if os.name != "nt":
+        return
+    with two_packages() as (ws, base, other):
+        with_a_guest(base, other)
+        call(ws)
+        other.rename(other.with_name("away"))
+        other.with_name("away").rename(other.with_name("USRNEXT"))
+        call(ws)
+        assert packages_in_store(ws) == {"UsrBase", "USRNEXT"}
+        is_as_new(ws)
+
+
+def test_a_store_that_refuses_loses_a_package_with_the_next_call():
+    with two_packages() as (ws, base, other):
+        with_a_guest(base, other)
+        call(ws)
+        shutil.rmtree(other)
+        refused = []
+        with patch.object(SqliteStore, "forget", lambda *given: refused.append(1)):
+            assert call(ws)[1] == ""
+        assert refused and packages_in_store(ws) == {"UsrBase", "UsrNext"}
+        assert call(ws) == ([], "") and packages_in_store(ws) == {"UsrBase"}  # though nothing else is to be done
+        is_as_new(ws)
+
+
+def test_a_package_that_arrives_while_another_goes():
+    """After our list was made another call finds it and saves it. It stays; and when it is the one that went, the worst is that it is built once more."""
+    for name in ("UsrLate", "UsrNext"):
+        with two_packages() as (ws, base, other):
+            with_a_guest(base, other)
+            call(ws)
+            shutil.rmtree(other)
+
+            def arrive():
+                put(W.create_package(ws, name) / "Files/cs/UsrLate.cs", "class UsrLate { UsrOrder o; }")
+                call(ws)
+
+            for moment in ("packages", "forget"):
+                with before(SqliteStore, moment, arrive):
+                    call(ws)
+                if moment == "packages":
+                    assert name in packages_in_store(ws)
+                call(ws)
+                assert packages_in_store(ws) == {"UsrBase", name}
+                is_as_new(ws)
+                shutil.rmtree(ws / "packages" / name)
+
+
+def test_a_package_that_comes_back_before_the_last_look_did_not_go():
+    """Our list and the list of the disk were without it."""
+    with two_packages() as (ws, base, other):
+        with_a_guest(base, other)
+        call(ws)
+        shutil.move(other, ws / "away")
+        lists, all_packages = [], Workspace.all_packages
+
+        def listed(self):
+            lists.append(all_packages(self))
+            return lists[-1]
+
+        def back():
+            shutil.move(ws / "away", other)
+
+        with patch.object(Workspace, "all_packages", listed), before(Workspace, "look", back, when=lambda *given: len(lists) == 2):
+            door.lookups(ws)
+        assert packages_in_store(ws) == {"UsrBase", "UsrNext"}
+        call(ws)
+        is_as_new(ws)
+
+
+def test_a_folder_that_may_not_be_asked_about_is_not_guessed_at():
+    """The one the caller names: is it a package, or has it packages? Taken for the wrong one it would be a workspace of its own, over the same store."""
+    real = os.stat
+    with two_packages() as (ws, base, other):
+        with_a_guest(base, other)
+        call(ws)
+        wanted = rows(ws)
+        for asked, refused in ((ws / "packages", ws / "packages/descriptor.json"), (ws, ws / "descriptor.json"), (ws, ws / "packages"), (base, base / "descriptor.json")):
+            for ask in (door.lookups, door.index_workspace):
+                left = [refused]
+
+                def stat(path, *given, **more):
+                    if not isinstance(path, int) and left and Path(path) == refused:
+                        raise PermissionError(f"{left.pop().name} is closed")
+                    return real(path, *given, **more)
+
+                with patch.object(os, "stat", stat):
+                    try:
+                        ask(asked)
+                        raise AssertionError((asked, refused))
+                    except PermissionError as error:
+                        assert str(error) == f"{refused.name} is closed"
+                assert rows(ws) == wanted, (asked, refused)
+        assert "UsrStatus" in door.lookups(ws / "packages") and rows(ws) == wanted
+
+
+def test_a_folder_of_packages_among_the_packages():
+    """It is one folder more, empty or not: the workspace is not looked for a second time."""
+    for has_guest in (False, True):
+        with two_packages() as (ws, base, other):
+            with_a_guest(base, other)
+            call(ws)
+            shutil.rmtree(other)
+            (ws / "packages/packages").mkdir()
+            if has_guest:
+                W.create_object(W.create_package(ws / "packages", "UsrGuest"), "UsrFar", "Far")
+            call(ws)
+            assert packages_in_store(ws) == {"UsrBase"}, has_guest
+            call(base)
+            is_as_new(ws)
+
+
+def test_the_last_package_goes():
+    """No call reaches the store: the folder is no workspace any more. Its rows go with the first call for all packages there are again."""
+    with two_packages() as (ws, base, other):
+        with_a_guest(base, other)
+        call(ws)
+        for package in (base, other):
+            shutil.rmtree(package)
+        for ask in (door.lookups, door.index_workspace):
+            try:
+                ask(ws)
+                raise AssertionError("there is nothing to ask")
+            except FileNotFoundError as error:
+                assert str(error) == f"{ws} is neither a package nor a folder with packages"
+        assert packages_in_store(ws) == {"UsrBase", "UsrNext"}
+        W.create_package(ws, "UsrThird")
+        call(ws)
+        assert packages_in_store(ws) == {"UsrThird"}
+        is_as_new(ws)
 
 
 # ---------- the orders of events ----------

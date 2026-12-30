@@ -224,8 +224,8 @@ def look(folder: Path, root: Path, only: frozenset[str] | None = None) -> Look:
             if name == base:
                 raise  # then nothing is seen
             tree[name], refused[name] = {}, error
-            if name.rpartition("/")[0] == base and os.path.isfile(os.path.join(path, "descriptor.json")):  # a closed package may still say that it is one
-                tree[name]["descriptor.json"] = _stamp(Path(path, "descriptor.json"))
+            if name.rpartition("/")[0] == base and scan.is_package(Path(path)):  # a closed package is one; it counts as last seen, so its stamp is no matter
+                tree[name]["descriptor.json"] = [0, 0]
             return
         names = tree[name] = {}
         for entry in found:

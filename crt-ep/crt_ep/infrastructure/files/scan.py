@@ -3,17 +3,39 @@
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
 
+def _is(kind: Callable[[int], bool], path: Path) -> bool:
+    """`kind`: a file or a folder. Only "not found" is a no; any other error says nothing, and goes to the caller."""
+    try:
+        return kind(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def is_package(folder: Path) -> bool:
+    """For a folder inside a folder of packages: one that may not be asked about can be a package, and is then named as one that cannot be looked at."""
+    try:
+        return _is(stat.S_ISREG, folder / "descriptor.json")
+    except OSError:
+        return True
+
+
+def packages_in(folder: Path) -> list[Path]:
+    return sorted(path for path in folder.iterdir() if is_package(path))
+
+
 def packages_of(path: Path | str) -> list[Path]:
-    """The package folders a path means: a package, a clio workspace root, or a folder of packages."""
+    """The package folders a path means: a package, a clio workspace root, or a folder of packages. Which one it is has to be known, or it would be another workspace
+    over the same store: a refusal is raised."""
     path = Path(path)
-    if (path / "descriptor.json").is_file():  # by the name its folder has on the disk, whatever was typed: the store knows it by that one
+    if _is(stat.S_ISREG, path / "descriptor.json"):  # by the name its folder has on the disk, whatever was typed: the store knows it by that one
         return [next((child for child in path.parent.iterdir() if norm(child.name) == norm(path.name)), path)]
-    root = path / "packages" if (path / "packages").is_dir() else path
-    packages = sorted(p for p in root.iterdir() if (p / "descriptor.json").is_file()) if root.is_dir() else []
+    root = path / "packages" if _is(stat.S_ISDIR, path / "packages") else path
+    packages = packages_in(root) if _is(stat.S_ISDIR, root) else []
     if not packages:
         raise FileNotFoundError(f"{path} is neither a package nor a folder with packages")
     return packages
