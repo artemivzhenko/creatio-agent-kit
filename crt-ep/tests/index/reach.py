@@ -27,7 +27,7 @@ if str(ROOT) not in sys.path:
 if str(TOOLS) not in sys.path:
     sys.path.append(str(TOOLS))
 
-from crt_ep.application.index import plan  # noqa: E402
+from crt_ep.application.index import coordinator, plan  # noqa: E402
 from crt_ep.domain.schema.identity import NodeId, key_of  # noqa: E402
 from crt_ep.infrastructure.index import store  # noqa: E402
 from crt_ep.infrastructure.legacy import kinds  # noqa: E402
@@ -203,6 +203,22 @@ def _refresh_alone(package: Path, rebuild: bool = False) -> dict:
     said = door.index_workspace(package, rebuild=rebuild).splitlines()
     named = {title: names.partition(" ... +")[0].split(", ") for title, colon, names in (line.strip().partition(": ") for line in said if line.startswith("    "))}
     return {title: named.get(title, []) for title in ("added", "changed", "removed")}
+
+
+def rows_taken(workspace: Path, package: str, *, whole: bool) -> dict:
+    """What a refresh hands out of a package it did not make: whether its head has other names than before, and what its rows refer to. With `whole` from the call
+    itself, as the command `index` takes it; else from the store of the answer."""
+    parts, _ = door._parts(Path(workspace))  # noqa: SLF001 - no door says it
+    names, done = parts.store.head(package)["names"], None
+    try:
+        done = coordinator.refresh(parts, whole=whole, spare=lambda: store.SqliteStore.throwaway(parts.files.packages))
+        state = next(state for state in done.states if state.package == package)
+        head, entries = (state.head, state.entries) if whole else (done.store.head(package), done.store.entries(package))
+        return {"is_spare": done.store is not parts.store, "has_other_names": head["names"] != names, "refs": sorted({name for entry in entries.values() for name in entry["refs"]})}
+    finally:
+        parts.store.close()
+        if done and done.store is not parts.store:
+            done.store.close()
 
 
 def refresh_package(package: Path, *, rebuild: bool = False, glob_folder: str | None = None, glob_order: str | None = None) -> dict:
@@ -575,84 +591,6 @@ def run_killed_mid_write(workspace: Path, boundary: str = "before_commit", *, in
         "stdout": done.stdout.strip(),
         "stderr": done.stderr.strip(),
     }
-
-
-def is_wal_pragma(sql: str | None) -> bool:
-    """True when `sql` sets `pragma journal_mode = wal`, ignoring case and spacing."""
-    return isinstance(sql, str) and "".join(sql.lower().split()) == "pragmajournal_mode=wal"
-
-
-def run_locked_new_store(workspace: Path, pkg_name: str, *, hold_lock: bool = True) -> dict:
-    """Deterministically hold a RESERVED lock (`BEGIN IMMEDIATE`) right before `pragma journal_mode = wal` on a brand-new
-    store during a refresh. Proves the lock was held at the WAL pragma even when nothing fails, and binds
-    `failed_sql` strictly to the escaping exception."""
-    db = store_path(workspace)
-    holder: list[sqlite3.Connection] = []
-    real_sqlite3 = store.sqlite3
-    exc_sql: dict[int, str] = {}
-    info: dict = {"error": None, "failed_sql": None, "wal_seen": False, "lock_held_at_wal": False}
-
-    class _TracingConn:
-        def __init__(self, real: sqlite3.Connection):
-            self._real = real
-
-        def __enter__(self):
-            self._real.__enter__()
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return self._real.__exit__(exc_type, exc, tb)
-
-        def create_function(self, *args, **kwargs):
-            return self._real.create_function(*args, **kwargs)
-
-        def execute(self, sql, *args, **kwargs):
-            if isinstance(sql, str) and is_wal_pragma(sql):
-                info["wal_seen"] = True
-                if hold_lock and not holder:
-                    h = real_sqlite3.connect(db, isolation_level=None)
-                    h.execute("begin immediate")
-                    holder.append(h)
-                    info["lock_held_at_wal"] = True
-            try:
-                return self._real.execute(sql, *args, **kwargs)
-            except sqlite3.OperationalError as exc:
-                if isinstance(sql, str):
-                    exc_sql[id(exc)] = " ".join(sql.strip().lower().split())
-                raise
-
-        def executemany(self, sql, *args, **kwargs):
-            return self._real.executemany(sql, *args, **kwargs)
-
-        def commit(self):
-            return self._real.commit()
-
-        def close(self):
-            return self._real.close()
-
-    class _SqliteProxy:
-        def __getattr__(self, name: str):
-            return getattr(real_sqlite3, name)
-
-        def connect(self, *args, **kwargs):
-            return _TracingConn(real_sqlite3.connect(*args, **kwargs))
-
-    store.sqlite3 = _SqliteProxy()
-    try:
-        try:
-            _refresh_alone(Path(workspace) / "packages" / pkg_name)
-        except Exception as exc:  # noqa: BLE001 - capture exact escaping error and its own SQL statement
-            info["error"] = f"{type(exc).__name__}: {exc}"
-            info["failed_sql"] = exc_sql.get(id(exc))
-    finally:
-        store.sqlite3 = real_sqlite3
-        for h in holder:
-            try:
-                h.execute("rollback")
-            except sqlite3.OperationalError:
-                pass
-            h.close()
-    return info
 
 
 def spawn_barrier_refresh(workspace: Path, *, inject: bool = True) -> tuple[subprocess.Popen, bool]:

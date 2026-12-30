@@ -8,6 +8,7 @@ behind, also when it was refreshed alone, saved late, or not at all.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
@@ -97,14 +98,14 @@ def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None,
     _forget_gone(files, store)
     if unseen and spare is None:
         raise next(iter(unseen.values()))
-    if whole:
-        states = [replace(state, entries=_entries(store, state)) for state in states]
+    if whole or stale or unseen:
+        states = _with_rows(store, states)
     if not stale and not unseen:
         return Refreshed(states, store, unread=unread)
     other = other or spare()
     try:
         for state in states:
-            other.save(state.package, state.head, _entries(store, state))
+            other.save(state.package, state.head, state.entries)
     finally:
         store.close()
     return Refreshed(states, other, stale, {package: _said(error) for package, error in unseen.items()}, unread)
@@ -137,8 +138,13 @@ def _forget_gone(files: WorkspaceFiles, store: Store) -> None:
         store.forget(gone - {folder for folder in look.folders if look.stamp(look.path(folder, "descriptor.json"))})
 
 
-def _entries(store: Store, state: State) -> dict[NodeId, Entry]:
-    return state.entries if state.entries is not None else store.entries(state.package) if state.head else {}
+def _with_rows(store: Store, states: list[State]) -> list[State]:
+    """With the rows of the packages this call did not make, and the head that belongs to them: another process may have saved since, and then this is its head."""
+    lacking = [state.package for state in states if state.entries is None]  # whether there are rows is for the head to say that is read with them
+    with store.reading() if lacking else nullcontext():
+        heads = {package: store.head(package) for package in lacking}
+        rows = {package: store.entries(package) if head else {} for package, head in heads.items()}
+    return [replace(state, head=heads.get(state.package, state.head), entries=rows.get(state.package, state.entries)) for state in states]
 
 
 def _around(parts: Parts, look: Look, unseen: Iterable[str]) -> Around:

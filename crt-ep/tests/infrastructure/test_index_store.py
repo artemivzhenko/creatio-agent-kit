@@ -2,11 +2,14 @@
 
 import shutil
 import json
+import os
 import re
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
@@ -424,6 +427,60 @@ def test_a_store_that_is_locked_or_empty_is_not_thrown_away():
             assert found.head("UsrPkg") == {} and found.formats() == (None, "10") and found.reset == "" and empty.is_file()
             with found.reading():
                 assert found.head("UsrPkg") == {}  # no tables yet: that is an answer
+
+
+def test_who_makes_a_new_store_waits_for_another_who_does():
+    """Also with the statement that is refused at once whatever the timeout is; not for ever, and not for a refusal that no waiting helps. When the lock becomes one that
+    SQLite does wait for, that is no second wait."""
+    for is_let_go in (True, False):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp, patch.object(store, "WAIT", 5 if is_let_go else 1):
+            path = Path(temp) / "x.sqlite"
+            other = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+            other.execute("begin immediate")
+            release = threading.Timer(0.3, lambda: other.execute("rollback"))
+            release.start() if is_let_go else None
+            try:
+                store.connect(path).close()
+                assert is_let_go
+            except sqlite3.OperationalError as error:
+                assert not is_let_go and str(error) == "database is locked"
+            release.join() if is_let_go else None
+            other.close()
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp, patch.object(store, "WAIT", 1):
+        path = Path(temp) / "x.sqlite"
+        other = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        other.execute("pragma cache_size = 1")
+        other.execute("begin immediate")
+        # More than its cache holds goes to the file before the end, and for that SQLite takes the exclusive lock: in the same transaction, so there is no gap.
+        harder = threading.Timer(0.8, lambda: other.execute("create table t as select randomblob(1000000) as x"))
+        harder.start()
+        began = time.monotonic()
+        try:
+            store.connect(path)
+            raise AssertionError("it is locked")
+        except sqlite3.OperationalError:
+            assert time.monotonic() - began < 1.7, time.monotonic() - began  # a second wait would end after 1.8
+        harder.join()
+        reader = sqlite3.connect(path, timeout=0)
+        try:
+            reader.execute("select * from sqlite_master")
+            raise AssertionError("the lock did not become exclusive")
+        except sqlite3.OperationalError as error:
+            assert str(error) == "database is locked"
+        reader.close()
+        other.close()
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+        path = Path(temp) / "x.sqlite"
+        sqlite3.connect(path).execute("create table t (x)")
+        os.chmod(path, stat.S_IREAD)
+        began = time.monotonic()
+        try:
+            store.connect(path)
+            raise AssertionError("it is read-only") if os.name == "nt" or os.geteuid() else sqlite3.OperationalError
+        except sqlite3.OperationalError:
+            assert time.monotonic() - began < 1
+        finally:
+            os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
 
 
 def test_a_store_that_may_not_be_asked_about_is_a_refusal_in_a_reading():

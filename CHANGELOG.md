@@ -5,6 +5,8 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S72-T05C: several processes that make the store of the `crt-ep` index at one moment wait for each other, and none answers with "database is locked" any more; an answer is of one state of the store, so an object is not listed without the
+  binding another process has just dropped; a head that goes into the store of one call is that of its rows. The store stays as it is.
 - S72-T05B: the index of `crt-ep` follows what stands around the items. A new version or another `DependsOn` in the descriptor of a package is in its head with the next call, without an item built again; another `culture` in `project.json`
   is followed at once, and only by the packages where it decides a tie; a package that went loses its rows with the next call for the whole workspace, one in a closed folder does not. A package whose descriptor is broken, or that is closed to us
   as a whole, is named and stays as it was last seen, and no longer ends a question about the others; `index` makes the others first and then says which file it is. The store has format 10: every package is built once more, what the passes brought stays. Restart a server that ran before the update.

@@ -552,6 +552,36 @@ def test_a_store_that_may_not_be_asked_about_is_not_away():
             assert rows(ws) == wanted and call(ws) == ([], ""), times
 
 
+def test_the_stock_objects_of_an_answer_are_those_of_its_rows():
+    """Another process brings a lookup of a newer version of the platform, and makes the store for that version, right before the first statement about the objects."""
+    late = sorted(set(stock("").lookups) - set(stock("8.2.3").lookups))[0]
+    with two_packages() as (ws, base, _):
+        W.create_object(base, "UsrOrder", "Order")
+        project = ws / "project.json"
+        put(project, json.dumps({"environment": {"platformVersion": "8.2.3"}}))
+        call(ws, project=str(project))
+        wanted = door.lookups(ws)
+
+        def newer():
+            W.create_object(base, "UsrKind", "Kind", parent_name=late, parent_uid=stock("").entities.get(late, W.uid(late)))
+            put(project, json.dumps({"environment": {"platformVersion": stock_version}}))
+            call(ws, project=str(project))
+
+        stock_version = "8.3.2"
+        with before(SqliteStore, "objects", newer):
+            assert door.lookups(ws) == wanted
+        assert "UsrKind" in door.lookups(ws)
+
+
+def test_a_closed_package_that_another_process_brought_is_in_the_answer():
+    """There was no store when this call read its heads. The other process may look at the package, and saves it."""
+    with two_packages() as (ws, base, other):
+        with_a_guest(base, other)
+        with shut(other), before(Workspace, "look", lambda: reach.cli_call({"op": "refresh_workspace", "workspace": str(ws)})):
+            first, second, *_ = door.find_schema(ws, "UsrStatus").splitlines()
+        assert first.startswith("(index stale: UsrNext is as it was last seen") and second.startswith("UsrStatus  object in UsrNext"), (first, second)
+
+
 def lock(ws: Path) -> sqlite3.Connection:
     """The store in the mode where a reader can be locked out, and the connection that will do it."""
     connection = sqlite3.connect(reach.store_path(ws), isolation_level=None)

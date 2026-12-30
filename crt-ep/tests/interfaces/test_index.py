@@ -385,7 +385,6 @@ def test_a_column_read_through_a_child_follows_its_base():
 
 def test_two_writers_on_one_workspace():
     with workspace(UsrPkg=PAGES, UsrProc=PROCESSES) as ws:
-        refreshed(ws / "packages/UsrPkg")  # two that make the file at one moment can still lock each other out, as in the current tree
         failed = []
 
         def build(name):

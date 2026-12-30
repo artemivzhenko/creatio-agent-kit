@@ -521,7 +521,8 @@ def test_a_store_that_does_not_answer_is_a_refusal():
 
 
 def test_a_store_that_is_closed_to_us_is_not_a_closed_package():
-    """The answer is made from the disk. When the descriptor of the package does not open either, both are said and it stays as it was last seen."""
+    """The answer is made from the disk. When the descriptor of the package does not open either, both are said and it stays as it was last seen. The store refuses once:
+    one that refuses for good has no rows for the second case."""
     for question in ("head", "files", "made_from", "entries"):
         for is_package_closed in (False, True):
             world, spare = World(), Memory()
@@ -529,8 +530,11 @@ def test_a_store_that_is_closed_to_us_is_not_a_closed_package():
             world.disk["A"][ORDER] = "xy"
             parts, real, described = world.parts(), getattr(world.store, question), Files.package
 
+            refused = []
+
             def closed(package):
-                if world.store.is_reading:
+                if world.store.is_reading and package == "A" and not refused:
+                    refused.append(package)
                     raise PermissionError("the store is closed")
                 return real(package)
 

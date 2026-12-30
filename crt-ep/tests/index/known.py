@@ -11,7 +11,6 @@ from __future__ import annotations
 
 CAUSES: dict[str, tuple[str, str]] = {
     "M8": ("T05B", "The last package of a workspace went: the folder is no workspace any more, so no call reaches the store. Its rows go with the first call for all packages there are again."),
-    "concurrent-create": ("T05C", "Several writers creating one brand-new store at once fail with `database is locked`."),
     "alone": ("T10", "A package that is refreshed alone and has no change of its own is not held against the others."),
     "fast-stat": ("T08", "An edit that keeps file size and mtime is skipped by the fast mode."),
 }
@@ -35,5 +34,4 @@ GENERATED_KNOWN: list[tuple[tuple[tuple[str, tuple], ...], str, str, str, str, s
 
 # Stop and concurrency findings: (scenario, process, table, fact, card, cause)
 STOP_KNOWN: list[tuple[str, str, str, str, str, str]] = [
-    ('stop_concurrent_new_store', 'server', 'stop', 'new_store_lock (pragma journal_mode = wal): OperationalError: database is locked', 'T05C', 'concurrent-create'),
 ]

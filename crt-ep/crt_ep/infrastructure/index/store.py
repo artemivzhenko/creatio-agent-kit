@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import tempfile
+import time
 import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -27,6 +28,7 @@ from .tables import CAPTIONS_FTS, CAPTIONS_PLAIN, DDL, OF_ITEMS, OF_PACKAGES, OF
 INDEX_DIR = OWN_FOLDER
 STORE_NAME = "crt-ep.sqlite"  # not the name of the current tree: two trees that write one file would rebuild it for each other for ever
 LOG_NAME = "crt-ep-errors.log"
+WAIT = 5  # seconds for another process
 NODE = "n.package, n.collection, n.name"  # what `node_of` takes
 ITEM = "n.package = {0}.package and n.collection = {0}.collection and n.name = {0}.node"  # the item a row of another table belongs to
 
@@ -55,14 +57,24 @@ def connect(path: Path, write: bool = True) -> sqlite3.Connection:
         raise OSError(f"{path.parent}: the index folder cannot be opened ({e.strerror or e}); a junction or symlink whose target "
                       f"no longer exists? create the target or remove the link, then index again") from None
     try:
-        con = sqlite3.connect(path, timeout=5.0)
+        con = sqlite3.connect(path, timeout=WAIT)
     except sqlite3.OperationalError as e:
         raise OSError(f"{path}: the index store cannot be opened ({e})") from None
-    con.execute("pragma busy_timeout = 5000")
+    con.execute(f"pragma busy_timeout = {WAIT * 1000}")
     con.create_function("folded", 1, lambda name: name and folded(name), deterministic=True)  # a binding can name no object
     if not write:
         return con
-    con.execute("pragma journal_mode = wal")
+    con.execute("pragma busy_timeout = 100")  # so that no single try outlasts the wait
+    until = time.monotonic() + WAIT
+    while True:  # two that make one store: this statement is refused at once, whatever the timeout is
+        try:
+            con.execute("pragma journal_mode = wal")
+            break
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error) or time.monotonic() > until:
+                raise
+            time.sleep(0.02)
+    con.execute(f"pragma busy_timeout = {WAIT * 1000}")
     _make_tables(con)
     return con
 

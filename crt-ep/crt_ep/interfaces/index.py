@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -64,12 +65,14 @@ def package_lines(path: Path | str, kind: str = "") -> str:
 
 @contextmanager
 def refreshed(path: Path | str) -> Iterator[tuple[Parts, Refreshed, text.Places]]:
-    """The index of a call in line with the disk. Where the store cannot be written, one for this call takes its place."""
+    """The index of a call in line with the disk. Where the store cannot be written, one for this call takes its place. All that is asked of it is of one state."""
     parts, _ = _parts(Path(path))
     done = None
     try:
         done = refresh(parts, spare=lambda: SqliteStore.throwaway(parts.files.packages))
-        yield parts, done, {state.package: text.Place(state.head.get("package", state.package), str(parts.files.folder / state.package)) for state in done.states}
+        with done.store.reading():  # its state begins with the first head
+            done = replace(done, states=[replace(state, head=done.store.head(state.package)) for state in done.states])
+            yield parts, done, {state.package: text.Place(state.head.get("package", state.package), str(parts.files.folder / state.package)) for state in done.states}
     finally:
         parts.store.close()
         if done and done.store is not parts.store:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import gc
 import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -96,7 +97,7 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/entity/hierarchy.py": "72851a286215ca36b092502d16addb68a2e7646c64a45d2ee7fdefe014109239",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/entity/schema.py": "b62711799446cb5ca12f65241d23fe716131c22fec7b252f225422363c490acf",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/workspace.py": "2ee9a725daa5c13ea48fd00110d71aec28cf99d9f93c180c8af8f50418b95b80",
-        "crt-ep/crt_ep/application/index/coordinator.py": "af7321021d0cd48aca3978ef312fbafe204142b7e65582772c6c858abf01f50f",
+        "crt-ep/crt_ep/application/index/coordinator.py": "516ac53f81c2e99faac07ff580eca8bd50b52dcdb3492a77e8b3e7b17171f177",
         "crt-ep/crt_ep/application/index/inputs.py": "7744ea51214d23c8e87c1828f33fd9279f9465a83f6d8c14e3bd9253d943c466",
         "crt-ep/crt_ep/application/index/plan.py": "77b5a6d0ea51daddbb99563ad70691e45a0688bf7c4896c510c1f33ef105627e",
         "crt-ep/crt_ep/application/index/symbols.py": "29631f3361d3ff6c3d895ee8a0a9fa5537d6889b1687c0948cf7e5d54ea6f456",
@@ -110,10 +111,10 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "crt-ep/crt_ep/infrastructure/files/scan.py": "2ead6ca1f375ad108f6f5b34ab1b858927f0ace961a6cba43e7cfa7437a07adc",
         "crt-ep/crt_ep/infrastructure/files/store.py": "00a3d940547d94a1183ddad378a80a7e1f102c46aec98023258baa05ddf0a126",
         "crt-ep/crt_ep/infrastructure/files/workspace.py": "5a70bd17a2bfb335e32db10081c51c8dc8f783046220b4a3a1afadc7a4119863",
-        "crt-ep/crt_ep/infrastructure/index/store.py": "85582c7f59ce935f2ca60333486ce7d21af6b9e037a8b5affb265859f49862d3",
+        "crt-ep/crt_ep/infrastructure/index/store.py": "ff0c24e969977a6391ebc3579c4a1bd2628197b948f80b98517e973f8d9bed09",
         "crt-ep/crt_ep/infrastructure/index/tables.py": "ee26eba946758083806cc19285ed5e8b08e1de6223818ad8f984583828ffae52",
         "crt-ep/crt_ep/infrastructure/site/installation.py": "43cbbaf89da041e370b1bca09e873d3de61be098dc7132537ffb2e7a20f2c396",
-        "crt-ep/crt_ep/interfaces/index.py": "1fd4609265ebdfad102a3220b0e3fb2c17977505458d4b0927b4e87b1e90e990",
+        "crt-ep/crt_ep/interfaces/index.py": "3e1dee4915b6ba1e0411189b07572787a1c5a9659ab46332d6579057f10e6bac",
     },
     "stock_catalogue": {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/entity/assets/BaseEntity.metadata.json": "b16d7a0e97e9c7cb9e1eeb5059f2744c0598c4ee1f3643e830c96e7083296f6f",
@@ -479,23 +480,25 @@ def stop_two_refreshes_two_processes(root: Path, worker: reach.RefWorker, *, inj
     return findings
 
 
-def stop_concurrent_new_store(root: Path, worker: reach.RefWorker, *, inject: bool = True) -> list[tuple[str, str]]:
-    """Known from T04 (Items 12 & 4): a second connection deterministically holds a RESERVED lock at `pragma journal_mode = wal`
-    on a brand-new store; proves the lock was held even when nothing fails and verifies the escaping error's SQL statement."""
-    ws = W.build_small_workspace(root / "new_store_locked")
-    info = reach.run_locked_new_store(ws, "UsrBase", hold_lock=inject)
-    gc.collect()
-    assert info["wal_seen"] and info["lock_held_at_wal"], (
-        f"lock was not held at WAL pragma: wal_seen={info['wal_seen']} lock_held={info['lock_held_at_wal']}"
-    )
+def stop_four_processes_make_one_new_store(root: Path, worker: reach.RefWorker, *, inject: bool = True) -> list[tuple[str, str]]:
+    """Four OS processes come to the first save of one folder without a store and go on at one moment, several times over: each waits for the others, and none has to
+    answer from a store of its own."""
     findings: list[tuple[str, str]] = []
-    if info["error"] is not None:
-        assert reach.is_wal_pragma(info["failed_sql"]), (
-            f"escaping lock error came from unexpected statement {info['failed_sql']!r}: {info['error']}"
-        )
-        findings.append(("stop", f"new_store_lock (pragma journal_mode = wal): {info['error']}"))
-    reach.refresh_workspace(ws)
-    findings.extend(_compare(ws, worker, "after_recovery"))
+    for turn in range(6):
+        ws = W.build_small_workspace(root / f"new_store_{turn}")
+        found = [reach.spawn_barrier_refresh(ws, inject=inject) for _ in range(4)]
+        for proc, _ in found:
+            if inject:
+                proc.stdin.write("go\n")
+                proc.stdin.flush()
+        for at, (proc, _) in enumerate(found):
+            out, err = proc.communicate(timeout=60)
+            said = json.loads(out.strip() or "{}")
+            if proc.returncode or not said.get("ok") or said.get("stale"):
+                findings.append(("stop", f"turn {turn}, process {at}: {said.get('stale') or said.get('error') or err.strip()[-200:]}"))
+        assert all(inside for _, inside in found), "the four did not come to the first save together"
+        reach.refresh_workspace(ws)
+        findings.extend(_compare(ws, worker, f"after_turn_{turn}"))
     return findings
 
 
@@ -669,6 +672,64 @@ def stop_rows_are_replaced_before_they_are_confirmed(root: Path, worker: reach.R
     return _compare(ws, worker, "after_confirm")
 
 
+def stop_a_question_is_answered_from_one_state(root: Path, worker: reach.RefWorker, *, inject: bool = True) -> list[tuple[str, str]]:
+    """Between the first and the second statement of a question another process forgets the package it is about, or saves it otherwise; or right before the first one
+    about its items it gives the package another name and the object that is asked for. The answer is that of before."""
+    findings: list[tuple[str, str]] = []
+    for change, statement in (("goes", "bindings"), ("changes", "bindings"), ("is_renamed", "named")):
+        ws = W.build_small_workspace(root / f"question_{change}")
+        guest = W.create_package(ws, "UsrGuest")
+        if change != "is_renamed":
+            W.create_object(guest, "UsrVisit", "Visit", columns=[("UsrCode", W.SHORT_TEXT_UID)])
+            W.create_binding(guest, "UsrVisitRows", "UsrVisit")
+        reach.refresh_workspace(ws)
+        before = reach.find_schema(ws, "UsrVisit")
+        assert ("UsrVisitRows" in before) == (change != "is_renamed")
+
+        def other() -> None:
+            if change == "goes":
+                shutil.rmtree(guest)
+            elif change == "is_renamed":
+                W.set_pkg_descriptor(guest, Name="UsrOther")
+                W.create_object(guest, "UsrVisit", "Visit")
+            else:
+                shutil.rmtree(guest / "Data")
+                W.sub_raw(guest / "Schemas" / "UsrVisit" / "metadata.json", '"UsrCode"', '"UsrOther"')
+            reach.cli_call({"op": "refresh_workspace", "workspace": str(ws)})
+
+        ctx_mgr = reach.patch_before(statement, other) if inject else nullcontext({"fired": 0})
+        with ctx_mgr as state:
+            answer = reach.find_schema(ws, "UsrVisit")
+        assert state["fired"] == 1, "the other process did not come between"
+        if answer != before:
+            findings.append(("stop", f"{change}: the answer is of two states: {answer}"))
+        if reach.find_schema(ws, "UsrVisit") == before:
+            findings.append(("stop", f"{change}: the next question does not see it"))
+        findings.extend(_compare(ws, worker, f"after_{change}"))
+    return findings
+
+
+def stop_a_head_goes_with_its_rows(root: Path, worker: reach.RefWorker, *, inject: bool = True) -> list[tuple[str, str]]:
+    """Rows this call did not make are taken for the spare store, and for a call that wants them all. Another process saves them right before that: the head that comes
+    with them is of the same save."""
+    findings: list[tuple[str, str]] = []
+    for form in ("spare", "whole"):
+        ws = W.build_small_workspace(root / f"head_{form}")
+        reach.refresh_workspace(ws)
+        if form == "spare":
+            W.write_text_raw(ws / "packages" / "UsrBase" / "Files" / "cs" / "UsrExtra.cs", "// one\n")
+        refuses = reach.patch_save_locked(reach.store_path(ws)) if form == "spare" else nullcontext()
+        comes = reach.patch_before("entries", _Passing(ws), lambda package: package == "UsrThird") if inject else nullcontext({"fired": 0})
+        with refuses, comes as state:
+            taken = reach.rows_taken(ws, "UsrThird", whole=form == "whole")
+        assert state["fired"] == 1 and taken["is_spare"] == (form == "spare"), f"the other process did not save before the rows were taken: {state} {taken}"
+        if ("Files/cs/UsrLate.cs" in taken["refs"]) != taken["has_other_names"]:
+            findings.append(("stop", f"{form}: the head is of another save than its rows"))
+        reach.refresh_workspace(ws)
+        findings.extend(_compare(ws, worker, f"after_{form}"))
+    return findings
+
+
 STOP_SCENARIOS = [
     stop_mid_write,
     stop_between_packages,
@@ -678,12 +739,14 @@ STOP_SCENARIOS = [
     stop_edited_before_the_last_save_m12,
     stop_file_changed_while_read,
     stop_two_refreshes_two_processes,
-    stop_concurrent_new_store,
+    stop_four_processes_make_one_new_store,
     stop_two_readers_during_refresh,
     stop_another_process_saves_while_the_plan_is_made,
     stop_the_store_appears_while_the_plan_is_made,
     stop_another_process_saves_before_this_one,
     stop_rows_are_replaced_before_they_are_confirmed,
+    stop_a_question_is_answered_from_one_state,
+    stop_a_head_goes_with_its_rows,
 ]
 
 
