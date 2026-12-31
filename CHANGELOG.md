@@ -5,6 +5,8 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S72-T11: the answers of the index of `crt-ep` are held against a list of dependencies that was written from the files alone (`tests/index/expected`, `test_index_semantic.py`). Of 149 sure ones in two made-up workspaces 118 are found as sure and 10 as uncertain, 21 are
+  missed, and nothing is invented. Each miss is named with its cause in `known_semantic.py`; most belong to the extractors that move in stage 2.
 - S72-T12: the index of `crt-ep` says why a text refers to an item: `uid`, `metadata` (an edge of the item names it) and `type` (a C# type in the place of a type, in its exact spelling) are confirmed; `literal` and `text` are uncertain. `find` lists
   `used by` and, apart, `mentioned by, uncertain`, and the same for what the item refers to; with mentions alone it says `nothing confirmed`. `lookups` counts both. Nothing is dropped: read the source before you act on an uncertain one. On a real workspace a file with
   897 references has one user and 896 mentions of a word. The store has format 12: every package is built once more.

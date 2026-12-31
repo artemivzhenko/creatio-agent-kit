@@ -114,6 +114,32 @@ def test_what_a_text_mentions():
     assert mentioned([], names, spellings, "") == {} and mentioned([("Files/cs/A.cs", "UsrOrder")], {"usrorder": "usrorder"}, {"usrorder": ("usrorder",)}, "UsrOrder") == {}
 
 
+def test_t12_review_cases():
+    """Known limits from the T12 review: attribute by stem is missed; duplicate type is `text`; `define([...])` and rule JSON without an edge are `literal`."""
+    files = Files({
+        "Files/UsrMarkAttribute.cs": "namespace Usr { public class UsrMarkAttribute : System.Attribute {} }",
+        "Files/UsrDupA.cs": "namespace Usr.A { public class UsrShared { public static int X = 1; } }",
+        "Files/UsrDupB.cs": "namespace Usr.B { public class UsrShared { public static int X = 2; } }",
+        "Files/UsrMarked.cs": "namespace Usr { [UsrMark]\npublic class UsrMarked {} }",
+        "Files/UsrDupUse.cs": "namespace Usr { public class UsrDupUse { int Y() { return UsrShared.X; } } }",
+        "Schemas/UsrCallPage/UsrCallPage.js": 'define("UsrCallPage", ["UsrTargetObj"], function() { return {}; });',
+        "Schemas/UsrRule/metadata.json": '{"MetaData": {"Schema": {"AD4": {"BRS1": [{"BRX1": "UsrTargetObj"}]}}}}',
+    })
+    found = symbols(Reading(files, files.look()), {"UsrPkg/Schemas/UsrTargetObj": Identity(BASE, "UsrTargetObj", "EntitySchemaManager")})
+    # (1) attribute written by its stem -> not found at all
+    assert mentioned([("Files/UsrMarked.cs", files.texts["Files/UsrMarked.cs"])], found.names, found.spellings, "Files/UsrMarked.cs") == {}
+    # (2) type declared by two files -> uncertain `text` (not confirmed `type`)
+    assert mentioned([("Files/UsrDupUse.cs", files.texts["Files/UsrDupUse.cs"])], found.names, found.spellings, "Files/UsrDupUse.cs") == {"Files/UsrDupA.cs": "text"}
+    # (3) `define([...])` without an extractor edge -> weak `literal`
+    page_entry = built(NodeId("UsrPkg", "Schemas", "UsrCallPage"), Files({"Schemas/UsrCallPage/UsrCallPage.js": files.texts["Schemas/UsrCallPage/UsrCallPage.js"]}),
+                       Readers(Item("page", "", "0 elements", None, "ClientUnitSchemaManager", "u2", (), name="UsrCallPage")), found.names)
+    assert page_entry["reasons"] == {"UsrTargetObj": "literal"}
+    # (4) object in a business rule JSON without an extractor edge -> weak `literal`
+    rule_entry = built(NodeId("UsrPkg", "Schemas", "UsrRule"), Files({"Schemas/UsrRule/metadata.json": files.texts["Schemas/UsrRule/metadata.json"]}),
+                       Readers(Item("rules", "", "1 rule", None, "AddonSchemaManager", "u3", (), name="UsrRule")), found.names)
+    assert rule_entry["reasons"] == {"UsrTargetObj": "literal"}
+
+
 # ---------- a schema ----------
 
 def test_the_entry_of_a_schema():

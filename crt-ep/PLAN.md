@@ -249,7 +249,7 @@ In this order:
    unreadable process does. What could not even be recognised counts for every question.
 5. Every reference carries its reason, and an unconfirmed one is shown as uncertain. `uid`, `metadata` (an edge of the item names it; as good as the extractor of its kind) and `type` are confirmed, `literal` and `text`
    are not. The words are in `domain/schema/references.py`, the rule for a type in `domain/csharp/type_places.py`: without a compiler, so a member that has the exact name of a type can be taken for it.
-6. The hand-written list of expected dependencies is checked after a rebuild and after every generated sequence.
+6. The hand-written list of expected dependencies (`tests/index/expected`) is checked after a rebuild. A refresh equals a rebuild by the proof of step 3, so the generated sequences need no list. A row is a pair of items; the columns are not judged.
 
 **Exit:** the list of known differences holds only the limit of the fast mode (step 6). No unexplained difference from the hand-written list.
 
