@@ -3,7 +3,7 @@
 `crt-ep` is the engineering platform for Creatio that replaces the library under this kit. It grows here, beside the current tree,
 and takes the code over block by block. The Python package is `crt_ep`.
 
-Status, 2026-12-31: steps 0 to 5 are done and checkpoint D is passed. The index stands in its layers and at both doors; a refresh equals a rebuild but for three named causes, and what it finds is held against a list written by hand. The server is connected nowhere. Step 6 is open; the owner made it shorter at checkpoint D.
+Status, 2026-12-31: steps 0 to 5 are done and checkpoint D is passed. The index stands in its layers and at both doors; a refresh equals a rebuild but for two named causes, and what it finds is held against a list written by hand. The server is connected nowhere. Step 6 is open; the owner made it shorter at checkpoint D.
 
 ## What stage 1 delivers
 
@@ -243,16 +243,18 @@ In this order:
    arrives in an existing file or moves to another one is seen. No package tells another one anything.
 3. Each entry records what it was computed from: files, what was not there, lists, look-ups with their results **and their misses**. It is computed again when any of these changed. An entry is made from the disk and never from another entry, so
    one round is all. The culture is that of the whole package and is in its head. The head also keeps the digest of the look at the disk that all its items are in line with; what a head promises stands above `Head` in `application/ports/store.py`.
-   A package that is no longer there loses its rows in a call for all packages, and only "not found" says that it is not there.
+   A package that is no longer there loses its rows in a call for the workspace, never in one for a package, and only "not found" says that it is not there. Three limits: a package that comes back, and is saved by another process, between
+   the last look of such a call and its delete loses its rows, and the next call builds it again; and two processes over one store have to have the same access to the disk, or each makes anew what the other made from what it alone can see; and
+   what an item is made from is known by the look and not by the reading, so a file that is swapped between the two, while its package is closed, and put back with its old time is not noticed.
 4. An answer that skipped something unreadable says so. This one is also fixed in the current tree. An answer built from other answers inherits
    their gaps, but only those that could change **this** answer: an unreadable page does not make "which processes write this column" partial, an
    unreadable process does. What could not even be recognised counts for every question. An item that is read but for one of its files (`unread`) or its edges
-   (`deps_error`) is shown, is called "not read whole", and makes every answer about use partial.
+   (`deps_error`) is shown, is called "not read whole", and makes every answer about use partial. An answer about one package has the rows of that package only: `find` and `lookups` say so when others lie beside it, and never "nothing in the workspace".
 5. Every reference carries its reason, and an unconfirmed one is shown as uncertain. `uid`, `metadata` (an edge of the item names it; as good as the extractor of its kind) and `type` are confirmed, `literal` and `text`
    are not. The words are in `domain/schema/references.py`, the rule for a type in `domain/csharp/type_places.py`: without a compiler, so a member that has the exact name of a type can be taken for it.
 6. The hand-written list of expected dependencies (`tests/index/expected`) is checked after a rebuild. A refresh equals a rebuild by the proof of step 3, so the generated sequences need no list. A row is a pair of items; the columns are not judged.
 
-**Exit:** the list of known differences (`tests/index/known.py`) holds three causes: an edit that keeps size and time, a package asked for alone (step 6), and the last package of a folder that goes, which stays. No unexplained difference from the hand-written list.
+**Exit:** the list of known differences (`tests/index/known.py`) holds two causes: an edit that keeps size and time, and the last package of a folder that goes, which stays. No unexplained difference from the hand-written list.
 
 ### Step 6. Detection and cost
 
@@ -266,7 +268,7 @@ Decided by the owner on 2026-12-31, at checkpoint D. In this order:
 
 **Not in this stage:** the comparison by content. The index looks at size and time and cannot see an edit that keeps both, and after a pull it builds a package anew. The strict mode comes with the first tool that writes into a project, which needs it.
 
-**Exit:** the cause "a package asked for alone" is gone. Each optimisation has a number before and after, and the proof of step 3 is
+**Exit:** a package asked for alone is held against the whole workspace, as every call is (done, S72-T17). Each optimisation has a number before and after, and the proof of step 3 is
 green. An optimisation without a clear gain is dropped.
 
 ## Exit of the stage

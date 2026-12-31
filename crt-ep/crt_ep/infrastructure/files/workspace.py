@@ -21,7 +21,7 @@ class Workspace:
     """The packages a path means, and the folder they lie in."""
 
     def __init__(self, path: Path | str):
-        found = scan.packages_of(path)
+        found, self.is_one = scan.packages_of(path)
         self.packages = tuple(package.name for package in found)
         self.folder = self.root = found[0].parent  # `root`: where project.json and the store are
         if scan.norm(self.folder.name) == scan.norm("packages"):
@@ -31,8 +31,8 @@ class Workspace:
     def all_packages(self) -> set[str]:
         return {package.name for package in scan.packages_in(self.folder)}
 
-    def look(self, only: tuple[str, ...] | None = None) -> Look:
-        return look(self.folder, self.root, None if only is None else frozenset(map(scan.norm, only)))
+    def look(self) -> Look:
+        return look(self.folder, self.root)
 
     def text(self, package: str, path: str) -> Text:
         raw = (self.folder / package / path).read_bytes()

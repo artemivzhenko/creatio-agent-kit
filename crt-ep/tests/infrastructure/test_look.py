@@ -173,7 +173,7 @@ def test_a_package_is_found_in_any_spelling_the_disk_takes():
         for name in ("UsrPkg", "usrpkg"):
             found = Workspace(folder.parent / name)
             assert found.packages == ("UsrPkg",)
-            nodes = found.look(found.packages).snapshot("UsrPkg")
+            nodes = found.look().snapshot("UsrPkg")
             assert {node: list(stats) for node, stats in nodes.items()} == {
                 NodeId("UsrPkg", "Schemas", "UsrOrder"): ["Schemas/UsrOrder/metadata.json", "Resources/UsrOrder.Entity/resource.en-US.xml"],
                 NodeId("UsrPkg", "Files", "Files/cs/UsrA.cs"): ["Files/cs/UsrA.cs"], NodeId("UsrPkg", "Data", "UsrRows"): ["Data/UsrRows/data.json"]}
@@ -246,6 +246,8 @@ def test_a_closed_folder_is_one_without_names():
             assert not closed or look.listed(f"packages/UsrNext/{closed}", "*") == [], closed
             assert {name: str(error) for name, error in look.unseen.items()} == {"UsrNext": f"closed: {(next_one / closed).name}"} and look.snapshot("UsrPkg") == whole.snapshot("UsrPkg"), closed
             again = look.remembering({"UsrNext": whole.snapshot("UsrNext")})
+            path = "packages/UsrNext/Schemas/UsrOrder/descriptor.json"
+            assert look.remembering({"UsrNext": {}}).stamp(path) is None and again.stamp_of_now(path) == look.stamp_of_now(path) == look.stamp(path), closed
             assert again.snapshot("UsrNext") == whole.snapshot("UsrNext") and again.stamp("packages/UsrNext/Files") == "" and look.snapshot("UsrNext") != whole.snapshot("UsrNext"), closed
         with closing(next_one / "Files/cs"):  # what was seen of the package goes with the rest: one moment, not two
             assert Workspace(temp).look().remembering({"UsrNext": {}}).snapshot("UsrNext") == {}

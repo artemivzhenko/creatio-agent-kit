@@ -28,24 +28,19 @@ class Files:
     """`disk`: {package: {item: text, a `Text`, or an error to raise}}; the size of a value is its version."""
 
     def __init__(self, disk, packages=None, *, on_text=None, on_names=None, cultures=None, refused=(), unread=()):
-        self.disk, self.packages, self.unread = disk, tuple(packages or disk), frozenset(unread)
-        self.read, self.looks, self.names_asked = [], [], 0
+        self.disk, self.packages, self.is_one, self.unread = disk, tuple(packages or disk), len(packages or ()) == 1, frozenset(unread)
+        self.read, self.looks, self.names_asked = [], 0, 0
         self.on_text, self.on_names, self.cultures, self.refused = on_text, on_names, cultures or {}, refused
 
-    def all_packages(self):
-        return set(self.disk)
-
-    def look(self, only=None):
+    def look(self):
         """Every package has a string in two cultures. The size of a file is that of its value."""
-        self.looks.append(only)
+        self.looks += 1
 
         def size(value):
             return len(value.text if isinstance(value, Text) else str(value)) + (isinstance(value, (Text, Exception)) * 1000)
 
         paths = {f"packages/{package}": None for package in self.disk}
         for package, items in self.disk.items():
-            if only and package not in only:
-                continue
             paths[f"packages/{package}/descriptor.json"] = [1, 1]
             if package in self.refused:
                 continue
@@ -56,7 +51,7 @@ class Files:
                     paths[f"packages/{package}/SqlScripts/{node.name}/descriptor.json"] = [1, 1]
                 name = {"Files": node.name, "SqlScripts": f"SqlScripts/{node.name}/x.sql"}.get(node.collection, f"{node.collection}/{node.name}/x.js")
                 paths[f"packages/{package}/{name}"] = [size(value), 1]
-        return look_of(paths, [f"packages/{package}/Schemas" for package in self.refused if not only or package in only])
+        return look_of(paths, [f"packages/{package}/Schemas" for package in self.refused])
 
     def text(self, package, path):
         if self.on_text:
@@ -193,7 +188,7 @@ def test_the_first_time_everything_is_built_and_saved_once():
     world = World()
     parts = world.parts()
     done = refresh(parts)
-    assert parts.files.looks == [None] and parts.files.names_asked == 1 and world.kinds.over_schemas == [["A/Schemas/UsrOrder"]]  # once a call, not once a package
+    assert parts.files.looks == 1 and parts.files.names_asked == 1 and world.kinds.over_schemas == [["A/Schemas/UsrOrder"]]  # once a call, not once a package
     assert world.store.log == [("save", "A"), ("save", "B"), ("save", "C")] and done.store is world.store and done.stale == "" and done.unseen == {}
     assert entry(world, READS)["refs"] == ["UsrOrder"] and world.seen() == [True] * 3
     head = world.store.head("B")
@@ -218,7 +213,7 @@ def test_nothing_changed():
     parts = world.parts()
     world.store.log.clear(), world.kinds.built.clear()
     done = refresh(parts)
-    assert world.store.log == world.kinds.built == parts.files.read == [] and parts.files.names_asked == 0 and parts.files.looks == [None]
+    assert world.store.log == world.kinds.built == parts.files.read == [] and parts.files.names_asked == 0 and parts.files.looks == 1
     assert all(not state.changes and state.entries is None for state in done.states)
     done = world.refresh(whole=True)  # the report of the command counts them all
     assert world.store.log == [("load", "A"), ("load", "B"), ("load", "C")] and all(len(state.entries) == 1 for state in done.states)
@@ -245,19 +240,37 @@ def test_an_item_follows_what_it_was_made_from():
     assert world.seen() == [True] * 3
 
 
-def test_a_package_alone_looks_at_the_others_when_it_has_work():
+def test_a_package_alone_is_held_against_all_with_one_look():
+    """Its own change and that of another package are work for it, and no row of the other is touched."""
     world = World()
     world.refresh()
-    for change, looks in (("", [("B",)]), (" ", [("B",), None])):
-        world.disk["B"][READS] += change
+    for package, node, change in (("B", READS, ""), ("B", READS, " "), ("A", ORDER, " ")):
+        world.disk[package][node] += change
+        kept = {name: rows for name, rows in world.store.rows.items() if name != "B"}
         parts = world.parts("B")
         refresh(parts)
-        assert parts.files.looks == looks and parts.files.names_asked == bool(change), change
+        assert parts.files.looks == 1 and parts.files.names_asked == bool(change) and {name: rows for name, rows in world.store.rows.items() if name != "B"} == kept, (package, change)
+        refresh(parts := world.parts("B"))
+        assert parts.files.looks == 1 and not parts.files.names_asked, (package, change)
     assert entry(world, READS)["refs"] == ["UsrOrder"]  # it lies in A
-    world.store.rows["B"][0]["seen"] = ""
+
+
+def test_a_neighbour_that_is_closed_is_said_and_stops_nothing():
+    """Without a spare store as well; the package itself, closed, ends the call then."""
+    world = World()
+    world.refresh()
+    world.disk["B"][READS] += " "
     parts = world.parts("B")
-    refresh(parts)
-    assert parts.files.looks == [None]  # it was never in line: its own files cannot say that it is
+    parts.files.refused = ("A",)
+    done = refresh(parts)
+    assert list(done.unseen) == ["A"] and done.store is world.store and [state.package for state in done.states] == ["B"] and done.states[0].changes
+    parts = world.parts("A")
+    parts.files.refused = ("A",)
+    try:
+        refresh(parts)
+        raise AssertionError("A was asked for")
+    except OSError:
+        pass
 
 
 def test_a_name_that_went_or_came_is_looked_for_in_the_texts():

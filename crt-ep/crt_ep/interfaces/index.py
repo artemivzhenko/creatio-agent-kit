@@ -31,7 +31,7 @@ def index_workspace(path: Path | str, rebuild: bool = False, stats: bool = False
     try:
         said = passes.index(parts, parts.store, rebuild=rebuild, platform=version or None, installation=Installation(installed, _text) if installed else None,
                             site=SiteBeyond(env, site_rows) if env else None, prefixes=set(settings.get("prefixes") or ()), stats=stats)
-        return render("index", text.indexed(said, parts.store.place, parts.store.log, call) + (text.statistics(said.statistics, parts.store.place, call) if stats else []), cut)
+        return render("index", text.indexed(said, parts.store.place, parts.store.log, call, _alone(parts.files)) + (text.statistics(said.statistics, parts.store.place, call) if stats else []), cut)
     finally:
         parts.store.close()
 
@@ -40,14 +40,14 @@ def find_schema(path: Path | str, name: str, limit: int = DEFAULT_LIMIT, offset:
     """Where a schema lives and what touches it: package, kind, files, what it refers to, who refers to it, its data bindings."""
     text.page([], call, limit, offset=offset)
     with refreshed(path) as (parts, done, places):
-        return _answer("find", done, text.whereabouts(name, queries.find_schema(done.store, parts.files, name), places, limit, offset, call, incomplete=bool(done.unseen or done.unread)), cut)
+        return _answer("find", done, text.whereabouts(name, queries.find_schema(done.store, parts.files, name), places, limit, offset, call, incomplete=bool(done.unseen or done.unread), alone=_alone(parts.files)), cut)
 
 
 def lookups(path: Path | str, limit: int = DEFAULT_LIMIT, offset: int = 0, call: Call = default_call, cut: Cut = uncut) -> str:
     """Every lookup of the workspace with package, caption, own columns, data bindings and how many items refer to it."""
     text.page([], call, limit, offset=offset)
     with refreshed(path) as (parts, done, places):
-        return _answer("lookups", done, text.lookups(queries.lookups(done.store, parts.kinds, [state.head for state in done.states]), places, limit, offset, call, unseen=bool(done.unseen), unread=bool(done.unread)), cut)
+        return _answer("lookups", done, text.lookups(queries.lookups(done.store, parts.kinds, [state.head for state in done.states]), places, limit, offset, call, unseen=bool(done.unseen), unread=bool(done.unread), alone=_alone(parts.files)), cut)
 
 
 def find_text(path: Path | str, pattern: str, kind: str = "", context: int = 0, limit: int = DEFAULT_LIMIT, call: Call = default_call, cut: Cut = uncut) -> str:
@@ -85,6 +85,11 @@ def _parts(path: Path, db: Path | None = None) -> tuple[Parts, dict]:
     settings = usable_settings(files.root)
     store = SqliteStore(db or files.root / INDEX_DIR / STORE_NAME, files.packages)
     return Parts(files, CurrentKinds(files.root, files.folder), store, lambda: datetime.now().astimezone(), culture_of(settings)), settings
+
+
+def _alone(files: Workspace) -> str:
+    """The package that was asked for by its own path, when others lie beside it."""
+    return files.packages[0] if files.is_one and files.all_packages() - set(files.packages) else ""
 
 
 def _text(path: Path) -> str:

@@ -22,12 +22,14 @@ class Around:
 
     schemas_there = SCHEMAS
 
+    unseen, unread = {}, frozenset()
+
     def look(self):
-        return "the look"
+        return self
 
     def schemas(self, look):
-        assert look == "the look"
-        return {f"UsrPkg/Schemas/{number}": schema for number, schema in enumerate(self.schemas_there)}, frozenset()
+        assert look is self
+        return {f"UsrPkg/Schemas/{number}": schema for number, schema in enumerate(self.schemas_there)}, self.unread
 
     def over(self, schemas):
         assert list(schemas.values()) == self.schemas_there
@@ -108,6 +110,15 @@ def test_a_pass_that_fails_leaves_the_index_and_the_other_one():
     around.fails = RuntimeError("no such site")
     done = index(around, site=around, installation=around)
     assert done.site == Failed("site dev", "no such site") and done.installation.captions == 2 and len(done.states) == 2
+
+
+def test_a_workspace_that_was_not_seen_whole_is_not_compared():
+    """By the look of the pass itself, whatever the refresh saw before it."""
+    for unseen, unread, what in (({"UsrNext": OSError("closed")}, (), "UsrNext"), ({}, ("packages/UsrPkg/Schemas/UsrA/descriptor.json",), "packages/UsrPkg/Schemas/UsrA/descriptor.json")):
+        around = Around()
+        around.unseen, around.unread = unseen, frozenset(unread)
+        done = index(around, site=around)
+        assert done.site == Failed("site dev", f"not compared, for {what} could not be read: what the workspace has is not known") and not around.saved and around.wanted is None
 
 
 def test_shared_prefixes():

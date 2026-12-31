@@ -23,7 +23,6 @@ from . import scan
 from .scan import norm, order
 
 type Tree = dict[str, dict[str, list[int] | None | bool]]  # folder -> its names: size and time of a file, None for a folder, False for a link to nothing
-_OF_ITEMS = ("Schemas", "SqlScripts", "Resources", "Data", "Files")  # the folders of a package an item can lie in
 _BUILT = ("bin", "obj")
 
 
@@ -33,6 +32,7 @@ class Look:
     tree: Tree
     links: frozenset[str] = frozenset()  # folders that are symbolic links
     refused: Mapping[str, OSError] = field(default_factory=dict)  # closed folder -> why
+    before: Look | None = None  # of one that remembers: the look it was made from
 
     @cached_property
     def digest(self) -> str:
@@ -48,6 +48,9 @@ class Look:
         folder, _, name = real.rpartition("/")
         found = None if real in self.tree else self.tree[folder][name]
         return "" if found is None else found or None
+
+    def stamp_of_now(self, path: str) -> list[int] | str | None:
+        return (self.before or self).stamp(path)
 
     def is_hidden(self, path: str) -> bool:
         return any(norm(path).startswith(norm(folder + "/")) for folder in self.refused)
@@ -77,7 +80,7 @@ class Look:
             package, _, inside = path.removeprefix(f"{self.base}/" if self.base else "").partition("/")
             top, *below = inside.split("/")
             is_built = norm(top) == norm("Files") and any(part.lower() in _BUILT for part in below)
-            if self.stamp(self.path(package, "descriptor.json")) and (not inside or norm(top) in map(norm, _OF_ITEMS)) and not is_built:
+            if self.stamp(self.path(package, "descriptor.json")) and (not inside or norm(top) in map(norm, scan.OF_ITEMS)) and not is_built:
                 found[package] = error
         return found
 
@@ -118,7 +121,7 @@ class Look:
             for stats in snapshot.values():
                 for path, stamp in stats.items():
                     put(self.path(package, path), stamp)
-        return Look(self.base, tree, frozenset(link for link in self.links if not link.startswith(roots)), self.refused)
+        return Look(self.base, tree, frozenset(link for link in self.links if not link.startswith(roots)), self.refused, self)
 
     # ---------- the tree ----------
 
@@ -209,8 +212,7 @@ def _matcher(part: str) -> Callable[[str], object]:
     return re.compile(fnmatch.translate(part), re.IGNORECASE if os.name == "nt" else 0).match
 
 
-def look(folder: Path, root: Path, only: frozenset[str] | None = None) -> Look:
-    """`only`: these folders beside the packages, for a question about them alone."""
+def look(folder: Path, root: Path) -> Look:
     tree, links, refused = {}, set(), {}
     base = "packages" if root != folder else ""
 
@@ -230,8 +232,7 @@ def look(folder: Path, root: Path, only: frozenset[str] | None = None) -> Look:
         names = tree[name] = {}
         for entry in found:
             inside, beyond = _joined(name, entry.name), above
-            is_own = not name and norm(entry.name) == norm(OWN_FOLDER)
-            if is_own or name == base and stamps[entry.name] is None and only is not None and norm(entry.name) not in only:
+            if not name and norm(entry.name) == norm(OWN_FOLDER):
                 continue
             names[entry.name] = stamps[entry.name]
             if stamps[entry.name] is not None:

@@ -8,6 +8,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 
+OF_ITEMS = ("Schemas", "SqlScripts", "Resources", "Data", "Files")  # the folders of a package an item can lie in
+
+
 def _is(kind: Callable[[int], bool], path: Path) -> bool:
     """`kind`: a file or a folder. Only "not found" is a no; any other error says nothing, and goes to the caller."""
     try:
@@ -28,17 +31,24 @@ def packages_in(folder: Path) -> list[Path]:
     return sorted(path for path in folder.iterdir() if is_package(path))
 
 
-def packages_of(path: Path | str) -> list[Path]:
-    """The package folders a path means: a package, a clio workspace root, or a folder of packages. Which one it is has to be known, or it would be another workspace
-    over the same store: a refusal is raised."""
+def packages_of(path: Path | str) -> tuple[list[Path], bool]:
+    """The package folders a path means, and whether it is that of one package: a package, a clio workspace root, or a folder of packages. Which one it is has to be
+    known, or it would be another workspace over the same store: a refusal is raised."""
     path = Path(path)
-    if _is(stat.S_ISREG, path / "descriptor.json"):  # by the name its folder has on the disk, whatever was typed: the store knows it by that one
-        return [next((child for child in path.parent.iterdir() if norm(child.name) == norm(path.name)), path)]
+    whole = Path(os.path.abspath(path))  # follows no link
+    for folder in (whole, *whole.parents):  # an item has a descriptor as well, and a folder of items looks like one of packages
+        if norm(folder.name) in map(norm, OF_ITEMS) and _is(stat.S_ISREG, folder.parent / "descriptor.json"):
+            raise FileNotFoundError(f"{path} lies in the package {folder.parent.name}: ask for the package, {folder.parent}, or for its workspace")
+    is_one = _is(stat.S_ISREG, path / "descriptor.json")
+    if ".." in path.parts or not path.name or is_one and not path.parent.name:  # what is typed does not say its name, or that of the folder it lies in
+        path = whole
+    if is_one:  # by the name its folder has on the disk, whatever was typed: the store knows it by that one
+        return [next((child for child in path.parent.iterdir() if norm(child.name) == norm(path.name)), path)], True
     root = path / "packages" if _is(stat.S_ISDIR, path / "packages") else path
     packages = packages_in(root) if _is(stat.S_ISDIR, root) else []
     if not packages:
         raise FileNotFoundError(f"{path} is neither a package nor a folder with packages")
-    return packages
+    return packages, False
 
 
 def owner_of(folder: str, is_item: Callable[[str, str], bool]) -> tuple[str, str] | None:

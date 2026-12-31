@@ -5,6 +5,10 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S72-T17: a question of the index of `crt-ep` about one package looks at the whole workspace. Before, a change in another package was not seen while the package had none of its own, and nothing said so. Only the package that was asked for is made again and saved, and no other one is
+  forgotten. `find` and `lookups` of one package say that users and bindings in other packages are not shown. Another package that cannot be looked at is named, in the answer of `index` as well, and stops nothing; `index` does not say `up to date` then, and what was made
+  from its files meanwhile is made again when they are other ones once it opens. After a new format of the store it says which package was rebuilt. The path of a package can be typed as `.` or with `..`;
+  one inside a package (`Schemas`, an item) is refused, and no store is made there. A site is not compared with a workspace that was not seen whole. The price: with nothing changed, one package now takes as long as the workspace, on a made-up one of 5,369 files 84 ms in place of 14.
 - S72-T16: the index of `crt-ep` no longer answers wrongly, or with "nothing" as a fact, in nine cases. A caption, a name or a parent that is no text makes its item unreadable and stops no other; a `culture` of `project.json` that is none counts as not given. An
   item with a file that did not open, or whose references could not be taken, makes `find` and `lookups` partial, is named there as `not read whole`, is listed by `package` with `kind='error'`, and stands in the log. `lookups` shows the bindings of every package, does not say `none`
   while a binding cannot be read, and says `used by 3 in what could be read` while anything could not. A class in a block comment or in a string is none; `nameof(X)` and a name that the file gives an alias are uncertain; a UId is no part of a longer run of hex

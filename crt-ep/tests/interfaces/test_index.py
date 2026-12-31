@@ -34,6 +34,7 @@ from crt_ep.infrastructure.files.workspace import Workspace  # noqa: E402
 from crt_ep.infrastructure.index import store  # noqa: E402
 from crt_ep.infrastructure.legacy import kinds  # noqa: E402
 from crt_ep.interfaces import index as door  # noqa: E402
+from crt_ep.interfaces.text import index as words  # noqa: E402
 from crt_ep.interfaces.index import find_schema, find_text, index_workspace, lookups, package_lines  # noqa: E402
 from crt_ep.shared.errors import QueryError  # noqa: E402
 
@@ -238,7 +239,7 @@ def test_a_package_typed_in_another_case_is_the_same_package():
 
 
 def test_a_closed_folder_the_index_has_no_use_for_stops_nothing():
-    """And one where items lie does, whoever asked: the names in it are missing in every package."""
+    """And one where items lie does, when its package is asked for; to another package alone it is said: the names in it are missing in every package."""
     real = os.scandir
 
     def closing(folder):
@@ -256,13 +257,15 @@ def test_a_closed_folder_the_index_has_no_use_for_stops_nothing():
             with closing(ws / folder):
                 assert "UsrMade.cs" in index_workspace(ws), folder
         write(ws / "packages/UsrShapes/Files/cs/UsrMade.cs", "class UsrMade { }")
-        for asked in (ws, ws / "packages/UsrShapes"):
-            with closing(ws / "packages/UsrCased/schemas"):
+        with closing(ws / "packages/UsrCased/schemas"):
+            for asked in (ws, ws / "packages/UsrCased"):
                 try:
                     index_workspace(asked)
                     raise AssertionError(asked)
                 except PermissionError as error:
                     assert str(error) == "closed: schemas"
+            said = index_workspace(ws / "packages/UsrShapes")
+            assert said.startswith(words.UNSEEN.format("UsrCased", "closed: schemas") + "\nUsrShapes: "), said
         assert "changed" not in index_workspace(ws) and in_line(ws)  # the others were made before it was said
 
 
@@ -308,12 +311,12 @@ def test_what_is_not_in_line_is_said():
 
         with patch.object(os, "scandir", closing):
             first, second, *_ = find_schema(ws, "UsrOrder").splitlines()
-        assert first == "(index stale: UsrPkg is as it was last seen - it cannot be looked at: Access is denied)" and second.startswith("UsrOrder  object in UsrPkg"), (first, second)
+        assert first == words.UNSEEN.format("UsrPkg", "Access is denied") and second.startswith("UsrOrder  object in UsrPkg"), (first, second)
         assert find_schema(ws, "UsrOrder").startswith("UsrOrder  object in UsrPkg")
         (ws / "packages/UsrPkg/SqlScripts").mkdir()
         ask(ws)
         with patch.object(os, "scandir", lambda path=".": closing(ws / "packages/UsrPkg/Schemas") if Path(path) == ws / "packages/UsrPkg/SqlScripts" else scandir(path)):
-            assert find_schema(ws / "packages/UsrPkg", "UsrOrder").startswith("(index stale: UsrPkg is as it was last seen")  # nothing of it is gone, and nobody knows what came
+            assert find_schema(ws / "packages/UsrPkg", "UsrOrder").startswith("(index stale: UsrPkg cannot be looked at, ")  # nothing of it is gone, and nobody knows what came
 
 
 def test_a_descriptor_that_says_nobody_is_an_error_of_its_own_item_alone():
@@ -1070,7 +1073,7 @@ def test_three_states_table():
         with patch.object(os, "scandir", closed_pkg):
             ans = ask_all(ws)
         for key, out in ans.items():
-            assert "(index stale: UsrOther is as it was last seen" in out, (key, out)
+            assert "(index stale: UsrOther cannot be looked at, " in out, (key, out)
             assert "nothing" not in out.lower() and "no schema named" not in out.lower(), (key, out)
         assert "UsrNobody: not found in what could be read" in ans["find_missing"], ans["find_missing"]
         assert "used by: not found in what could be read" in ans["find_unused"], ans["find_unused"]
@@ -1083,8 +1086,8 @@ def test_three_states_table():
     try:
         write(ws / "packages/UsrOther/Files/cs/UsrBroken.cs", b"\x98\xff")
         ans = ask_all(ws / "packages/UsrPkg")
-        assert ans["find_missing"] == "no schema named UsrNobody in UsrPkg", ans["find_missing"]
-        assert "used by: nothing in the workspace" in ans["find_unused"] and "skipped" not in ans["find_unused"], ans["find_unused"]
+        assert ans["find_missing"] == words.ALONE.format("UsrPkg") + "\nno schema named UsrNobody in UsrPkg", ans["find_missing"]
+        assert "used by: nothing in UsrPkg" in ans["find_unused"] and "skipped" not in ans["find_unused"], ans["find_unused"]
         assert "lookups in UsrPkg" in ans["lookups"] and "skipped" not in ans["lookups"], ans["lookups"]
         assert ans["find_text"] == "no line matches /UsrNowhere/ in UsrPkg", ans["find_text"]
         assert "UsrUnused" in ans["package"] and "cannot read" not in ans["package"], ans["package"]

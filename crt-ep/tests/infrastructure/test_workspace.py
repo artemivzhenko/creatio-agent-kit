@@ -50,9 +50,9 @@ def test_the_packages_a_path_means():
         write(root / "packages/notes.txt")
         for path, packages in ((root, ("UsrA", "UsrB")), (root / "packages", ("UsrA", "UsrB")), (root / "packages/UsrB", ("UsrB",))):
             found = Workspace(path)
-            assert (found.packages, found.folder, found.root, found.all_packages()) == (packages, root / "packages", root, {"UsrA", "UsrB"}), path
+            assert (found.packages, found.is_one, found.folder, found.root, found.all_packages()) == (packages, len(packages) == 1, root / "packages", root, {"UsrA", "UsrB"}), path
         flat = Workspace(package(Path(temp) / "flat"))
-        assert (flat.folder, flat.root) == (Path(temp) / "flat", Path(temp) / "flat")
+        assert (flat.folder, flat.root, flat.is_one) == (Path(temp) / "flat", Path(temp) / "flat", True) and not Workspace(Path(temp) / "flat").is_one  # the folder with that one package in it
         for path in (root / "packages/UsrC", Path(temp) / "nowhere"):
             try:
                 Workspace(path)

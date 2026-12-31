@@ -52,9 +52,8 @@ class Entry(TypedDict, total=False):
 # What a head promises of the rows it was saved or confirmed with. The refresh writes the first three, and nobody but the refresh reads them:
 #   strings  the digest of the resource files, those of no item as well: while it is the same, `cultures` need not be counted again. "": one of them did not open
 #   names    the digest of the table of names every text was matched with: with another one they are matched again
-#   seen     the digest of the look every item is in line with. A whole look with this digest leaves nothing to do; for a package asked for alone a `seen` that is not
-#            empty is enough, and its own files decide. It promises the items and what the descriptor says; `culture` hangs on the project as well, which the look does not
-#            have, and is asked for beside it. "": ask each item
+#   seen     the digest of the look every item is in line with. A look with this digest leaves nothing to do. It promises the items and what the descriptor says; `culture`
+#            hangs on the project as well, which the look does not have, and is asked for beside it. "": ask each item
 #   save     the store's own: no two saves have the same, so `confirm` knows whether the rows are still those the head was read with. A new head has none
 
 class Head(TypedDict, total=False):

@@ -68,7 +68,7 @@ def made_from(node: NodeId, own: Stats, given: list[Inputs], reading: Reading) -
 
     for inputs in given:
         for path in inputs.files:
-            note(path, look.stamp(path) or UNREAD)
+            note(path, look.stamp_of_now(path) or look.stamp(path) or UNREAD)  # of a closed package that of now first, for the reader got the file of now, and else the remembered one
         for path in inputs.folders:
             note(path, "")
         for path in inputs.absent:

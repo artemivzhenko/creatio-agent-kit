@@ -10,8 +10,7 @@ The lines are written by `test_index_oracle.py --dump --write`, not by hand.
 from __future__ import annotations
 
 CAUSES: dict[str, tuple[str, str]] = {
-    "M8": ("T05B", "The last package of a workspace went: the folder is no workspace any more, so no call reaches the store. Its rows go with the first call for all packages there are again."),
-    "alone": ("T10", "A package that is refreshed alone and has no change of its own is not held against the others."),
+    "M8": ("T05B", "The last package of a workspace went: the folder is no workspace any more, so no call reaches the store. Its rows go with the first call for the workspace once it has a package again."),
     "fast-stat": ("T08", "An edit that keeps file size and mtime is skipped by the fast mode."),
 }
 
@@ -23,10 +22,6 @@ KNOWN: list[tuple[str, str, str, str, str, str]] = [
     ('s31_edit_keeping_size_and_time', 'both', 'nodes', 'same_size_and_time: - UsrThird/Files/cs/UsrThirdReader.cs.deps: {"detail": ["UsrCode"], "kind": "object", "name": "UsrOrder", "ref": "name", "uid": "b86e1248-cc25-518d-af59-75139b1afe32", "via": "query"}', 'T08', 'fast-stat'),
     ('s31_edit_keeping_size_and_time', 'both', 'nodes', 'same_size_and_time: - UsrThird/Files/cs/UsrThirdReader.cs.refs: "UsrOrder"', 'T08', 'fast-stat'),
     ('s31_edit_keeping_size_and_time', 'both', 'nodes', "same_size_and_time: ~ UsrThird/Files/cs/UsrThirdReader.cs.reasons.UsrOrder: inc=<missing> ref='metadata'", 'T08', 'fast-stat'),
-    ('s36_one_package_alone_after_its_base_changed', 'both', 'nodes', 'alone: + UsrThird/Files/cs/UsrThirdReader.cs.deps: {"detail": ["UsrCode", "UsrChildCol"], "kind": "object", "name": "UsrOrderChild", "ref": "name", "uid": "ba37b308-1b2f-5b11-b6b7-9ff0169c08c6", "via": "query"}', 'T10', 'alone'),
-    ('s36_one_package_alone_after_its_base_changed', 'both', 'nodes', 'alone: + UsrThird/Files/cs/UsrThirdReader.cs.deps: {"detail": ["UsrCode", "UsrLeafCol"], "kind": "object", "name": "UsrOrderLeaf", "ref": "name", "uid": "34befa2c-0f81-56ee-947e-805ecd450ab0", "via": "query"}', 'T10', 'alone'),
-    ('s36_one_package_alone_after_its_base_changed', 'both', 'nodes', 'alone: - UsrThird/Files/cs/UsrThirdReader.cs.deps: {"detail": ["UsrCode?", "UsrChildCol"], "kind": "object", "name": "UsrOrderChild", "ref": "name", "uid": "ba37b308-1b2f-5b11-b6b7-9ff0169c08c6", "via": "query"}', 'T10', 'alone'),
-    ('s36_one_package_alone_after_its_base_changed', 'both', 'nodes', 'alone: - UsrThird/Files/cs/UsrThirdReader.cs.deps: {"detail": ["UsrCode?", "UsrLeafCol"], "kind": "object", "name": "UsrOrderLeaf", "ref": "name", "uid": "34befa2c-0f81-56ee-947e-805ecd450ab0", "via": "query"}', 'T10', 'alone'),
 ]
 
 # Generated sequence findings: (shortest_sequence, process, table, fact, card, cause)

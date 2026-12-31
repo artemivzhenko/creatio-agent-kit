@@ -59,7 +59,7 @@ class _Closed(Exception):
 
 def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None, whole: bool = False, spare: Callable[[], WholeStore] | None = None) -> Refreshed:
     """`platform`: another version than the stored one makes every entry anew; None keeps it. `whole`: the entries of an unchanged package are
-    loaded as well. `spare` makes a store for this call when a package cannot be seen or nothing can be written in the workspace; without it the error goes to
+    loaded as well. `spare` makes a store for this call when one of its packages cannot be seen or nothing can be written in the workspace; without it the error goes to
     the caller, that of a package after the others were made."""
     files, store, stale, unseen = parts.files, parts.store, "", {}  # unseen: package -> its error
     states = [State(package, store.head(package)) for package in files.packages]
@@ -96,19 +96,21 @@ def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None,
         if stand:
             store.confirm(stand)
     _forget_gone(files, store)
-    if unseen and spare is None:
-        raise next(iter(unseen.values()))
-    if whole or stale or unseen:
+    asked = [error for package, error in unseen.items() if package in files.packages]  # another one is only said: no row of it is asked for
+    if asked and spare is None:
+        raise asked[0]
+    if whole or stale or asked:
         states = _with_rows(store, states)
-    if not stale and not unseen:
-        return Refreshed(states, store, unread=unread)
+    said = {package: _said(error) for package, error in unseen.items()}
+    if not stale and not asked:
+        return Refreshed(states, store, unseen=said, unread=unread)
     other = other or spare()
     try:
         for state in states:
             other.save(state.package, state.head, state.entries)
     finally:
         store.close()
-    return Refreshed(states, other, stale, {package: _said(error) for package, error in unseen.items()}, unread)
+    return Refreshed(states, other, stale, said, unread)
 
 
 def _said(error: Exception) -> str:
@@ -117,23 +119,17 @@ def _said(error: Exception) -> str:
 
 def _work(parts: Parts, states: list[State], is_good: Callable[[Head], bool]) -> tuple[Look, Mapping[str, OSError]] | None:
     """What the packages are held against, and those that cannot be looked at: they are in it as they were last seen, or their names would be gone. None: all is in line."""
-    files, store = parts.files, parts.store
-    if not files.all_packages() <= set(files.packages) and all(is_good(state.head) for state in states):  # one alone: the others are looked at when it has work
-        look = files.look(files.packages)
-        if not look.unseen and not any((state.head["descriptor"], state.head["strings"]) != (look.stamp(look.path(state.package, "descriptor.json")), digest_of_strings(look, state.package))
-                                       or detect(look.snapshot(state.package), store.files(state.package), False) for state in states):
-            return None
-    look = files.look()
+    store, look = parts.store, parts.files.look()  # at the whole workspace, also for one package: what its items were made from can lie in any other
     if look.unseen:
         return look.remembering({package: store.files(package) if store.head(package) else {} for package in look.unseen}), look.unseen
     return None if all(is_good(state.head) and state.head["seen"] == look.digest for state in states) else (look, {})
 
 
 def _forget_gone(files: WorkspaceFiles, store: Store) -> None:
-    """The rows of the packages that are no longer there, when the call is for all there are. The disk is asked after the store: a package that arrived and was saved
+    """The rows of the packages that are no longer there, when the workspace was asked for. The disk is asked after the store: a package that arrived and was saved
     by another call meanwhile is there."""
-    gone = store.packages() - set(files.packages)
-    if gone and files.all_packages() <= set(files.packages):
+    gone = set() if files.is_one else store.packages() - set(files.packages)
+    if gone:  # shortcut: one that comes back after this look and is saved before the delete loses its rows, and the next call builds it again; the save it was seen with would have to go into the delete
         look = files.look()
         store.forget(gone - {folder for folder in look.folders if look.stamp(look.path(folder, "descriptor.json"))})
 

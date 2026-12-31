@@ -50,6 +50,10 @@ class Look(Protocol):
         """[size, time in ns] of a file, "" for a folder, None when nothing is there."""
         ...
 
+    def stamp_of_now(self, path: str) -> list[int] | str | None:
+        """Where this one remembers a package (`remembering`), what the disk said of the path all the same."""
+        ...
+
     def is_hidden(self, path: str) -> bool:
         """Does it lie in a closed folder? Then nothing says whether it is there."""
         ...
@@ -81,13 +85,10 @@ class Look(Protocol):
 
 class WorkspaceFiles(Protocol):
     packages: tuple[str, ...]  # the packages asked for, in order
+    is_one: bool  # the path was that of a package and not of the workspace: whatever lies beside it, no other package is a matter of this call
 
-    def all_packages(self) -> set[str]:
-        """Those that lie beside them as well."""
-        ...
-
-    def look(self, only: tuple[str, ...] | None = None) -> Look:
-        """`only`: at these packages and nothing else. Nothing is read."""
+    def look(self) -> Look:
+        """At all of it, whatever was asked for. Nothing is read."""
         ...
 
     def text(self, package: str, path: str) -> Text:

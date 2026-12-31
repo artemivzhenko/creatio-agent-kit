@@ -18,7 +18,8 @@ from crt_ep.shared.errors import QueryError
 
 WIDTH = 160
 STALE = "(index stale: built from disk - the store cannot be written here: {})"
-UNSEEN = "(index stale: {} is as it was last seen - it cannot be looked at: {})"
+UNSEEN = "(index stale: {} cannot be looked at, so what it holds is missing, or as an earlier call saw it, and so are references to it: {})"
+ALONE = "(asked of {} alone: users and bindings in other packages are not shown; the path of the workspace shows them)"
 UNREAD = "(index incomplete: {} could not be read, so references to what they declare may be missing: {})"
 _BY_CULTURE = re.compile(r"(.*/)(resource|data)\.[a-z]{2}-[A-Z]{2}\.(xml|json)")
 
@@ -36,11 +37,12 @@ type Places = dict[str, Place]  # by the name of the folder, in the order of the
 
 def stale(done: Refreshed) -> list[str]:
     """Why an answer is not that of the store, not of today, or not whole: a line for the store, one for each package, one for the files."""
-    return ([STALE.format(done.stale)] if done.stale else []) + [UNSEEN.format(package, why) for package, why in done.unseen.items()] + unread(done.unread)
+    return ([STALE.format(done.stale)] if done.stale else []) + not_seen(done.unseen, done.unread)
 
 
-def unread(paths: tuple[str, ...]) -> list[str]:
-    return [UNREAD.format(f"{len(paths)} file{'s' if len(paths) > 1 else ''}", ", ".join(paths[:3]) + (" ..." if len(paths) > 3 else ""))] if paths else []
+def not_seen(packages: dict[str, str], paths: tuple[str, ...]) -> list[str]:
+    return [UNSEEN.format(package, why) for package, why in packages.items()] + (
+        [UNREAD.format(f"{len(paths)} file{'s' if len(paths) > 1 else ''}", ", ".join(paths[:3]) + (" ..." if len(paths) > 3 else ""))] if paths else [])
 
 
 def page(lines: list[str], call: Call, limit: int = DEFAULT_LIMIT, hint: str = "", offset: int = 0, paged: bool = False) -> list[str]:
@@ -98,7 +100,7 @@ def _skipped_line(skipped: dict[NodeId, str], unreadable: dict[NodeId, str], pla
 
 # ---------- one schema ----------
 
-def whereabouts(name: str, said: Whereabouts, places: Places, limit: int, offset: int, call: Call, incomplete: bool = False) -> list[str]:
+def whereabouts(name: str, said: Whereabouts, places: Places, limit: int, offset: int, call: Call, incomplete: bool = False, alone: str = "") -> list[str]:
     out = [f"skipped {folder}: no descriptor.json" for folder in said.without_descriptor]
     schemas, scripts = ({found.node.name for found in said.found if found.node.collection == collection and "error" not in found.entry} for collection in ("Schemas", "SqlScripts"))
     if schemas and scripts:  # all found by one name, whatever their spelling
@@ -107,19 +109,24 @@ def whereabouts(name: str, said: Whereabouts, places: Places, limit: int, offset
                    + " Bindings, dependents and users are found by name, so both show the same ones.")
     partial = bool(said.skipped) or incomplete
     for found in said.found:
-        out += _found(found, places, partial, limit, offset, call)
+        out += _found(found, places, partial, limit, offset, call, alone)
     out += [f"{hit.schema.name}  {hit.schema.kind}" + (f" {hit.schema.caption!r}" if hit.schema.caption else "")
             + f"  site: {hit.schema.package} (not in workspace)  ({hit.environment}, {hit.at[:10]})" for hit in said.on_sites]
     if not out:
         out = [f"{name}: not found in what could be read" if partial else f"no schema named {name} in {', '.join(places)}"]
-    return out + _skipped_line(said.skipped, said.skipped, places, call, half=said.half_read)
+    return _scope(alone) + out + _skipped_line(said.skipped, said.skipped, places, call, half=said.half_read)
+
+
+def _scope(alone: str) -> list[str]:
+    """`alone`: the package that was asked for by its own path, when others lie beside it. The answer has no row of these."""
+    return [ALONE.format(alone)] if alone else []
 
 
 def _elsewhere(other: NodeId, node: NodeId) -> str:
     return "" if other.package == node.package else f", {other.package}"
 
 
-def _found(found: Found, places: Places, is_partial: bool, limit: int, offset: int, call: Call) -> list[str]:
+def _found(found: Found, places: Places, is_partial: bool, limit: int, offset: int, call: Call, alone: str) -> list[str]:
     node, entry, place = found.node, found.entry, places[found.node.package]
     if "error" in entry:  # the one asked for is broken: say so in one line, list nothing of it
         return [f"{key_of(node)}  cannot read, in {place.name}: {entry['error']}"]
@@ -145,7 +152,7 @@ def _found(found: Found, places: Places, is_partial: bool, limit: int, offset: i
         return out + ["  used by: not found in what could be read", *mentions]
     if mentions:
         return out + ["  used by: nothing confirmed", *mentions]
-    return out + ["  used by: nothing in the workspace"]
+    return out + [f"  used by: nothing in {alone or 'the workspace'}"]
 
 
 def _file_lines(folder: str, files: Stats) -> list[str]:
@@ -163,13 +170,13 @@ def _file_lines(folder: str, files: Stats) -> list[str]:
 
 # ---------- the lookups, a text, a package ----------
 
-def lookups(said: Lookups, places: Places, limit: int, offset: int, call: Call, unseen: bool = False, unread: bool = False) -> list[str]:
+def lookups(said: Lookups, places: Places, limit: int, offset: int, call: Call, unseen: bool = False, unread: bool = False, alone: str = "") -> list[str]:
     lacks_bindings = unseen or any(node.collection == "Data" for node in said.skipped)  # what a binding that cannot be read fills is not known
     out = [f"{len(said.found)} lookups in {', '.join(places)}", *page([_lookup(found, places, lacks_bindings, unseen or unread or bool(said.skipped)) for found in said.found], call, limit, offset=offset, paged=True)]
     if said.undecided:
-        out.append(f"  not decided ({len(said.undecided)}; parent outside the workspace and the stock list):")
+        out.append(f"  not decided ({len(said.undecided)}; {f'their chain of parents leaves {alone}' if alone else 'parent outside the workspace'} and the stock list):")
         out += page([f"    {fact.node.name} (parent {parent}, {places[fact.node.package].name})" for fact, parent in said.undecided], call, limit, offset=offset, paged=True)
-    return out + _skipped_line(said.skipped, said.skipped, places, call, half=said.half_read)
+    return _scope(alone) + out + _skipped_line(said.skipped, said.skipped, places, call, half=said.half_read)
 
 
 def _lookup(found: Lookup, places: Places, lacks_bindings: bool, lacks_users: bool) -> str:
@@ -213,22 +220,25 @@ def _lost(entry: Entry) -> str:
 
 # ---------- the command `index` ----------
 
-def indexed(said: Indexed, place: str, log: str, call: Call) -> list[str]:
+def indexed(said: Indexed, place: str, log: str, call: Call, alone: str = "") -> list[str]:
     stored, own = said.formats
-    out = [f"{place}: store format {stored}, this toolkit writes {own}; every package rebuilt"] if stored and stored != own else []
+    rebuilt = f"{alone} rebuilt, another package when it is asked for" if alone else "every package rebuilt"
+    out = [f"{place}: store format {stored}, this toolkit writes {own}; {rebuilt}"] if stored and stored != own else []
     out += [f"{place}: not a store this toolkit reads ({said.reset}); rebuilt from disk"] if said.reset else []
-    out += unread(said.unread)
+    out += not_seen(said.unseen, said.unread)
     for state in said.states:
-        out += _changed(state, place, log, call)
+        out += _changed(state, place, log, call, bool(said.unseen or said.unread))
     for part, words in ((said.installation, _installation), (said.site, _site)):
         if part is not None:
             out += [f"{part.what}: {part.reason}"] if isinstance(part, Failed) else words(part)
     return out
 
 
-def _changed(state: State, place: str, log: str, call: Call) -> list[str]:
+def _changed(state: State, place: str, log: str, call: Call, is_partial: bool) -> list[str]:
+    """`is_partial`: this call did not see all; the stored head may not know it, when the store did not take it."""
     changes, bindings = state.changes, sum(node.collection == "Data" for node in state.entries)
-    counts = f"; +{len(changes.added)} added, ~{len(changes.changed)} changed, -{len(changes.removed)} removed in {state.head.get('seconds', 0)} s" if changes else "; up to date"
+    counts = f"; +{len(changes.added)} added, ~{len(changes.changed)} changed, -{len(changes.removed)} removed in {state.head.get('seconds', 0)} s" if changes else (
+        "; up to date" if state.head.get("seen") and not state.unsettled and not is_partial else "; not all of it could be checked, so the next call looks again")
     out = [f"{state.package}: {len(state.entries) - bindings} schemas, {bindings} data bindings{counts}  -> {place}"]
     for title, nodes in (("added", changes.added), ("changed", changes.changed), ("removed", changes.removed)):
         if nodes:

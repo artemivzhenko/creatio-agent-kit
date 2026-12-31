@@ -33,9 +33,10 @@ from crt_ep.application.index import coordinator  # noqa: E402
 from crt_ep.application.ports.site import SiteSchema  # noqa: E402
 from crt_ep.infrastructure.files import workspace as disk  # noqa: E402
 from crt_ep.infrastructure.files.workspace import Workspace  # noqa: E402
-from crt_ep.infrastructure.index.store import SqliteStore  # noqa: E402
+from crt_ep.infrastructure.index.store import STORE_FORMAT, SqliteStore  # noqa: E402
 from crt_ep.infrastructure.legacy import kinds  # noqa: E402
 from crt_ep.interfaces import index as door  # noqa: E402
+from crt_ep.interfaces.text.index import ALONE, UNSEEN  # noqa: E402
 
 _clock = itertools.count(1_900_000_000)
 READER = "class UsrReader { UsrNew n; }"
@@ -621,7 +622,7 @@ def test_a_closed_package_that_another_process_brought_is_in_the_answer():
         with_a_guest(base, other)
         with shut(other), before(Workspace, "look", lambda: reach.cli_call({"op": "refresh_workspace", "workspace": str(ws)})):
             first, second, *_ = door.find_schema(ws, "UsrStatus").splitlines()
-        assert first.startswith("(index stale: UsrNext is as it was last seen") and second.startswith("UsrStatus  object in UsrNext"), (first, second)
+        assert first == UNSEEN.format("UsrNext", "UsrNext is closed") and second.startswith("UsrStatus  object in UsrNext"), (first, second)
 
 
 def lock(ws: Path) -> sqlite3.Connection:
@@ -778,10 +779,318 @@ def test_what_a_descriptor_says_of_the_wrong_kind_is_an_error_of_its_package():
             assert entry(ws, "Files/cs/UsrFar.cs", "UsrNext") and head(ws, "UsrBase")["depends_on"] == ["UsrNext"], says
             put(other / "Files/cs/UsrFar.cs", "class UsrFar { int edited; }")
             first, second, *_ = door.find_schema(ws, "UsrFar").splitlines()
-            assert first.startswith("(index stale: UsrBase is as it was last seen - it cannot be looked at: packages/UsrBase/descriptor.json: ") and second.startswith("Files/cs/UsrFar.cs"), (says, first)
+            assert first.startswith(UNSEEN.format("UsrBase", "packages/UsrBase/descriptor.json: ")[:-1]) and second.startswith("Files/cs/UsrFar.cs"), (says, first)
             put(base / "descriptor.json", whole)
             call(ws)
             is_as_new(ws)
+
+
+def of_package(ws: Path, package: str) -> dict:
+    """Everything the store has of it, its head as it was saved."""
+    connection = sqlite3.connect(reach.store_path(ws))
+    try:
+        return {table: connection.execute(f"select * from {table} where {'name' if table == 'packages' else 'package'} = ? order by rowid", (package,)).fetchall()
+                for table in ("packages", "nodes", "files", "edges", "refs", "captions")}
+    finally:
+        connection.close()
+
+
+def test_a_package_asked_for_alone_is_held_against_the_others():
+    """Its base changed in another package, and nothing of its own. The rows of the others stay as they are, also of one that went."""
+    with two_packages() as (ws, base, other):
+        W.create_object(base, "UsrOrder", "Order", columns=[("UsrCode", W.SHORT_TEXT_UID)])
+        put(other / "Files/cs/UsrReader.cs", 'class UsrReader { void Run(UserConnection uc) { var s = new Select(uc).Column("UsrCode").From("UsrOrder"); } }')
+        put(W.create_package(ws, "UsrThird") / "Files/cs/UsrFar.cs", "class UsrFar { }")
+        call(ws)
+        assert edges(ws, "Files/cs/UsrReader.cs", "UsrNext") == {"UsrOrder": ["UsrCode"]}
+        edit(base / "Schemas/UsrOrder/metadata.json", '"UsrCode"', '"UsrOther"')
+        shutil.rmtree(ws / "packages/UsrThird")
+        kept = {package: of_package(ws, package) for package in ("UsrBase", "UsrThird")}
+        assert call(other) == ([("UsrNext", "Files/cs/UsrReader.cs")], "") and edges(ws, "Files/cs/UsrReader.cs", "UsrNext") == {"UsrOrder": ["UsrCode?"]}
+        assert call(other) == ([], "") and {package: of_package(ws, package) for package in kept} == kept
+        assert call(ws)[0] == [("UsrBase", "UsrOrder")] and not of_package(ws, "UsrThird")["packages"]
+        is_as_new(ws)
+
+
+def test_an_empty_folder_of_resources_is_seen_in_a_package_asked_for_alone():
+    """No file and no stamp says that it came or went."""
+    with two_packages() as (ws, base, _):
+        W.create_object(base, "UsrOrder", "Order", with_resources=False)
+        call(ws)
+        assert "resources:" not in door.find_schema(base, "UsrOrder")
+        folder = base / "Resources/UsrOrder.Entity"
+        for is_there in (True, False):
+            folder.mkdir(parents=True) if is_there else folder.rmdir()
+            assert ("resources:" in door.find_schema(base, "UsrOrder")) == is_there and call(base) == ([], ""), is_there
+
+
+def test_a_neighbour_that_cannot_be_looked_at_is_said_and_stops_nothing():
+    """Of a package asked for alone: every question answers, says which one it did not see, and never says "nothing"; `index` makes the package and says it as well."""
+    with two_packages() as (ws, base, other):
+        with_a_guest(base, other)
+        W.create_object(base, "UsrKind", "Kind", parent_name="BaseLookup", parent_uid=W.BASE_LOOKUP_UID)
+        call(ws)
+        kept, unseen = of_package(ws, "UsrNext"), UNSEEN.format("UsrNext", "UsrNext is closed")
+        with shut(other):
+            for turn in range(2):
+                put(base / "Files/cs/UsrNew.cs", f"class UsrNew{turn} {{ }}")
+                lost = "not found in what could be read"
+                for said, words in ((door.find_schema(base, "UsrOrder"), f"  used by: {lost}"), (door.find_schema(base, "UsrNobody"), f"UsrNobody: {lost}"), (door.lookups(base), f"  bindings: {lost}  used by 0 in what could be read"),
+                                    (door.find_text(base, "UsrNowhere"), f"/UsrNowhere/ {lost}"), (door.package_lines(base), "Files/cs/UsrNew.cs")):
+                    assert said.splitlines()[0] == unseen and words in said, said
+                said = door.index_workspace(base).splitlines()
+                assert unseen in said and any(line.startswith("UsrBase: ") for line in said) and not any(line.startswith("UsrNext: ") for line in said), said
+                assert entry(ws, "Files/cs/UsrNew.cs") and entry(ws, "Files/cs/UsrNear.cs")["refs"] == ["UsrStatus"] and call(base) == ([], "UsrNext is closed"), turn
+            assert of_package(ws, "UsrNext") == kept
+            try:
+                door.index_workspace(ws)
+                raise AssertionError("the package itself was asked for")
+            except PermissionError as error:
+                assert str(error) == "UsrNext is closed"
+        call(ws)
+        is_as_new(ws)
+
+
+def test_one_process_with_the_package_and_one_with_the_workspace_leave_each_other_in_line():
+    with two_packages() as (ws, base, other):
+        with_a_guest(base, other)
+        call(ws)
+        for asked in (other, base):
+            path = base / "Schemas/UsrOrder/metadata.json" if asked is other else other / "Files/cs/UsrReader.cs"
+            put(path, W.read_text_raw(path) + "\n")
+            call(asked)
+            assert reach.cli_call({"op": "refresh_workspace", "workspace": str(ws)})["ok"]
+            kept = [of_package(ws, package) for package in ("UsrBase", "UsrNext")]
+            for path in (base, other, ws, base):
+                assert call(path) == ([], "") and reach.cli_call({"op": "refresh_workspace", "workspace": str(ws if path is base else base)})["ok"]
+            assert [of_package(ws, package) for package in ("UsrBase", "UsrNext")] == kept, asked.name
+        is_as_new(ws)
+
+
+def test_an_answer_about_one_package_says_that_it_is_of_it_alone():
+    """The rows of the others are not asked, so nothing is said of them. Not where there are no others, and not of the workspace."""
+    with two_packages() as (ws, base, other):
+        W.create_object(base, "UsrOrder", "Order")
+        W.create_object(base, "UsrKind", "Kind", parent_name="UsrStatus", parent_uid=W.uid("schema:UsrNext:UsrStatus"))
+        W.create_object(base, "UsrStage", "Stage", parent_name="BaseLookup", parent_uid=W.BASE_LOOKUP_UID)
+        W.create_object(other, "UsrStatus", "Status", parent_name="BaseLookup", parent_uid=W.BASE_LOOKUP_UID)
+        W.create_binding(other, "UsrRows", "UsrStage")
+        put(other / "Files/cs/UsrReader.cs", 'class UsrReader { void Run(UserConnection uc) { var s = new Select(uc).Column("Id").From("UsrOrder"); } }')
+        call(ws)
+        alone = ALONE.format("UsrBase")
+        assert "  used by: Files/cs/UsrReader.cs (csharp, UsrNext, metadata)" in door.find_schema(ws, "UsrOrder") and ALONE[:10] not in door.find_schema(ws, "UsrOrder") + door.lookups(ws)
+        said = door.find_schema(base, "UsrOrder").splitlines()
+        assert said[0] == alone and said[-1] == "  used by: nothing in UsrBase", said
+        assert door.find_schema(base, "UsrNobody").splitlines() == [alone, "no schema named UsrNobody in UsrBase"]
+        said = door.lookups(base).splitlines()
+        assert said[:2] == [alone, "1 lookups in UsrBase"] and said[2].endswith("  bindings: none  used by 0") and "  not decided (1; their chain of parents leaves UsrBase and the stock list):" in said and "    UsrKind (parent UsrStatus, UsrBase)" in said, said
+        shutil.rmtree(other)
+        assert not any("alone" in line for line in (door.find_schema(base, "UsrOrder") + door.lookups(base)).splitlines()) and "used by: nothing in the workspace" in door.find_schema(base, "UsrOrder")
+
+
+@contextmanager
+def standing_in(folder: Path) -> Iterator[None]:
+    before = os.getcwd()
+    os.chdir(folder)
+    try:
+        yield
+    finally:
+        os.chdir(before)
+
+
+def test_a_package_is_the_same_one_however_its_path_is_typed():
+    """Each from a new store: its name, and the folder it lies in, are those of the disk."""
+    for at, typed in (("packages/UsrBase", "."), ("packages/UsrBase", "Schemas/.."), ("packages", "UsrBase"), ("packages/UsrNext", "../UsrBase"), ("", "packages/UsrBase/Schemas/.."), ("", "packages/UsrBase")):
+        with two_packages() as (ws, base, other):
+            W.create_object(base, "UsrOrder", "Order", parent_name="BaseLookup", parent_uid=W.BASE_LOOKUP_UID)
+            put(other / "Files/cs/UsrReader.cs", "class UsrReader { UsrOrder f; }")
+            with standing_in(ws / at):
+                found, listed = door.find_schema(typed, "UsrOrder").splitlines(), door.lookups(typed).splitlines()
+            assert found[0] == listed[0] == ALONE.format("UsrBase") and found[-1] == "  used by: nothing in UsrBase" and listed[1] == "1 lookups in UsrBase", (at, typed, found)
+            assert sorted(path.parent.relative_to(ws).as_posix() for path in ws.rglob(".creatio-index")) == ["."], (at, typed)
+    for at, typed in (("packages", "."), ("packages/UsrBase", ".."), ("packages/UsrBase", "../.."), ("", "."), ("", "packages")):
+        with two_packages() as (ws, base, other):
+            with standing_in(ws / at):
+                assert door.package_lines(typed) == "" and [path.parent for path in ws.rglob(".creatio-index")] == [ws], (at, typed)
+
+
+def test_a_path_inside_a_package_is_refused_before_a_store_is_made():
+    """An item has a descriptor as a package has one, and a folder of items looks like one of packages."""
+    with two_packages() as (ws, base, _):
+        W.create_object(base, "UsrOrder", "Order")
+        W.create_binding(base, "UsrRows", "UsrOrder")
+        for inside in ("Schemas/UsrOrder", "Schemas", "Schemas/UsrOrder/metadata.json", "Data/UsrRows", "Data", "Resources", "schemas/usrorder" if os.name == "nt" else "Schemas"):
+            for ask in (lambda path: door.find_schema(path, "UsrOrder"), door.lookups, door.index_workspace):
+                try:
+                    ask(base / inside)
+                    raise AssertionError(inside)
+                except FileNotFoundError as error:
+                    assert str(error) == f"{base / inside} lies in the package UsrBase: ask for the package, {base}, or for its workspace", error
+        assert not list(ws.rglob(".creatio-index"))
+        nested = ws / "Data/UsrInner"  # a folder of that name that lies in no package is a folder like any other
+        shutil.copytree(base, nested / "packages/UsrBase")
+        assert "UsrOrder" in door.package_lines(nested)
+
+
+def test_a_chain_of_parents_that_leaves_the_package_higher_up():
+    with two_packages() as (ws, base, other):
+        W.create_object(other, "UsrTop", "Top", parent_name="BaseLookup", parent_uid=W.BASE_LOOKUP_UID)
+        W.create_object(base, "UsrParent", "Parent", parent_name="UsrTop", parent_uid=W.uid("schema:UsrNext:UsrTop"))
+        W.create_object(base, "UsrChild", "Child", parent_name="UsrParent", parent_uid=W.uid("schema:UsrBase:UsrParent"))
+        assert door.lookups(base).splitlines()[2:] == ["  not decided (2; their chain of parents leaves UsrBase and the stock list):", "    UsrChild (parent UsrParent, UsrBase)", "    UsrParent (parent UsrTop, UsrBase)"]
+        assert door.lookups(ws).startswith("3 lookups in ")
+
+
+def test_a_call_for_one_package_forgets_none():
+    """Though it is the only one left: its path was given, and not that of the workspace. A folder of packages without a name of its own is no other case."""
+    for inside in ("ws", "ws/packages"):
+        with two_packages() as (ws, base, other):
+            for package in (base, other):
+                put(package / "Files/cs/UsrMade.cs", f"class {package.name}Made {{ }}")
+            if inside == "ws/packages":  # the packages lie in a folder of another name, which is then the workspace
+                shutil.move(ws / "packages", ws / "UsrLoose")
+                ws, base, other = ws / "UsrLoose", ws / "UsrLoose/UsrBase", ws / "UsrLoose/UsrNext"
+            call(ws)
+            kept = of_package(ws, "UsrNext")
+            shutil.move(other, ws.parent / "away")
+            for asked in (lambda: door.index_workspace(base), lambda: door.find_schema(base, "UsrOrder")):
+                asked()
+                assert kept["packages"] and of_package(ws, "UsrNext") == kept, inside
+            shutil.move(ws.parent / "away", other)
+            assert call(ws) == ([], ""), inside
+            shutil.rmtree(other)
+            call(ws)
+            assert packages_in_store(ws) == {"UsrBase"}, inside
+
+
+def test_index_does_not_call_up_to_date_what_it_could_not_check():
+    """The neighbour is closed, and a reference to a type of it is dropped meanwhile."""
+    with two_packages() as (ws, base, other):
+        put(base / "Files/cs/UsrCaller.cs", "class UsrCaller { UsrTarget value; }")
+        put(other / "Files/cs/UsrProvider.cs", "class UsrTarget { }")
+        call(ws)
+        with shut(other):
+            for _ in range(2):
+                said = door.index_workspace(base)
+                assert "UsrBase: 1 schemas, 0 data bindings; not all of it could be checked, so the next call looks again  -> " in said and "up to date" not in said, said
+        assert "up to date" in door.index_workspace(base) and entry(ws, "Files/cs/UsrCaller.cs")["refs"] == ["Files/cs/UsrProvider.cs"]
+
+
+def test_index_does_not_believe_a_head_that_could_not_be_taken_back():
+    """The neighbour is closed and the store is locked, so the head says what the last whole look said."""
+    with two_packages() as (ws, base, other):
+        W.create_object(base, "UsrOrder", "Order")
+        (other / "Data").mkdir()
+        call(ws)
+        holder = sqlite3.connect(reach.store_path(ws), isolation_level=None)
+        with shut(other / "Data"), patch("crt_ep.infrastructure.index.store.WAIT", 0.1):
+            holder.execute("begin immediate")
+            try:
+                said = door.index_workspace(base)
+            finally:
+                holder.execute("rollback")
+                holder.close()
+        assert head(ws, "UsrBase")["seen"] and "not all of it could be checked, so the next call looks again" in said and "up to date" not in said, said
+        assert "up to date" in door.index_workspace(base)
+
+
+def test_the_site_is_not_compared_with_a_workspace_that_was_not_seen_whole():
+    """What an earlier pass saved stays. Closed for the whole call, for the look of the pass alone, or a descriptor that did not open."""
+    with two_packages() as (ws, base, other):
+        W.create_object(other, "UsrFar", "Far")
+        put(ws / "project.json", '{"prefixes": ["Usr"]}')
+        rows = [{"name": name, "uid": W.uid(f"schema:UsrNext:{name}"), "manager": "EntitySchemaManager", "package": "UsrNext", "caption": ""} for name in ("UsrFar", "UsrGone")]
+        looks, look = [], Workspace.look
+
+        def second(self):
+            looks.append(1)
+            with shut(other) if len(looks) == 2 else nullcontext():
+                return look(self)
+
+        with patch.object(door, "site_rows", lambda environment: lambda sql: rows if "SysSchema" in sql and "with recursive" not in sql and "information_schema" not in sql else []):
+            assert "1 schemas beyond the workspace" in door.index_workspace(base, env="dev")
+            put(base / "Files/cs/UsrNew.cs", "class UsrNew { }")
+            for closing, what in ((shut(other), "UsrNext"), (patch.object(Workspace, "look", second), "UsrNext"), (closed("UsrFar/descriptor.json"), "packages/UsrNext/Schemas/UsrFar/descriptor.json")):
+                with closing:
+                    said = door.index_workspace(base, env="dev").splitlines()
+                assert said[-1] == f"site dev: not compared, for {what} could not be read: what the workspace has is not known", said
+                assert "UsrFar  " not in door.find_schema(base, "UsrFar") and "UsrGone  object  site: UsrNext (not in workspace)" in door.find_schema(base, "UsrGone"), what
+
+
+def test_a_new_format_says_which_packages_were_rebuilt():
+    with two_packages() as (ws, base, other):
+        for path, words in ((base, "UsrBase rebuilt, another package when it is asked for"), (ws, "every package rebuilt")):
+            call(ws)
+            connection = sqlite3.connect(reach.store_path(ws))
+            with connection:
+                connection.execute("pragma user_version = 13")
+            connection.close()
+            said = door.index_workspace(path).splitlines()
+            assert said[0].endswith(f": store format 13, this toolkit writes {STORE_FORMAT}; {words}"), said
+
+
+def test_a_neighbour_that_was_never_seen_is_said_in_words_that_are_true():
+    with two_packages() as (ws, base, other):
+        put(base / "Files/cs/UsrCaller.cs", "class UsrCaller { UsrTarget value; }")
+        put(other / "Files/cs/UsrProvider.cs", "class UsrTarget { }")
+        with shut(other):
+            said = door.index_workspace(base).splitlines()
+        assert UNSEEN.format("UsrNext", "UsrNext is closed") in said and "cannot be looked at, so what it holds is missing, or as an earlier call saw it, and so are references to it" in UNSEEN and not any("last seen" in line for line in said), said
+
+
+def test_an_item_made_from_a_file_of_a_closed_package_is_made_again():
+    """The file was read as it was then, and is another one when the package opens: restored with its old stamp, or left."""
+    for is_restored in (True, False):
+        with two_packages() as (ws, base, other):
+            W.create_object(other, "UsrParent", "Parent", columns=[("UsrCode", W.SHORT_TEXT_UID)])
+            (other / "Data").mkdir()
+            call(ws)
+            path, aside = other / "Schemas/UsrParent/metadata.json", ws / "aside.json"
+            whole = W.read_text_raw(path)
+            shutil.move(path, aside)
+            put(path, whole.split("+ MetaData.Schema.D2")[0])
+            W.create_object(base, "UsrChild", "Child", parent_name="UsrParent", parent_uid=W.uid("schema:UsrNext:UsrParent"))
+            with shut(other / "Data"):
+                assert "6 columns" in door.package_lines(base)
+                assert call(base)[0] == [("UsrBase", "UsrChild")]  # until it opens: the file is not the one that is remembered
+            if is_restored:
+                shutil.move(aside, path)
+            assert ("7 columns" if is_restored else "6 columns") in door.package_lines(base) and call(base) == ([], ""), is_restored
+            call(ws)
+            aside.unlink(missing_ok=True)
+            is_as_new(ws)
+
+
+@contextmanager
+def listing_denied(folder: Path) -> Iterator[None]:
+    scandir = os.scandir
+
+    def refuse(path="."):
+        if Path(path) == folder:
+            raise PermissionError(f"{folder.name} is closed")
+        return scandir(path)
+
+    with patch.object(os, "scandir", refuse):
+        yield
+
+
+def test_an_item_made_while_the_package_of_its_base_is_closed_is_made_once():
+    """The file of the base is as it is remembered."""
+    with two_packages() as (ws, base, other):
+        W.create_object(other, "UsrParent", "Parent", columns=[("UsrCode", W.SHORT_TEXT_UID)])
+        (other / "Data").mkdir()
+        call(ws)
+        W.create_object(base, "UsrChild", "Child", parent_name="UsrParent", parent_uid=W.uid("schema:UsrNext:UsrParent"))
+        with shut(other / "Data"):
+            assert [call(base)[0] for _ in range(2)] == [[("UsrBase", "UsrChild")], []]
+        assert call(base) == call(ws) == ([], "")
+        is_as_new(ws)
+        put(base / "Schemas/UsrChild/metadata.json", W.read_text_raw(base / "Schemas/UsrChild/metadata.json") + "\n")
+        with listing_denied(other / "Schemas/UsrParent"):  # its files open all the same, and the look has not seen them
+            assert [call(base)[0] for _ in range(2)] == [[("UsrBase", "UsrChild")], []] and "7 columns" in door.package_lines(base)
+            assert "could not be read" not in door.index_workspace(base)
+        assert call(base) == call(ws) == ([], "")
+        is_as_new(ws)
 
 
 def test_the_strings_of_a_package_asked_for_alone_are_followed():
@@ -883,7 +1192,7 @@ def test_a_package_that_cannot_be_looked_at_did_not_go():
         with shut(other):
             for ask in (lambda: door.find_schema(ws, "UsrStatus"), lambda: door.lookups(ws)):
                 first, *answer = ask().splitlines()
-                assert first.startswith("(index stale: UsrNext is as it was last seen") and "UsrStatus" in "".join(answer), (first, answer)
+                assert first.startswith("(index stale: UsrNext cannot be looked at, ") and "UsrStatus" in "".join(answer), (first, answer)
             assert rows(ws)["nodes"] == wanted["nodes"]
         with patch.object(os.path, "isfile", lambda path: Path(path) != other / "descriptor.json" and is_file(path)):
             assert door.find_schema(ws, "UsrStatus").startswith("UsrStatus  object in UsrNext")
@@ -942,21 +1251,21 @@ def test_a_package_that_arrives_while_another_goes():
 
 
 def test_a_package_that_comes_back_before_the_last_look_did_not_go():
-    """Our list and the list of the disk were without it."""
+    """Our list was without it."""
     with two_packages() as (ws, base, other):
         with_a_guest(base, other)
         call(ws)
         shutil.move(other, ws / "away")
-        lists, all_packages = [], Workspace.all_packages
+        listed, packages = [], SqliteStore.packages
 
-        def listed(self):
-            lists.append(all_packages(self))
-            return lists[-1]
+        def stored(self):
+            listed.append(packages(self))
+            return listed[-1]
 
         def back():
             shutil.move(ws / "away", other)
 
-        with patch.object(Workspace, "all_packages", listed), before(Workspace, "look", back, when=lambda *given: len(lists) == 2):
+        with patch.object(SqliteStore, "packages", stored), before(Workspace, "look", back, when=lambda *given: listed):
             door.lookups(ws)
         assert packages_in_store(ws) == {"UsrBase", "UsrNext"}
         call(ws)

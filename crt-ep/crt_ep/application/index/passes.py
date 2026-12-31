@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timezone
 
 from crt_ep.application.ports.site import Beyond, Installation, Site
@@ -12,7 +12,7 @@ from crt_ep.application.ports.store import PassStore, Statistics
 from crt_ep.domain.schema.identity import logical_uid
 from crt_ep.domain.schema.names import folded
 
-from .coordinator import Parts, State, refresh
+from .coordinator import Parts, Refreshed, State, refresh
 
 _PREFIX_RE = re.compile(r"^([a-z][a-z0-9]*|[A-Z][a-z0-9]+)(?=[A-Z])")
 
@@ -49,7 +49,8 @@ class Indexed:
     installation: FromInstallation | Failed | None = None
     site: FromSite | Failed | None = None
     statistics: Statistics | None = None
-    unread: tuple[str, ...] = ()  # of the refresh
+    unseen: dict[str, str] = field(default_factory=dict)  # of the refresh, as the next
+    unread: tuple[str, ...] = ()
 
 
 def index(parts: Parts, store: PassStore, *, rebuild: bool = False, platform: str | None = None, installation: Installation | None = None,
@@ -65,10 +66,10 @@ def index(parts: Parts, store: PassStore, *, rebuild: bool = False, platform: st
             from_installation = Failed("platform", str(error))
     if site:
         try:
-            from_site = _on_site(parts, store, site, done.states, prefixes)
+            from_site = _on_site(parts, store, site, done, prefixes)
         except (RuntimeError, ValueError, KeyError, OSError) as error:
             from_site = Failed(f"site {site.environment}", str(error))
-    return Indexed(done.states, formats, store.reset, from_installation, from_site, store.statistics() if stats else None, done.unread)
+    return Indexed(done.states, formats, store.reset, from_installation, from_site, store.statistics() if stats else None, done.unseen, done.unread)
 
 
 def _installed(parts: Parts, store: PassStore, installation: Installation, cultures: set[str]) -> FromInstallation:
@@ -83,10 +84,13 @@ def _installed(parts: Parts, store: PassStore, installation: Installation, cultu
     return FromInstallation(version, captions, packages, tuple(sorted(cultures)), (parts.now() - began).total_seconds())
 
 
-def _on_site(parts: Parts, store: PassStore, site: Site, states: list[State], prefixes: set[str]) -> FromSite:
+def _on_site(parts: Parts, store: PassStore, site: Site, done: Refreshed, prefixes: set[str]) -> FromSite:
     """Every object of the index with the columns the workspace gives it, every schema name with its base UId."""
     at = parts.now().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    table, _ = parts.files.schemas(parts.files.look())
+    look, states = parts.files.look(), done.states
+    table, unread = parts.files.schemas(look)
+    if lost := sorted({*done.unseen, *look.unseen, *done.unread, *unread}):  # what is there and was not seen would be said to be on the site only, and saved
+        raise ValueError(f"not compared, for {', '.join(lost[:3])} could not be read: what the workspace has is not known")
     schemas, readers = list(table.values()), parts.kinds.over(table)
     # A layer that spells the name otherwise is the same object: the site knows it as the one that brings it does, else as the first layer.
     spelled = {folded(schema.name): schema.name for schema in reversed(schemas) if schema.manager == "EntitySchemaManager" and schema.uid.lower() == logical_uid(schema)}

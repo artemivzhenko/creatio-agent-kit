@@ -31,6 +31,7 @@ TYPE = re.compile(r"\b(?:class|interface|struct|enum|record)\s+(\w+)")
 TEXT_COLUMN = "8b3f29bb-ea14-4ce5-a5c5-293a929b6ba2"
 CP1251 = " (cp1251)"
 CASE = "a name in another case"  # `crt_ep` compares names by one rule; the current tree does it in some places, and in SQL for Latin letters only
+ALONE = "an answer about one package"
 LOOKUP = "the bindings and the users of a lookup"  # `crt_ep` shows the bindings of every package, and says of both when something could not be read
 BROKEN_BASE = "a layer over an object whose file is broken"  # an error, as after a rebuild; the current tree keeps what it said before
 BOTH = "{} is both a schema and an SQL script. Bindings, dependents and users are found by name, so both show the same ones."
@@ -135,6 +136,11 @@ class Current:
         self.named["a lookup the script uses as well"] += lookups != alone["lookups"]
         return {"rows": rows, "answer": [BOTH.format(name), *(line for block in found for line in block)], "lookups": lookups}
 
+    def of_it_alone(self, said: list[str], package: str) -> list[str]:
+        """Both trees ask the rows of the one package only; `crt_ep` says so, and does not call it the workspace."""
+        self.named[ALONE] += len(said)
+        return [f"(asked of {package} alone: users and bindings in other packages are not shown; the path of the workspace shows them)\n" + text.replace("nothing in the workspace", f"nothing in {package}").replace("parent outside the workspace", f"their chain of parents leaves {package}") for text in said]
+
     def without_label(self, said: list[str]) -> list[str]:
         """The answers after the file is mended; no other file of the workspaces has the label."""
         self.named["the label of a mended file, in an answer"] += sum(text.count(CP1251) for text in said)
@@ -176,6 +182,9 @@ class New:
 
     def expected(self, rows, mended, refused):
         return rows
+
+    def of_it_alone(self, said, package):
+        return said
 
     def without_label(self, said):
         return said
@@ -551,7 +560,7 @@ def with_a_project(tree) -> dict:
     states["with the version"] = [index.index_workspace(WS, project=str(project)), *tables(tree), index.lookups(WS, limit=0)]
     changes = Changes()
     changes.a_schema_renamed()
-    states["one package alone"] = [index.index_workspace(changes.package), *tables(tree)]
+    states["one package alone"] = [index.index_workspace(changes.package), *tables(tree), *tree.of_it_alone([index.find_schema(changes.package, changes.renamed.name), index.lookups(changes.package, limit=0)], changes.package.name)]
     states["and then all"] = [index.index_workspace(WS), *tables(tree)]
     (changes.renamed / "descriptor.json").unlink()
     code = sorted(WS.glob("packages/*/Files/cs/*.cs"))[0]
@@ -710,7 +719,7 @@ CASES = [
     index_case("index of the shapes of a real disk", of_a_real_disk, {CASE: 2}),
     index_case("index beside a descriptor without a UId", with_a_nameless_one, {"a descriptor without a UId ends the refresh": 1, CASE: 2}),
     index_case("index of files in UTF-16", utf_16, {"UTF-16 is not cp1251": 2, "UTF-16 is an error": 2}),
-    index_case("index with a project", with_a_project, {}),
+    index_case("index with a project", with_a_project, {ALONE: 2}),
     index_case("index of an object and a script of one name", with_one_name, {"a row of a script beside the object of its name": 10, "an answer about both": 3, "a lookup the script uses as well": 2, LOOKUP: 12}),
     index_case("index of a name in other spellings", with_other_spellings, {CASE: 5}),
     index_case("index of object metadata null and list", null_object_metadata, {"object metadata null or [] is an error": 2}),
