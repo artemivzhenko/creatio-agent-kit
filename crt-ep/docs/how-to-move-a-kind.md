@@ -12,7 +12,7 @@ and **words** about it. The SQL script is the finished example. What a script ca
 | repository | `scripts(package)` returns `FileRepository(package, read_script, stored_script)` | `FileRepository(package, read_entity, stored_entity)`; a kind that is a `Schema` and nothing more binds `suffix` with `partial` on `read_schema` and `stored_schema` |
 | use case | `application/sqlscript/change.py` | `application/object/change.py` |
 | words | `interfaces/text/sqlscript.py` | `interfaces/text/object.py` |
-| door | one `Action` per command in `interfaces/actions.py` | the same; `interfaces/cli` and `interfaces/mcp` build from that table |
+| door | none yet: stage 1 offers nothing that writes | one `Action` per command in `interfaces/actions.py`; `interfaces/cli` and `interfaces/mcp` build from that table |
 
 ## The steps
 
@@ -37,6 +37,8 @@ and **words** about it. The SQL script is the finished example. What a script ca
 - **No path, no connection and no look-up object goes into the domain,** also when the check cannot see it. Hand in the facts.
 - **The outer text of a file has `\n` in the model.** A string inside JSON or XML keeps its own line ends: they are data. A text that mixes both stays as it is.
 - One kind does not import another. All may import `domain/schema`, `domain/package`, `domain/expressions` and `domain/csharp`.
+- How a kind enters the index without the bridge is not written yet: that is the first card of stage 2, before any kind moves.
+- A reader that hands a list or an object on where a text is meant costs its item, and no other (`_no_text` in `application/index/build.py`). An extractor that raises makes every answer about use partial, in the whole workspace, until it is mended.
 - A kind that leaves the bridge merges its edges by `folded` names, or an item that spells an object in two ways is its dependent twice, and gives every edge a name: the store does not take one without.
 
 ## Seven questions the script does not answer
@@ -110,7 +112,7 @@ against the original with `check_uid_unchanged`. A new model has no original.
 The facts are plain data the use case got from the index, a site or another reader: the parent's tree, `{object: columns}`, `{uid: name}`. Where the old class did
 `self.workspace.find(...)`, the new function has an argument. When a change needs a UId of another schema, the door finds it first and hands it in: `script_uids(packages, name)` reads every matching descriptor and raises if any is unreadable.
 It returns sorted, distinct logical UIds. Two layers of one schema are one logical UId and cause no ambiguity.
-A new kind gets no search over all packages of its own: it asks the index (`Facts.named`, `WorkspaceFiles.schemas`). `script_uids` goes when the first kind after the SQL script moves.
+A new kind gets no search over all packages of its own: it asks the index (`Facts.named`, `WorkspaceFiles.schemas`). Asking the index is a refresh, and a refresh loads the bridge: such an action is `bridged` until the last kind has moved. `script_uids` goes when the first kind after the SQL script moves.
 The caller decides. An empty list is a miss, one UId goes to `add_dependency`, and with several the caller asks and writes nothing.
 
 A **`ValueError`** says that the caller asked for something that does not exist: an unknown engine, a bad name. The model stays as it was. A **`Problem`** says that the model as it stands

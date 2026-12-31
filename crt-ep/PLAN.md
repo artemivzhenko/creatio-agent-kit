@@ -3,7 +3,7 @@
 `crt-ep` is the engineering platform for Creatio that replaces the library under this kit. It grows here, beside the current tree,
 and takes the code over block by block. The Python package is `crt_ep`.
 
-Status, 2026-12-27: steps 0 and 1 stand and checkpoint A is passed; the port of the schemas (S73-T05), the tightened check (S73-T06), the knowledge layer (S76-T01) and the two doors, command line and server (S76-T02), stand on them. The server is connected nowhere. Step 2, the index copied behind the bridge (S72-T04 run 1), stands as well: equal to the current tree's on the fixtures and on eleven real workspaces. Checkpoint B is passed, the judge of step 3 stands (S72-T03), and step 4, the index in its layers (S72-T04 run 2), is in review since 2026-12-29.
+Status, 2026-12-31: steps 0 to 5 are done and checkpoint D is passed. The index stands in its layers and at both doors; a refresh equals a rebuild but for three named causes, and what it finds is held against a list written by hand. The server is connected nowhere. Step 6 is open; the owner made it shorter at checkpoint D.
 
 ## What stage 1 delivers
 
@@ -134,7 +134,7 @@ Five points where the work can stop and still be worth something. Each has one c
 | A. The ground | steps 0 and 1 | the rules are enforced, the ground equals the original, the pattern model / files stands on one example | the check, the parity |
 | B. The equal index | step 2 | a second index gives the same answers and reports its inputs | answer parity, the completeness test, **the first shadow run** |
 | C. The judge | steps 3 and 4 | every wrong answer of today is known by name; the index in its layers, same answers | the list of known differences, the second shadow run |
-| D. The correct index | step 5 | no unexplained difference after any change | the list is empty but for the fast mode, the hand-written list, the third shadow run |
+| D. The correct index | step 5 | no unexplained difference after any change | the list holds only named causes, the hand-written list, the third shadow run |
 | E. The stage | step 6 | the cost is known and accepted | the exit of the stage |
 
 At each checkpoint the owner reads the page and decides: go on, change, or stop.
@@ -246,23 +246,27 @@ In this order:
    A package that is no longer there loses its rows in a call for all packages, and only "not found" says that it is not there.
 4. An answer that skipped something unreadable says so. This one is also fixed in the current tree. An answer built from other answers inherits
    their gaps, but only those that could change **this** answer: an unreadable page does not make "which processes write this column" partial, an
-   unreadable process does. What could not even be recognised counts for every question.
+   unreadable process does. What could not even be recognised counts for every question. An item that is read but for one of its files (`unread`) or its edges
+   (`deps_error`) is shown, is called "not read whole", and makes every answer about use partial.
 5. Every reference carries its reason, and an unconfirmed one is shown as uncertain. `uid`, `metadata` (an edge of the item names it; as good as the extractor of its kind) and `type` are confirmed, `literal` and `text`
    are not. The words are in `domain/schema/references.py`, the rule for a type in `domain/csharp/type_places.py`: without a compiler, so a member that has the exact name of a type can be taken for it.
 6. The hand-written list of expected dependencies (`tests/index/expected`) is checked after a rebuild. A refresh equals a rebuild by the proof of step 3, so the generated sequences need no list. A row is a pair of items; the columns are not judged.
 
-**Exit:** the list of known differences holds only the limit of the fast mode (step 6). No unexplained difference from the hand-written list.
+**Exit:** the list of known differences (`tests/index/known.py`) holds three causes: an edit that keeps size and time, a package asked for alone (step 6), and the last package of a folder that goes, which stays. No unexplained difference from the hand-written list.
 
 ### Step 6. Detection and cost
 
-- Two modes. *Fast* looks at size and time and cannot see an edit that keeps both. *Strict* compares content, for operations that write.
-- After that, in the order of measured gain: the culture from file names, saving only the changed entries, the scan of a 25,000-file workspace.
-- **Versions.** The store keeps five things apart and re-computes when one differs: the layout of the store, the meaning of the extractors, the rules
-  of resolution, the content of the platform catalogue, the project settings the index reads. A test fails when the source of the
-  extractors or of the resolution changed and its version did not.
-- The point where a full rebuild is cheaper is measured again. No threshold enters the code before that.
+Decided by the owner on 2026-12-31, at checkpoint D. In this order:
 
-**Exit:** the strict mode finds the edit the fast one misses. Each optimisation has a number before and after, and the proof of step 3 is
+1. The answers that checkpoint D found wrong or silent. A question about one package looks at the whole workspace.
+2. The store: an index by package, one order of the answers.
+3. **Versions.** One number for the layout of the store and the meaning of the extractors: with another one the store is made anew, about nine seconds once after an update of the kit. The registry of kinds, the platform,
+   the culture and the table of names are inputs and stand in the head of a package. A test fails when the source of the extractors changed and nobody looked at the number.
+4. A workspace of 25,000 files is measured, and the point where a full rebuild is cheaper. No threshold enters the code before that.
+
+**Not in this stage:** the comparison by content. The index looks at size and time and cannot see an edit that keeps both, and after a pull it builds a package anew. The strict mode comes with the first tool that writes into a project, which needs it.
+
+**Exit:** the cause "a package asked for alone" is gone. Each optimisation has a number before and after, and the proof of step 3 is
 green. An optimisation without a clear gain is dropped.
 
 ## Exit of the stage
