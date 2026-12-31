@@ -10,7 +10,7 @@ from crt_ep.application.index.passes import Failed, FromInstallation, FromSite, 
 from crt_ep.application.index.queries import Found, Hits, Lookup, Lookups, Whereabouts
 from crt_ep.application.ports.files import Stats
 from crt_ep.application.ports.store import Entry, Statistics
-from crt_ep.domain.schema.identity import NodeId, key_of
+from crt_ep.domain.schema.identity import NodeId, is_uid, key_of
 from crt_ep.domain.schema.references import SchemaEdge, is_confirmed
 from crt_ep.interfaces.text import DEFAULT_LIMIT, Call
 from crt_ep.shared.errors import QueryError
@@ -68,7 +68,7 @@ def _listed(title: str, items: list[str], between: str, limit: int, offset: int,
 
 
 def edge_line(edge: SchemaEdge) -> str:
-    return f"{edge.to_kind} {edge.to_name}  {edge.via}" + (": " + ", ".join(edge.detail) if edge.detail else "") + ("" if edge.ref == "uid" else f"  [{edge.ref}]")
+    return f"{edge.to_kind} {edge.to_name}{' (not found)' if is_uid(edge.to_name) else ''}  {edge.via}" + (": " + ", ".join(edge.detail) if edge.detail else "") + ("" if edge.ref == "uid" else f"  [{edge.ref}]")
 
 
 def _is_partial(skipped: dict[NodeId, str], kind: str = "") -> bool:

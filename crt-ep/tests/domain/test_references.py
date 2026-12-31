@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 from crt_ep.application.index import symbols as index_symbols
-from crt_ep.application.index.symbols import mentioned
+from crt_ep.application.index.symbols import Symbols, mentioned
 from crt_ep.domain.csharp.type_places import declared_type_names, is_type_place
 from crt_ep.domain.schema.references import CONFIRMED, REASONS, UNCONFIRMED_EDGE_VIAS, is_confirmed, surest
 from crt_ep.shared.text import mask
@@ -14,7 +14,7 @@ UID = "5d2a1c3e-0000-4000-8000-000000000001"
 def reason(path: str, text: str, exact: str = "UsrBox", key: str | None = None) -> str:
     """Classify one target in one text."""
     k = key or exact.lower()
-    return mentioned([(path, text)], {k: "Target"}, {k: (exact,)}, "UsrSelf")["Target"]
+    return mentioned([(path, text)], Symbols({k: "Target"}, {k: (exact,)}, {}), "UsrSelf")["Target"]
 
 
 def test_reason_order_and_confirmed():
@@ -117,12 +117,16 @@ def test_every_csharp_type_position():
 
     # attribute with its full name; bare stem is a known miss when `names` holds only the full name (S3)
     assert reason("Files/cs/A.cs", "[UsrTagAttribute]\nclass C {}", exact="UsrTagAttribute") == "type"
-    assert mentioned([("Files/cs/A.cs", "[UsrTag]\nclass C {}")], {"usrtagattribute": "Files/cs/UsrTagAttribute.cs"}, {"usrtagattribute": ("UsrTagAttribute",)}, "UsrSelf") == {}
+    assert mentioned([("Files/cs/A.cs", "[UsrTag]\nclass C {}")], Symbols({"usrtagattribute": "Files/cs/UsrTagAttribute.cs"}, {"usrtagattribute": ("UsrTagAttribute",)}, {}), "UsrSelf") == {}
     for snippet in ("[UsrTag]\nclass C {}", "[UsrTag(1)]\nclass C {}"):
         masked = mask(snippet)
         at = masked.index("UsrTag")
         assert is_type_place(masked, at, at + len("UsrTag")), snippet
-    assert declared_type_names("class UsrB {} interface IUsrA {} struct UsrB {}") == ["IUsrA", "UsrB"]
+    assert declared_type_names("class UsrB {}\ninterface IUsrA {}\nstruct UsrB {}") == ["IUsrA", "UsrB"]
+    assert declared_type_names("// the class that does work\n/* interface Fake */\n[Attr]\npublic sealed record class UsrReal {}\n") == ["UsrReal"]
+    assert declared_type_names("// class that\n") == []
+    assert declared_type_names("void F<T>() where T :\nclass\nwhere U : struct\n") == []
+    assert declared_type_names("public class where {}\n") == []
 
 
 def test_csharp_traps_are_not_type():

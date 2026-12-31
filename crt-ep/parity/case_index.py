@@ -14,8 +14,10 @@ import sys
 import uuid
 from collections import Counter
 from contextlib import closing, contextmanager, nullcontext
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from unittest.mock import patch
 
 from run import TREES, Case
 from shadow import without_itself
@@ -32,11 +34,11 @@ CASE = "a name in another case"  # `crt_ep` compares names by one rule; the curr
 BROKEN_BASE = "a layer over an object whose file is broken"  # an error, as after a rebuild; the current tree keeps what it said before
 BOTH = "{} is both a schema and an SQL script. Bindings, dependents and users are found by name, so both show the same ones."
 REASONS = frozenset({"uid", "metadata", "type", "literal", "text"})
-TYPED_REFS = "typed reference reasons"
 _REASON_WORD = r"(?:uid|metadata|type|literal|text)"
 _REF_REASON = re.compile(rf" \({_REASON_WORD}\)$")
 _USER_REASON = re.compile(rf", {_REASON_WORD}\)$")
 _LOOKUP_USERS = re.compile(r"  used by (\d+), mentioned by (\d+)$")
+_UID_NOT_FOUND = re.compile(r"(?<=[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}) \(not found\)")
 CHANGING = {  # what differs without a meaning -> what stands there on both sides; each is counted, and the counts are compared as well
     "store": (re.compile(r"\b(?:index|crt-ep)\.sqlite\b"), "<store>"), "log": (re.compile(r"\b(?:crt-ep-)?errors\.log\b(?!:)"), "<log>"),
     "raised in the index": (re.compile(r"\(raised at (?:index|build)\.py:\d+\)"), "(raised)"), "seconds": (re.compile(r"\bin [\d.]+ s\b"), "in <s>"),
@@ -121,15 +123,18 @@ class Current:
 
 
 class New:
-    """`crt_ep`, with the current tree behind the bridge."""
+    """`crt_ep`, with the current tree behind the bridge (`types = {}`, matching the current tree; source-schema classes have their own case)."""
 
-    STORE, FORMAT = "crt-ep.sqlite", "12"
+    STORE, FORMAT = "crt-ep.sqlite", "13"
 
     def __init__(self):
         sys.modules["orjson"] = None
         from creatio_schemas import environment
+        from crt_ep.application.index import coordinator
         from crt_ep.interfaces import index
-        self.index, self.environment = index, environment
+        self.index, self.environment, self.coordinator = index, environment, coordinator
+        self._all_symbols = coordinator.symbols
+        coordinator.symbols = lambda reading, schemas: replace(self._all_symbols(reading, schemas), types={})
 
     def facts(self, names: list[str]) -> list[str]:
         """The lines of every package, and who uses each of the names."""
@@ -382,7 +387,7 @@ def _unsplit_refs(text: str) -> str:
                 out.append("  used by: " + ", ".join(sorted(items)))
                 i += 1
         else:
-            out.append(line)
+            out.append(_UID_NOT_FOUND.sub("", line) if line.startswith("  depends on: ") else line)
             i += 1
     return "\n".join(out)
 
@@ -692,7 +697,34 @@ CASES = [
     index_case("index of object metadata null and list", null_object_metadata, {"object metadata null or [] is an error": 2}),
     index_case("site and installation of the index", two_passes, {}),
 ]
+def source_schema_classes() -> bytes:
+    """Training ground built twice (without and with `SourceCodeSchemaManager` classes): only `refs` and `entry.refs`/`reasons` grow, all to a `source` schema."""
+    training()
+    tree = New()
+    tree.index.index_workspace(WS, rebuild=True)
+    without = tables(tree)
+    with patch.object(tree.coordinator, "symbols", tree._all_symbols):
+        tree.index.index_workspace(WS, rebuild=True)
+    with_classes = tables(tree)
+    sources = {r["name"] for r in with_classes if r["table"] == "nodes" and r["kind"] == "source"}
+    before_refs = {(r["package"], r["node"], r["to_name"]) for r in without if r["table"] == "refs"}
+    after_refs = {(r["package"], r["node"], r["to_name"]) for r in with_classes if r["table"] == "refs"}
+    added = after_refs - before_refs
+    assert before_refs < after_refs and len(added) == 4 and all(to in sources for _, _, to in added), added
+    by_node: dict[tuple[str, str], set[str]] = {}
+    for pkg, node, to in added:
+        by_node.setdefault((pkg, node), set()).add(to)
+    stripped = [
+        {**r, "entry": json.dumps(json.loads(r["entry"]) | {"refs": [n for n in json.loads(r["entry"])["refs"] if n not in by_node[r["package"], r["name"]]]}, ensure_ascii=False)}
+        if r["table"] == "nodes" and (r["package"], r["name"]) in by_node else r
+        for r in with_classes if not (r["table"] == "refs" and (r["package"], r["node"], r["to_name"]) in added)
+    ]
+    assert stripped == without
+    return b"ok"
+
+
 if TRAINING.is_dir():
     CASES.append(index_case("index of the training ground, twelve changes", partial(after_each_change, training), {**CHANGES, CASE: 2}))
+    CASES.append(Case("classes of a source schema on the training ground", lambda: b"ok", source_schema_classes, bridged=True))
 else:
     print("skipped the index of the training ground: needs the training ground")

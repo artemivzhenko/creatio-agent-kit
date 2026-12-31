@@ -15,7 +15,7 @@ from crt_ep.domain.schema.references import UNCONFIRMED_EDGE_VIAS, SchemaEdge
 from crt_ep.shared.text import digest
 
 from .inputs import Now, Reading, made_from, with_unread
-from .symbols import mentioned
+from .symbols import Symbols, mentioned
 
 _SEARCHED = re.compile(r".*[^/]\.(?:json|cs|js|sql|less|css)", re.I | re.S)  # resource XML is captions, not references
 _ITEM_RE = re.compile(r'<Item Name="([^"]*)"(?: [A-Za-z]+="[^"]*")*? Value="[^"]*" />')
@@ -27,14 +27,13 @@ class Around:
     """What the whole workspace says, for the items of every package."""
     now: Now
     readers: Readers  # over the same schemas
-    names: dict[str, str]
-    spellings: Mapping[str, tuple[str, ...]]
+    symbols: Symbols
     names_digest: str
     unread: frozenset[str]  # what did not open for the schemas or the names, files and whole packages: something is missing in every package
 
 
 def _mentioned(texts: Mapping[str, Text], around: Around, own: str, deps: Iterable[dict] = ()) -> dict[str, str]:
-    return mentioned(((path, text.text) for path, text in texts.items()), around.names, around.spellings, own, (d["name"] for d in deps if d.get("via") not in UNCONFIRMED_EDGE_VIAS))
+    return mentioned(((path, text.text) for path, text in texts.items()), around.symbols, own, (d["name"] for d in deps if d.get("via") not in UNCONFIRMED_EDGE_VIAS))
 
 
 def matched_again(files: WorkspaceFiles, around: Around, node: NodeId, entry: Entry) -> Entry:

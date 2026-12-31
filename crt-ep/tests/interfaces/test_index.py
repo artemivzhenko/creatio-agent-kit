@@ -1115,7 +1115,7 @@ def test_object_null_or_list_metadata_and_malformed_descriptors():
 def test_store_format_10_rebuilds_null_metadata_object():
     with workspace(UsrPkg=OBJECTS) as ws:
         package, db = ws / "packages/UsrPkg", ws / ".creatio-index" / store.STORE_NAME
-        assert store.STORE_FORMAT == "12"
+        assert store.STORE_FORMAT == "13"
         write(package / "Schemas/UsrOrder/metadata.json", "null")
         index_workspace(ws)
         assert "expected a JSON object" in stored(package).entries["UsrOrder"]["error"]
@@ -1124,13 +1124,13 @@ def test_store_format_10_rebuilds_null_metadata_object():
             ws,
             "pragma user_version = 10",
             "update meta set value = '10' where key = 'format'",
-            "update packages set unreadable = 0, head = replace(head, '\"store\": \"12\"', '\"store\": \"10\"')",
+            "update packages set unreadable = 0, head = replace(head, '\"store\": \"13\"', '\"store\": \"10\"')",
             "update nodes set summary = '6 columns (0 own), parent BaseEntity', parent = 'BaseEntity', "
             "entry = json_remove(entry, '$.error') where name = 'UsrOrder'",
         )
         assert find_schema(ws, "UsrOrder").startswith("UsrOrder  cannot read, in UsrPkg: ")
         assert "expected a JSON object" in stored(package).entries["UsrOrder"]["error"]
-        assert rows(ws, "pragma user_version")[0] == [(12,)]
+        assert rows(ws, "pragma user_version")[0] == [(13,)]
 
 
 def test_matched_again_gives_the_same_reasons_as_a_build_over_all_fixtures():
@@ -1172,9 +1172,9 @@ def test_guessed_edge_and_duplicate_type_stay_uncertain():
         write(pkg / "Files/cs/UsrSqlInCode.cs", 'namespace Usr { public class UsrSqlInCode { string q = "SELECT 1 FROM \\"UsrOrder\\""; } }\n')
         write(pkg / "SqlScripts/UsrOrderSql/descriptor.json", '{"SqlScript": {"UId": "5d2a1c3e-0000-4000-8000-000000000099", "Name": "UsrOrderSql", "DBEngineType": 2, "InstallType": 1}}')
         write(pkg / "SqlScripts/UsrOrderSql/UsrOrderSql.sql", 'INSERT INTO "UsrOrder" ("Id") VALUES (1);\n')
-        write(pkg / "Files/cs/UsrConstants.cs", "namespace Usr.One { public class UsrConstants { public const int Max = 1; } }\n")
-        write(far / "Files/cs/UsrConstants.cs", "namespace Usr.Two { public class UsrConstants { public const int Max = 2; } }\n")
-        write(far / "Files/cs/UsrUse.cs", "namespace Usr.Two { public class UsrUse { int n = UsrConstants.Max; } }\n")
+        write(pkg / "Files/cs/UsrConstants.cs", "namespace Usr.One {\n    public class UsrConstants { public const int Max = 1; }\n}\n")
+        write(far / "Files/cs/UsrConstants.cs", "namespace Usr.Two {\n    public class UsrConstants { public const int Max = 2; }\n}\n")
+        write(far / "Files/cs/UsrUse.cs", "namespace Usr.Two {\n    public class UsrUse { int n = UsrConstants.Max; }\n}\n")
         index_workspace(ws)
         said_out = find_schema(ws, "Files/cs/UsrSaid.cs", 0)
         assert "object UsrOrder  string  [text]" in said_out and "  mentions, uncertain: UsrOrder (literal)" in said_out and "  refers to:" not in said_out, said_out
@@ -1189,6 +1189,25 @@ def test_guessed_edge_and_duplicate_type_stay_uncertain():
         assert "  used by: nothing confirmed" in const_out and "  mentioned by, uncertain: Files/cs/UsrUse.cs (csharp, UsrFar, text)" in const_out and "(csharp, type)" not in const_out, const_out
         use_out = find_schema(ws, "Files/cs/UsrUse.cs", 0)
         assert "  mentions, uncertain: Files/cs/UsrConstants.cs (text)" in use_out and "  refers to:" not in use_out, use_out
+
+
+def test_source_schema_class_used_by_another_item():
+    """T12B: a C# class declared under another name in a `SourceCodeSchemaManager` schema is found in exact spelling only; comments declare nothing."""
+    with workspace(UsrPkg=PAGES) as ws:
+        pkg = ws / "packages/UsrPkg"
+        write(pkg / "Schemas/UsrLogic/descriptor.json", '{"Descriptor": {"UId": "5d2a1c3e-0000-4000-8000-000000000077", "Name": "UsrLogic", "ManagerName": "SourceCodeSchemaManager"}}')
+        write(pkg / "Schemas/UsrLogic/UsrLogic.cs", "namespace Usr {\n    // the class that matters\n    public static class UsrCalculator { public static int Calc() => 1; }\n    public class Type { }\n}\n")
+        write(pkg / "Files/cs/UsrCaller.cs", "namespace Usr {\n    public class UsrCaller { int n = UsrCalculator.Calc(); }\n}\n")
+        write(pkg / "Schemas/UsrJsonLower/descriptor.json", '{"Descriptor": {"UId": "5d2a1c3e-0000-4000-8000-000000000078", "Name": "UsrJsonLower", "ManagerName": "EntitySchemaManager"}}')
+        write(pkg / "Schemas/UsrJsonLower/metadata.json", '{"MetaData": {"Schema": {"type": "that"}}}')
+        write(pkg / "Schemas/UsrJsonExact/descriptor.json", '{"Descriptor": {"UId": "5d2a1c3e-0000-4000-8000-000000000079", "Name": "UsrJsonExact", "ManagerName": "EntitySchemaManager"}}')
+        write(pkg / "Schemas/UsrJsonExact/metadata.json", '{"MetaData": {"Schema": {"Type": "ok"}}}')
+        index_workspace(ws)
+        logic_out = find_schema(ws, "UsrLogic", 0)
+        assert "  used by: Files/cs/UsrCaller.cs (csharp, type)" in logic_out, logic_out
+        assert "  mentioned by, uncertain: UsrJsonExact (object, literal)" in logic_out and "UsrJsonLower" not in logic_out, logic_out
+        caller_out = find_schema(ws, "Files/cs/UsrCaller.cs", 0)
+        assert "  refers to: UsrLogic (type)" in caller_out, caller_out
 
 
 if __name__ == "__main__":

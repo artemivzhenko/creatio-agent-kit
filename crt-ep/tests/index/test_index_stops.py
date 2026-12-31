@@ -81,12 +81,12 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/text.py": "c10973f16ab812d0d6d95c4a2fbcf3e30476e4a7bc292082cc5bf875d46c872c",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/usertask/__init__.py": "77899771a33400d360c11765950b9484b59fabb528a80fc9e67dcc3d5c2d77cd",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/usertask/schema.py": "71d6640135d9d6ce845b86d02f548fee28af3699ee8624097960a9f1e1a1047f",
-        "crt-ep/crt_ep/application/index/build.py": "8289579d9dffa4131f0094538f66c98b8b5f0d778bc52a695bb5782b45b305ef",
+        "crt-ep/crt_ep/application/index/build.py": "1b06dfa12b93e2303954b85edcd3c83314a654b05e61772d2dab3a6a5881ffaf",
         "crt-ep/crt_ep/application/ports/files.py": "33296447cb397d0a1bc469d9cc36759b11fec97ba09ea2f1131d7dfca65880f6",
         "crt-ep/crt_ep/application/ports/kinds.py": "2b1ae676ce65017fd14b542010ddc548794d57a67bba919784f3ff2db2269742",
         "crt-ep/crt_ep/application/ports/store.py": "4dc94770b698a07839e01a476b53f75b39c730f9631601c1fabfe2228e7f3ebb",
         "crt-ep/crt_ep/domain/csharp/outline.py": "84ac90363e84c6403a6f0771d3d1ff1fccd1aaacd74bef2d879d8f4c0f8d195d",
-        "crt-ep/crt_ep/domain/csharp/type_places.py": "cc879171a70908b35929bd9bf63341aec66edf811f16a1b6d8396540d4939745",
+        "crt-ep/crt_ep/domain/csharp/type_places.py": "b202812e82493661ddc5a01b7f8063be61a2fa55ca23ee61c58531b695965e59",
         "crt-ep/crt_ep/domain/schema/references.py": "a9b3d91f1e158df0ef32e0b3a9291db2186a580e49d04a5071c35351a53d4464",
         "crt-ep/crt_ep/infrastructure/files/csharp.py": "44731eba1e4cbb76dc052be2a7f72addfb64790e8b17bd2c65931d448feae7c9",
         "crt-ep/crt_ep/infrastructure/files/files.py": "4ffb248979c021fe02ff5f4a9a90128c3dbdf3e2d797eba1b3d061bae19f4e81",
@@ -98,10 +98,10 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/entity/hierarchy.py": "72851a286215ca36b092502d16addb68a2e7646c64a45d2ee7fdefe014109239",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/entity/schema.py": "b62711799446cb5ca12f65241d23fe716131c22fec7b252f225422363c490acf",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/workspace.py": "2ee9a725daa5c13ea48fd00110d71aec28cf99d9f93c180c8af8f50418b95b80",
-        "crt-ep/crt_ep/application/index/coordinator.py": "f427e90ec48fdc5f4a61939c05e9c8c06b433de198b5328fe25a7e06277e3ab7",
+        "crt-ep/crt_ep/application/index/coordinator.py": "ef294c804d8111ba4e04d8877f5d823a342466a761a7993c68d9bedd877091f6",
         "crt-ep/crt_ep/application/index/inputs.py": "7744ea51214d23c8e87c1828f33fd9279f9465a83f6d8c14e3bd9253d943c466",
         "crt-ep/crt_ep/application/index/plan.py": "77b5a6d0ea51daddbb99563ad70691e45a0688bf7c4896c510c1f33ef105627e",
-        "crt-ep/crt_ep/application/index/symbols.py": "f3b5322b75c17f2dbd15286ce1ce2a8b032c3a9931e3393f2250566541157721",
+        "crt-ep/crt_ep/application/index/symbols.py": "01f6b6e38e63dd933157ce143d0fedd6fa6c42e3daf5bd5bad619e19c4a565ce",
         "crt-ep/crt_ep/domain/package/model.py": "559fa56bf8571e9268655fe038189575d66136dd76dd89ccc7e382965b111d28",
         "crt-ep/crt_ep/domain/schema/identity.py": "9ce5629031cf8e1a450fda33d2735190c131720711e42416d556d486eadeca4f",
         "crt-ep/crt_ep/domain/schema/model.py": "91c2cd7913039b1c59f65ce7054f4aa6c7f093073a1cd959dd5fd208ccc05f39",
@@ -113,7 +113,7 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "crt-ep/crt_ep/infrastructure/files/store.py": "7a68d6fd8d3e507bc226b7f4c72ba50aa3dbac5e66330da316c6607e274851c6",
         "crt-ep/crt_ep/infrastructure/files/workspace.py": "cbc16be6e9fa2632f3a1a19c79a60bf079ab9971895d83615da1fe785cc65c91",
         "crt-ep/crt_ep/infrastructure/index/store.py": "06c91cae5655f7098c681ddd526d666ea545968f5141899a5f9cc0ce7b1ba5cd",
-        "crt-ep/crt_ep/infrastructure/index/tables.py": "b8dcf4d30cf9ad368dafdb923b0f8ba3469449fb37ed852d1d8914a86638f024",
+        "crt-ep/crt_ep/infrastructure/index/tables.py": "786f4ed9a150f1157cf6fbbb2fe368eca88f43629a1bf2ffb2774ba0ccf1e533",
         "crt-ep/crt_ep/infrastructure/site/installation.py": "43cbbaf89da041e370b1bca09e873d3de61be098dc7132537ffb2e7a20f2c396",
         "crt-ep/crt_ep/interfaces/index.py": "45fe1cc67c6088a1bb121d216899f34206ee6648d401f3687d4d24261c80d29f",
     },
@@ -646,7 +646,7 @@ def stop_another_process_saves_before_this_one(root: Path, worker: reach.RefWork
         ws = W.build_small_workspace(root / f"older_{owner}")
         reach.refresh_workspace(ws)
         _work_for_third(ws, "one")
-        W.write_text_raw(ws / "packages" / "UsrNext" / "Files" / "cs" / "UsrLate.cs", "namespace Usr { public class UsrOtherType { } }\n")
+        W.write_text_raw(ws / "packages" / "UsrNext" / "Files" / "cs" / "UsrLate.cs", "namespace Usr\n{\n\tpublic class UsrOtherType { }\n}\n")
 
         def newer() -> None:
             W.sub_raw(ws / "packages" / "UsrNext" / "Files" / "cs" / "UsrLate.cs", "UsrOtherType", "UsrLateType")

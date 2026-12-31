@@ -14,7 +14,7 @@ from __future__ import annotations
 
 OUTCOMES: dict[str, dict[str, int]] = {
     "small": {"edge": 20, "confirmed": 1, "weak": 1, "missed": 5},
-    "training": {"edge": 90, "confirmed": 7, "weak": 9, "missed": 16},
+    "training": {"edge": 90, "confirmed": 10, "weak": 10, "missed": 12},
 }
 
 CAUSES: dict[str, tuple[str, str]] = {
@@ -50,10 +50,6 @@ CAUSES: dict[str, tuple[str, str]] = {
         "block 3",
         "A stock object named only by its UId in a data.json row value (SysEntitySchemaUId) is not emitted as an edge by the frozen data-binding extractor.",
     ),
-    "source-schema-types": (
-        "crt_ep",
-        "symbols.py extracts declared C# type names only from Files/cs/*.cs and not from SourceCodeSchemaManager schemas (Schemas/<Name>/<Name>.cs), so classes declared inside a source schema under another name are unseen.",
-    ),
     "stock-amd-module": (
         "block 3",
         "The frozen Classic UI extractor filters define([...]) modules to workspace ClientUnit schemas and drops stock modules such as ServiceHelper.",
@@ -87,7 +83,7 @@ KNOWN: list[tuple[str, str, str, str, str, str, str]] = [
     ("small", "missed", "UsrThird/UsrThirdReader", "UsrBase/UsrOrder", "column", "block 3", "layer-column-owner"),
     ("small", "missed", "UsrThird/UsrThirdReader", "UsrLateType", "code", "block 3", "unknown-csharp-type"),
     ("small", "weak", "UsrNext/UsrOrder_Process", "UsrBase/UsrHelperA", "code (literal)", "block 3", "script-task-json"),
-    # training-ground workspace (33 findings: 8 inherited, 16 missed, 9 weak, 0 invented, 0 overstated)
+    # training-ground workspace (30 findings: 8 inherited, 12 missed, 10 weak, 0 invented, 0 overstated)
     ("training", "inherited", "Custom/UsrRentPriceList", "Contact", "edge:lookup", "block 3", "inherited-lookup"),
     ("training", "inherited", "UsrRent/UsrEntity_6275542", "Contact", "edge:lookup", "block 3", "inherited-lookup"),
     ("training", "inherited", "UsrRent/UsrRentAsset", "Contact", "edge:lookup", "block 3", "inherited-lookup"),
@@ -98,10 +94,7 @@ KNOWN: list[tuple[str, str, str, str, str, str, str]] = [
     ("training", "inherited", "UsrRentFix/UsrRentWarehouse", "Contact", "edge:lookup", "block 3", "inherited-lookup"),
     ("training", "missed", "Custom/UsrRentPriceSync", "UsrRentJobRun", "object", "block 3", "csharp-sql-raw-table"),
     ("training", "missed", "UsrRent/EntityConnection_84a371beb3084f659b87273c8b15f3d1", "Activity", "object", "block 3", "data-row-uids"),
-    ("training", "missed", "UsrRent/UsrRentAvailabilityService", "UsrRent/UsrRentLogic", "code", "crt_ep", "source-schema-types"),
-    ("training", "missed", "UsrRent/UsrRentContractEventListener", "UsrRent/UsrRentLogic", "code", "crt_ep", "source-schema-types"),
     ("training", "missed", "UsrRent/UsrRentContractPage", "ServiceHelper", "page", "block 3", "stock-amd-module"),
-    ("training", "missed", "UsrRent/UsrRentLineEventListener", "UsrRent/UsrRentLogic", "code", "crt_ep", "source-schema-types"),
     ("training", "missed", "UsrRent/UsrRentNavigation", "UsrRent/UsrRentAssetPage", "page", "block 3", "sql-dynamic-name"),
     ("training", "missed", "UsrRent/UsrRentNavigation", "UsrRent/UsrRentAssetSection", "page", "block 3", "sql-dynamic-name"),
     ("training", "missed", "UsrRent/UsrRentNavigation", "UsrRent/UsrRentContractPage", "page", "block 3", "sql-dynamic-name"),
@@ -110,7 +103,6 @@ KNOWN: list[tuple[str, str, str, str, str, str, str]] = [
     ("training", "missed", "UsrRent/UsrRentNavigation", "UsrRent/UsrRentInspectionPage", "page", "block 3", "sql-dynamic-name"),
     ("training", "missed", "UsrRent/UsrRentNavigation", "UsrRent/UsrRentLineDetail", "page", "block 3", "sql-dynamic-name"),
     ("training", "missed", "UsrRent/UsrRentNavigation", "UsrRent/UsrRentLinePage", "page", "block 3", "sql-dynamic-name"),
-    ("training", "missed", "UsrRent/UsrRentRecalculateTotals", "UsrRent/UsrRentLogic", "code", "crt_ep", "source-schema-types"),
     ("training", "missed", "UsrRentFix/UsrRentAssetPage", "UsrRentFix/UsrRentAsset", "column", "block 3", "layer-column-owner"),
     ("training", "weak", "Custom/UsrRentPriceSync", "Custom/UsrRentPriceList", "object (literal)", "block 3", "csharp-sql-string"),
     ("training", "weak", "Custom/UsrRentPriceSync", "UsrRent/UsrRentAsset", "object (literal)", "block 3", "csharp-sql-string"),
@@ -121,4 +113,5 @@ KNOWN: list[tuple[str, str, str, str, str, str, str]] = [
     ("training", "weak", "UsrRent/UsrRentNavigation", "UsrRent/UsrRentContract", "object (text)", "block 3", "sql-data-values"),
     ("training", "weak", "UsrRent/UsrRentNavigation", "UsrRent/UsrRentInspection", "object (text)", "block 3", "sql-data-values"),
     ("training", "weak", "UsrRent/UsrRentNavigation", "UsrRent/UsrRentLine", "object (text)", "block 3", "sql-data-values"),
+    ("training", "weak", "UsrRent/UsrRentRecalculateTotals", "UsrRent/UsrRentLogic", "code (literal)", "block 3", "script-task-json"),
 ]

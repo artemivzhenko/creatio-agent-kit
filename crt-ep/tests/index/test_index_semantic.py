@@ -319,13 +319,13 @@ def test_training_semantic() -> dict | None:
 
 
 def test_missing_target_in_find() -> None:
-    """Point 6: an edge whose target is gone — holds today's behaviour until T12B marks missing targets."""
+    """Point 6 / T12B: a missing target whose edge name is a UId says `(not found)` behind it; an unresolved name stays as it is."""
     with tempfile.TemporaryDirectory(prefix="crt-ep-sem-gone-", ignore_cleanup_errors=True) as td:
         ws = W.build_small_workspace(Path(td) / "ws")
         reach.refresh_workspace(ws, rebuild=True)
         reader_ans = reach.find_schema(ws, "UsrThirdReader")
         assert "object UsrGhost  query: UsrCode?  [name]" in reader_ans, reader_ans
-        assert "not in workspace" not in reader_ans.lower() and "missing" not in reader_ans.lower(), reader_ans
+        assert "not found" not in reader_ans.lower() and "not in workspace" not in reader_ans.lower(), reader_ans
         ghost_ans = reach.find_schema(ws, "UsrGhost")
         assert ghost_ans.startswith("no schema named UsrGhost"), ghost_ans
 
@@ -333,8 +333,7 @@ def test_missing_target_in_find() -> None:
         reach.refresh_workspace(ws, rebuild=True)
         order_ans = reach.find_schema(ws, "UsrOrder")
         status_uid = W.uid("schema:UsrBase:UsrStatus")
-        assert f"object {status_uid}  lookup: UsrStatus" in order_ans, order_ans
-        assert "gone" not in order_ans.lower() and "not in workspace" not in order_ans.lower(), order_ans
+        assert f"object {status_uid} (not found)  lookup: UsrStatus" in order_ans, order_ans
         gone_ans = reach.find_schema(ws, "UsrStatus")
         assert gone_ans.startswith("no schema named UsrStatus"), gone_ans
 

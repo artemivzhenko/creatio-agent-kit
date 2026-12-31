@@ -704,7 +704,7 @@ def s18_csharp_type_arrives_new_and_existing_file(ctx: OracleContext) -> None:
     ws1 = ctx.clone_indexed("new_file")
     W.write_text_raw(
         ws1 / "packages" / "UsrBase" / "Files" / "cs" / "UsrLate.cs",
-        "namespace Usr { public class UsrLateType { public int Go() { return 1; } } }\n",
+        "namespace Usr\n{\n\tpublic class UsrLateType { public int Go() { return 1; } }\n}\n",
     )
     ctx.step_workspace(ws1, "new_file")
 

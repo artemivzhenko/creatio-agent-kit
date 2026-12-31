@@ -256,7 +256,7 @@ def test_a_binding_that_cannot_be_read_refers_to_nothing():
         put(base / "Data/UsrBroken/data.json", '{"PackageData": [{"Name": "UsrNew"}]}')
         put(base / "Files/cs/UsrMade.cs", "class UsrMade { }")
         call(ws)
-        put(base / "Files/cs/UsrMade.cs", "class UsrMade { } class UsrNew { }")
+        put(base / "Files/cs/UsrMade.cs", "class UsrMade { }\nclass UsrNew { }\n")
         call(ws)
         assert entry(ws, "Data/UsrBroken")["refs"] == []
         is_as_new(ws)
@@ -266,13 +266,18 @@ def test_a_binding_that_cannot_be_read_refers_to_nothing():
 
 def test_a_type_that_arrives_is_found_in_every_package():
     with two_packages() as (ws, base, other):
-        put(base / "Files/cs/UsrMade.cs", "class UsrMade { }")
+        put(base / "Files/cs/UsrMade.cs", "class UsrMade { }\n")
+        put(base / "Schemas/UsrLogic/descriptor.json", json.dumps({"Descriptor": {"UId": W.uid("source:UsrLogic"), "Name": "UsrLogic", "ManagerName": "SourceCodeSchemaManager"}}))
+        put(base / "Schemas/UsrLogic/UsrLogic.cs", "class UsrLogic { }\n")
         for package in (base, other):
-            put(package / "Files/cs/UsrReader.cs", READER)
+            put(package / "Files/cs/UsrReader.cs", "class UsrReader { UsrNew n; UsrSourceNew s; }\n")
         call(ws)
-        put(base / "Files/cs/UsrMade.cs", "class UsrMade { } class UsrNew { }")
+        put(base / "Files/cs/UsrMade.cs", "class UsrMade { }\nclass UsrNew { }\n")
         call(ws)
         assert [entry(ws, "Files/cs/UsrReader.cs", name)["refs"] for name in ("UsrBase", "UsrNext")] == [["Files/cs/UsrMade.cs"]] * 2
+        put(base / "Schemas/UsrLogic/UsrLogic.cs", "class UsrLogic { }\nclass UsrSourceNew { }\n")
+        call(ws)
+        assert [entry(ws, "Files/cs/UsrReader.cs", name)["refs"] for name in ("UsrBase", "UsrNext")] == [["Files/cs/UsrMade.cs", "UsrLogic"]] * 2
         is_as_new(ws)
 
 

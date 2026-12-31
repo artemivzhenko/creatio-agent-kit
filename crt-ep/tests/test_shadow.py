@@ -49,6 +49,18 @@ def test_the_shapes_of_a_real_disk():
         assert "packages not in line after the build: 0, items behind: 0, " in out and out.count("differ: 0") == len(TABLES) and code == 0, out
 
 
+def test_a_comment_with_class_does_not_split_the_shadow_run():
+    """The current side uses `crt_ep`'s line-anchored declaration pattern, so `// class that` in a plain file stays equal."""
+    with tempfile.TemporaryDirectory() as temp:
+        ws = small_workspace(Path(temp) / "UsrSecret")
+        cs = ws / "packages/objects_UsrPkg/Files/cs"
+        cs.mkdir(parents=True, exist_ok=True)
+        (cs / "UsrComment.cs").write_text("// the class that holds values\npublic class UsrComment { }\n", encoding="utf-8")
+        (cs / "UsrUsesThat.cs").write_text("// that value is checked\npublic class UsrUsesThat { }\n", encoding="utf-8")
+        code, out = run(ws)
+        assert code == 0 and "equal: 1 of 1" in out and out.count("differ: 0") == len(TABLES), out
+
+
 def test_a_package_that_is_not_in_line_is_a_finding_and_what_others_write_is_no_change():
     with tempfile.TemporaryDirectory() as temp:
         workspace = small_workspace(Path(temp) / "UsrSecret")
@@ -85,13 +97,13 @@ def rows(**changed):
 
 
 def test_a_difference_is_counted_and_only_a_refused_file_is_a_reason():
-    assert compared(rows(), rows())["nodes"] == (1, 0, 0, 0, 0)
-    assert compared(rows(), rows(caption="x"))["nodes"] == (1, 0, 0, 0, 2)
+    assert compared(rows(), rows())["nodes"] == (1, 0, 0, 0, 0, 0)
+    assert compared(rows(), rows(caption="x"))["nodes"] == (1, 0, 0, 0, 0, 2)
     refused = compared(rows(), rows(error="Schemas/UsrOrder/x.sql: UTF-16; the platform reads UTF-8"))
-    assert refused["nodes"] == (1, 2, 0, 0, 0) and refused["packages"] == (1, 0, 0, 0, 0), refused
-    assert compared(rows(), rows(error="ValueError: x"))["nodes"] == (1, 0, 0, 0, 2)
-    assert compared(rows(error="x (raised at index.py:7)"), rows(error="x (raised at build.py:91)"))["nodes"] == (1, 0, 0, 0, 0)
-    assert compared(rows(error="x (raised at files.py:7)"), rows(error="x (raised at files.py:91)"))["nodes"] == (1, 0, 0, 0, 2)
+    assert refused["nodes"] == (1, 2, 0, 0, 0, 0) and refused["packages"] == (1, 0, 0, 0, 0, 0), refused
+    assert compared(rows(), rows(error="ValueError: x"))["nodes"] == (1, 0, 0, 0, 0, 2)
+    assert compared(rows(error="x (raised at index.py:7)"), rows(error="x (raised at build.py:91)"))["nodes"] == (1, 0, 0, 0, 0, 0)
+    assert compared(rows(error="x (raised at files.py:7)"), rows(error="x (raised at files.py:91)"))["nodes"] == (1, 0, 0, 0, 0, 2)
 
 
 def test_a_script_beside_a_schema_of_its_name_is_a_reason_of_its_own():
@@ -100,9 +112,9 @@ def test_a_script_beside_a_schema_of_its_name_is_a_reason_of_its_own():
     both["nodes"] += Counter([json.dumps({"package": "UsrPkg", "name": "UsrOrder", "entry": json.dumps({"kind": "sql", "error": "x"})})])
     both["packages"] = rows(error="x")["packages"]  # the script cannot be read, and the current tree does not see it
     said = compared(rows(caption="x"), both)
-    assert said["nodes"] == (2, 0, 3, 0, 0) and said["packages"] == (1, 0, 0, 0, 0), said
+    assert said["nodes"] == (2, 0, 3, 0, 0, 0) and said["packages"] == (1, 0, 0, 0, 0, 0), said
     both["nodes"] += Counter([json.dumps({"package": "UsrPkg", "name": "UsrLine", "entry": "{}"})])
-    assert compared(rows(), both)["nodes"] == (3, 0, 1, 0, 1)
+    assert compared(rows(), both)["nodes"] == (3, 0, 1, 0, 0, 1)
 
 
 def test_an_item_that_names_itself_in_another_case_is_a_reason_of_its_own():
@@ -115,9 +127,29 @@ def test_an_item_that_names_itself_in_another_case_is_a_reason_of_its_own():
 
     current = store(["USRORDER", "UsrLine"], ["usrrows"], "usrrows")
     said = compared(current, store(["UsrLine"], ["usrrows"], "usrrows"))
-    assert said["nodes"] == (2, 0, 0, 1, 0) and said["refs"] == (2, 0, 0, 1, 0), said
-    assert compared(current, current)["nodes"][-1] == 2 and compared(store([], ["usrrows"]), store([], []))["refs"] == (0, 0, 0, 1, 0)
-    assert compared(store(["UsrLine"], []), store([], []))["refs"] == (0, 0, 0, 0, 1)
+    assert said["nodes"] == (2, 0, 0, 1, 0, 0) and said["refs"] == (2, 0, 0, 1, 0, 0), said
+    assert compared(current, current)["nodes"][-1] == 2 and compared(store([], ["usrrows"]), store([], []))["refs"] == (0, 0, 0, 1, 0, 0)
+    assert compared(store(["UsrLine"], []), store([], []))["refs"] == (0, 0, 0, 0, 0, 1)
+
+
+def test_a_class_of_a_source_schema_is_a_reason_of_its_own():
+    """Extra refs to a `source` schema (and their entries in `nodes`) are counted; non-source refs, dropped refs, and other edits still fail."""
+    def store(use_refs, *, caption=""):
+        nodes = [
+            {"package": "UsrPkg", "name": "UsrLogic", "kind": "source", "entry": json.dumps({"kind": "source", "refs": []})},
+            {"package": "UsrPkg", "name": "UsrOrder", "kind": "object", "entry": json.dumps({"kind": "object", "refs": []})},
+            {"package": "UsrPkg", "name": "UsrUse", "kind": "csharp", "entry": json.dumps({"kind": "csharp", "caption": caption, "refs": use_refs})},
+        ]
+        return {table: Counter() for table in TABLES} | {
+            "nodes": Counter(json.dumps(n, sort_keys=True) for n in nodes),
+            "refs": Counter(json.dumps({"package": "UsrPkg", "node": "UsrUse", "to_name": to}, sort_keys=True) for to in use_refs),
+        }
+
+    said = compared(store([]), store(["UsrLogic"]))
+    assert said["nodes"] == (3, 0, 0, 0, 1, 0) and said["refs"] == (1, 0, 0, 0, 1, 0), said
+    assert compared(store([]), store(["UsrOrder"]))["refs"][-1] == 1  # non-source ref is unnamed
+    assert compared(store(["UsrLogic"]), store([]))["refs"][-1] == 1  # dropped source ref is unnamed
+    assert compared(store([]), store(["UsrLogic"], caption="x"))["nodes"][-1] == 2  # other node change still differs
 
 
 def test_the_cultures_of_a_package_are_read_from_both_places():

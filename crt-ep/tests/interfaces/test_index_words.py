@@ -55,6 +55,9 @@ def test_no_legacy_command_or_tool_names_outside_bridge():
 def test_an_edge():
     assert edge_line(SchemaEdge("object", "UsrOrder", "u", "lookup", detail=("UsrA", "UsrB"))) == "object UsrOrder  lookup: UsrA, UsrB"
     assert edge_line(SchemaEdge("object", "UsrOrder", None, "table", "text")) == "object UsrOrder  table  [text]"
+    uid = "5d2a1c3e-0000-4000-8000-000000000001"
+    assert edge_line(SchemaEdge("object", uid, uid, "lookup", detail=("UsrStatus",))) == f"object {uid} (not found)  lookup: UsrStatus"
+    assert edge_line(SchemaEdge("object", "UsrGhost", None, "query", "name", detail=("UsrCode?",))) == "object UsrGhost  query: UsrCode?  [name]"
 
 
 def test_the_lines_of_a_package():

@@ -22,7 +22,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from importlib.util import find_spec
+from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path
 
 from run import TREES
@@ -55,8 +55,18 @@ def index_of(tree: str, db: Path):
 
 # ---------- the shadow run ----------
 
+def _type_decl() -> re.Pattern:
+    """The declaration pattern of `crt_ep` loaded without putting `crt_ep` on the current side's import path."""
+    spec = spec_from_file_location("_type_places", TREES["new"] / "crt_ep/domain/csharp/type_places.py")
+    mod = module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod._TYPE_DECL
+
+
 def built(tree: str, workspace: str, db: str) -> dict:
     refresh, started = index_of(tree, Path(db)), time.perf_counter()
+    if tree == "current":  # both sides read C# declarations by the same line rule so comment mentions (`// class that`) do not split the shadow run
+        sys.modules["creatio_schemas.describe.index"].TYPE_NAME_RE = _type_decl()
     refresh(workspace)
     seconds, started = time.perf_counter() - started, time.perf_counter()
     refresh(workspace)
@@ -136,13 +146,20 @@ def without_itself(row: dict, entries: dict[tuple, dict]) -> dict | None:
     return None if is_own(row["node"], row["to_name"]) and entries.get((row["package"], row["node"]), {}).get("schema") != row["to_name"] else row
 
 
-def compared(current: dict[str, Counter], new: dict[str, Counter]) -> dict[str, tuple[int, int, int, int, int]]:
-    """{table: (rows, rows that differ for a refused file, for a script beside a schema of its name, for a name in another case, for no named reason)}; a changed row counts
-    on both sides, but for the fourth."""
+def compared(current: dict[str, Counter], new: dict[str, Counter]) -> dict[str, tuple[int, int, int, int, int, int]]:
+    """{table: (rows, rows that differ for a refused file, for a script beside a schema of its name, for a name in another case, for a class of a source schema, for no named reason)};
+    a changed row counts on both sides, except the fourth and fifth. Any extra ref to a `source` schema counts as a class of a source schema, so a false reference to one by its own name would also land there."""
     refused = Counter()  # {package: errors that only the new side has}
     items, entries = set(), {}
     times = Counter((row["package"], row["name"]) for row in map(json.loads, new["nodes"].elements()))
     shared = {item for item, count in times.items() if count > 1}  # the current tree makes one item of the two
+    sources = {row["name"] for row in map(json.loads, new["nodes"]) if row.get("kind") == "source"}
+    cur_refs = {(row["package"], row["node"], row["to_name"]) for row in map(json.loads, current["refs"])}
+    extra_source = {(row["package"], row["node"], row["to_name"]) for row in map(json.loads, new["refs"])
+                    if row["to_name"] in sources and (row["package"], row["node"], row["to_name"]) not in cur_refs}
+    extra_by_node: dict[tuple[str, str], set[str]] = {}
+    for pkg, node, to_name in extra_source:
+        extra_by_node.setdefault((pkg, node), set()).add(to_name)
     for row in map(json.loads, current["nodes"]):
         entries[row["package"], row["name"]] = json.loads(row["entry"])
     for row in map(json.loads, new["nodes"]):
@@ -157,7 +174,7 @@ def compared(current: dict[str, Counter], new: dict[str, Counter]) -> dict[str, 
     found = {}
     for table in TABLES:
         sides = [Counter({raised_apart(row): count for row, count in rows[table].items()}) for rows in (current, new)]
-        named, beside, cased, unnamed = 0, 0, 0, 0
+        named, beside, cased, source, unnamed = 0, 0, 0, 0, 0
         if table in ("nodes", "refs"):
             before, sides[0] = sides[0], Counter()
             for row, count in before.items():
@@ -166,6 +183,27 @@ def compared(current: dict[str, Counter], new: dict[str, Counter]) -> dict[str, 
                 cased += count * (after != about)
                 if after:
                     sides[0][row if after == about else json.dumps(after, sort_keys=True)] += count
+        if table == "refs" and extra_source:
+            before, sides[1] = sides[1], Counter()
+            for row, count in before.items():
+                about = json.loads(row)
+                if (about["package"], about["node"], about["to_name"]) in extra_source:
+                    source += count
+                else:
+                    sides[1][row] += count
+        if table == "nodes" and extra_by_node:
+            before, sides[1] = sides[1], Counter()
+            for row, count in before.items():
+                about = json.loads(row)
+                added = extra_by_node.get((about["package"], about["name"]))
+                if added:
+                    entry = json.loads(about["entry"])
+                    kept = [name for name in entry.get("refs", []) if name not in added]
+                    if kept != entry.get("refs", []):
+                        source += count
+                        about["entry"] = json.dumps(entry | {"refs": kept}, ensure_ascii=False)
+                        row = json.dumps(about, sort_keys=True)
+                sides[1][row] += count
         if table == "packages":  # the number of errors follows from the items
             sides[0] = Counter(json.dumps(row | {"unreadable": row["unreadable"] + refused[row["name"]]}, sort_keys=True) for row in map(json.loads, sides[0]))
         for row in [*(sides[0] - sides[1]).elements(), *(sides[1] - sides[0]).elements()]:
@@ -177,7 +215,7 @@ def compared(current: dict[str, Counter], new: dict[str, Counter]) -> dict[str, 
                 beside += 1
             else:
                 unnamed += 1
-        found[table] = (sum(new[table].values()), named, beside, cased, unnamed)
+        found[table] = (sum(new[table].values()), named, beside, cased, source, unnamed)
     return found
 
 
@@ -197,10 +235,11 @@ def shadow(workspace: Path) -> bool:
         stores = {tree: Path(temp) / tree / "store.sqlite" for tree in SIDES}
         said = {tree: side(tree, False, "built", workspace, db) for tree, db in stores.items()}
         tables = compared(*(rows_of(db) for db in stores.values()))
-    for table, (rows, named, beside, cased, unnamed) in tables.items():
+    for table, (rows, named, beside, cased, source, unnamed) in tables.items():
         print(f"  {table:<9} {rows:>8} rows, differ: {unnamed}" + (f", and {named} for a file the platform refuses" if named else "")
               + (f", and {beside} for a script beside a schema of its name" if beside else "")
-              + (f", and {cased} for a name in another case" if cased else ""))
+              + (f", and {cased} for a name in another case" if cased else "")
+              + (f", and {source} for a class of a source schema" if source else ""))
     print("  seconds   " + ", ".join(f"{tree} {one['seconds']:.1f}, again {one['again']:.2f}" for tree, one in said.items()))
     print(f"  packages not in line after the build: {said['new']['behind']}, items behind: {said['new']['items']}, items that any change makes again: {said['new']['open']}")
     untouched = files_of(workspace) == before

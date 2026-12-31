@@ -267,7 +267,7 @@ def test_a_name_that_went_or_came_is_looked_for_in_the_texts():
     del world.disk["A"][ORDER]
     done = world.refresh()
     assert done.states[0].changes == Changes(removed=(ORDER,)) and world.store.rows["A"][1] == {} and entry(world, READS)["refs"] == [] and world.kinds.built == []
-    world.disk["C"][OTHER] = "class UsrOther { } class UsrOrder { }"
+    world.disk["C"][OTHER] = "class UsrOther { }\nclass UsrOrder { }\n"
     world.refresh()
     assert entry(world, READS)["refs"] == [OTHER.name] and world.kinds.built == [("C", "Files/UsrOther.cs")] and world.seen() == [True] * 3
 
