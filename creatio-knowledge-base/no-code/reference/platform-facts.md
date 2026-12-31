@@ -298,6 +298,17 @@ still got the listener's value; only `clio restart -e` unloaded it, and the inse
 A disposable listener package is removed with a restart, or its effect survives the proof it was made for. 8.3.2, run.
 used by: `roundtrip.py` and every card that removes a listener package (S69-T11).
 
+**P-2.37 A schema that moves to another package keeps its `SysSchema` row when both packages are installed in one zip:** the log shows
+every package of the zip loaded, then composed, then saved, so neither the order of the archives nor a `DependsOn` between the two matters.
+An object, a lookup, a page, a process with a logged run and a C# schema kept `Id` and UId, the tables their rows; the emptied packages
+were deleted afterwards and nothing went with them. Pushed one by one, the receiving package has to go first. 8.2.3, run on PostgreSQL.
+used by: the way of many packages into the layers (S77-T01).
+
+**P-2.38 A SQL script that moves to another package in one zip with the old one does not run again** (one trial, UId and date unchanged): its
+`SysPackageSqlScript` row stood under the new package and the body had run once. Pushed one by one it runs again (P-2.29), so scripts stay
+idempotent. 8.2.3, run on PostgreSQL.
+used by: the way of many packages into the layers (S77-T01).
+
 ## Data, rights, settings
 
 **P-3.1 Role membership:** `SysUserInRole` holds direct members only; the closure (nested roles, org structure) is
