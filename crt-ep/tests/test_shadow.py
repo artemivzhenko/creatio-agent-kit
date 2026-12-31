@@ -160,6 +160,29 @@ def test_a_failure_names_no_path():
             assert str(stop) == "the new side failed: ?", stop
 
 
+def test_rows_of_checks_reasons_before_removing_them():
+    for bad_node, bad_ref in (({"refs": ["UsrA"], "reasons": {"UsrA": "bogus"}}, None), ({"refs": ["UsrA"], "reasons": {}}, None), ({"refs": ["UsrA"], "reasons": {"UsrA": "uid"}}, "bogus")):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "store.sqlite"
+            con = sqlite3.connect(path)
+            for table in TABLES:
+                if table == "nodes":
+                    con.execute("create table nodes (package, name, entry)")
+                    con.execute("insert into nodes values ('UsrPkg', 'UsrOrder', ?)", (json.dumps(bad_node),))
+                elif table == "refs":
+                    con.execute("create table refs (package, node, to_name, reason)")
+                    con.execute("insert into refs values ('UsrPkg', 'UsrOrder', 'UsrA', ?)", (bad_ref or "uid",))
+                else:
+                    con.execute(f"create table {table} (x)")
+            con.commit()
+            con.close()
+            try:
+                shadow.rows_of(path)
+                raise AssertionError((bad_node, bad_ref))
+            except AssertionError as err:
+                assert str(err), (bad_node, bad_ref)
+
+
 def test_the_baseline_leaves_the_workspace_alone():
     with tempfile.TemporaryDirectory() as temp:
         workspace = small_workspace(Path(temp) / "UsrSecret") / "packages"  # a folder of packages without a workspace around it

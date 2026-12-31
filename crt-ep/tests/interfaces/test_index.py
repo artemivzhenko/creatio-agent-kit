@@ -129,7 +129,7 @@ def test_the_index_follows_the_disk():
         path.write_bytes(path.read_bytes() + b" ")
         assert "~1 changed" in index_workspace(ws)
         where = find_schema(ws, "UsrPkg")
-        assert "object in UsrPkg" in where and "Schemas/UsrPkg/metadata.json" in where and "UsrTests_FormPage (page)" in where and "UsrPkgBusinessRule (rules)" in where
+        assert "object in UsrPkg" in where and "Schemas/UsrPkg/metadata.json" in where and "UsrTests_FormPage (page, metadata)" in where and "UsrPkgBusinessRule (rules, uid)" in where
         assert "cultures" in where  # the resource files are one line
         assert "UsrOrderStatus" in stored(package).entries["UsrOrder"]["refs"]  # a lookup column refers by UId
         assert "no schema named Nope" in find_schema(ws, "Nope")
@@ -758,9 +758,9 @@ def test_an_object_and_a_script_of_one_name():
         said = find_schema(ws, "UsrOrder", 0).splitlines()
         script = next(at for at, line in enumerate(said) if line.startswith("UsrOrder  sql in UsrPkg"))
         assert said[0].startswith("UsrOrder is both a schema and an SQL script. ") and said[1:script] == alone  # the object as if it were alone
-        used = [line for line in alone if line.startswith(("  dependents: ", "  used by: "))]
+        used = [line for line in alone if line.startswith(("  dependents: ", "  used by: ", "  mentioned by, uncertain: "))]
         own = [line.strip() for line in said[script + 1:] if line not in used]
-        assert len(used) == 2 and all(line in said[script:] for line in used) and "refers to: UsrOrderStatus" in own and not any("Schemas/" in line or line.startswith("resources") for line in own), own
+        assert len(used) >= 2 and all(line in said[script:] for line in used) and "refers to: UsrOrderStatus (metadata)" in own and not any("Schemas/" in line or line.startswith("resources") for line in own), own
         assert len([line for line in own if "/SqlScripts/UsrOrder/" in line]) == 2
         shutil.rmtree(package / "SqlScripts")
         assert "removed: UsrOrder" in index_workspace(ws) and find_schema(ws, "UsrOrder", 0).splitlines() == alone
@@ -786,7 +786,7 @@ def test_a_name_in_two_spellings():
                 return dict(line.strip().split(": ", 1) for line in said.splitlines() if line.startswith(("  bindings: ", "  dependents: ", "  used by: ")))
 
             uses = {"bindings": "Data/UsrKinds (1 rows, UsrPkg)", "dependents": f"data Data/UsrKinds (binds); object {child} (parent); sql UsrView, UsrFar (table)",
-                    "used by": f"{'UsrView (sql, UsrFar), ' * latin}{child} (object), UsrKinds (data)"}  # a text is searched for UIds and Latin names; the child says the UId
+                    "used by": f"{'UsrView (sql, UsrFar, metadata), ' * latin}{child} (object, uid), UsrKinds (data, metadata)"}  # a text is searched for UIds and Latin names; the child says the UId
             assert all(block(find_schema(ws, asked)) == uses for asked in (kind, other, kind.upper())), block(find_schema(ws, kind))
             said = {line.split()[0]: line for line in lookups(ws, 0).splitlines()[1:]}
             assert said[kind].endswith(f"bindings: Data/UsrKinds (1 rows)  used by {2 + latin}") and f"parent {other} -> BaseLookup" in said[child] and "not" not in said, said
@@ -908,7 +908,7 @@ def test_lookups_follow_the_chain_of_parents():
     with workspace(UsrPkg=PAGES) as ws:
         out = lookups(ws)
         assert out.splitlines()[0].startswith("1 lookups in UsrPkg") and "  UsrOrderStatus" in out and "parent BaseLookup" in out, out
-        assert "0 own columns" in out and "bindings: none" in out and "used by 1" in out and "not decided" not in out, out
+        assert "0 own columns" in out and "bindings: none" in out and "used by 1" in out and "mentioned by" not in out and "not decided" not in out, out
 
 
 def test_the_lines_of_one_package_or_of_all():
@@ -925,7 +925,7 @@ def test_long_lists_are_cut_and_continued():
         found = refreshed(package)[0]
 
         def entry(kind, parent, *refs):
-            return {"kind": kind, "parent": parent, "caption": "", "summary": "", "files": {}, "refs": list(refs)}
+            return {"kind": kind, "parent": parent, "caption": "", "summary": "", "files": {}, "refs": list(refs), "reasons": dict.fromkeys(refs, "uid")}
 
         schemas = {f"UsrLookup{n}": entry("object", "BaseLookup", "UsrA", "UsrB", "UsrC") for n in range(3)} | {f"UsrUnknown{n}": entry("object", "UsrExternal") for n in range(3)}
         schemas |= {f"UsrUser{n}": entry("page", None, *(f"UsrLookup{m}" for m in range(3))) for n in range(3)}
@@ -937,7 +937,7 @@ def test_long_lists_are_cut_and_continued():
             first, whole = find_schema(ws, "UsrLookup0", 1), find_schema(ws, "UsrLookup0", 0)
             assert first.count(more) == 2 and "UsrB" not in first and "UsrUser1" not in first and "UsrC" in whole and "UsrUser2" in whole and "... " not in whole
             page = find_schema(ws, "UsrLookup0", 1, 1)
-            assert "refers to: UsrB" in page and "UsrA" not in page and page.count("  ... 1 more; next: offset=2") == 2, page
+            assert "refers to: UsrB (uid)" in page and "UsrA" not in page and page.count("  ... 1 more; next: offset=2") == 2, page
             assert lookups(ws, 1).count(more) == 2 and "... " not in lookups(ws, 0)
             page = lookups(ws, 1, 1).splitlines()
             assert page[1].startswith("  UsrLookup1 ") and page[2] == "  ... 1 more; next: offset=2; add limit=0 for all" and page[-2].strip().startswith("UsrUnknown1 "), page
@@ -1115,7 +1115,7 @@ def test_object_null_or_list_metadata_and_malformed_descriptors():
 def test_store_format_10_rebuilds_null_metadata_object():
     with workspace(UsrPkg=OBJECTS) as ws:
         package, db = ws / "packages/UsrPkg", ws / ".creatio-index" / store.STORE_NAME
-        assert store.STORE_FORMAT == "11"
+        assert store.STORE_FORMAT == "12"
         write(package / "Schemas/UsrOrder/metadata.json", "null")
         index_workspace(ws)
         assert "expected a JSON object" in stored(package).entries["UsrOrder"]["error"]
@@ -1124,13 +1124,71 @@ def test_store_format_10_rebuilds_null_metadata_object():
             ws,
             "pragma user_version = 10",
             "update meta set value = '10' where key = 'format'",
-            "update packages set unreadable = 0, head = replace(head, '\"store\": \"11\"', '\"store\": \"10\"')",
+            "update packages set unreadable = 0, head = replace(head, '\"store\": \"12\"', '\"store\": \"10\"')",
             "update nodes set summary = '6 columns (0 own), parent BaseEntity', parent = 'BaseEntity', "
             "entry = json_remove(entry, '$.error') where name = 'UsrOrder'",
         )
         assert find_schema(ws, "UsrOrder").startswith("UsrOrder  cannot read, in UsrPkg: ")
         assert "expected a JSON object" in stored(package).entries["UsrOrder"]["error"]
-        assert rows(ws, "pragma user_version")[0] == [(11,)]
+        assert rows(ws, "pragma user_version")[0] == [(12,)]
+
+
+def test_matched_again_gives_the_same_reasons_as_a_build_over_all_fixtures():
+    """The names changed and nothing else: every existing item is matched again, and its reasons equal a full rebuild."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+        ws = fixture_workspace(Path(temp) / "ws")
+        index_workspace(ws)
+        pkg = sorted((ws / "packages").iterdir())[0]
+        write(pkg / "Files/cs/UsrBrandNewUnusedType.cs", "namespace Usr { public class UsrBrandNewUnusedType { } }\n")
+        real_build, built_nodes = kinds.CurrentReaders.build_item, []
+
+        def spy(self, node, *args):
+            built_nodes.append(node.name)
+            return real_build(self, node, *args)
+
+        with patch.object(kinds.CurrentReaders, "build_item", spy):
+            index_workspace(ws)
+        assert built_nodes == ["Files/cs/UsrBrandNewUnusedType.cs"], built_nodes  # no existing item was rebuilt
+        inc_refs = rows(ws, "select package, collection, node, to_name, reason from refs order by 1, 2, 3, 4")[0]
+        inc_reasons = {
+            (pkg_name, col, name): (json.loads(entry)["refs"], json.loads(entry)["reasons"])
+            for pkg_name, col, name, entry in rows(ws, "select package, collection, name, entry from nodes order by 1, 2, 3")[0]
+        }
+        assert len(inc_reasons) >= 54 and inc_refs  # all fixture items covered
+        index_workspace(ws, rebuild=True)
+        ref_refs = rows(ws, "select package, collection, node, to_name, reason from refs order by 1, 2, 3, 4")[0]
+        ref_reasons = {
+            (pkg_name, col, name): (json.loads(entry)["refs"], json.loads(entry)["reasons"])
+            for pkg_name, col, name, entry in rows(ws, "select package, collection, name, entry from nodes order by 1, 2, 3")[0]
+        }
+        assert inc_refs == ref_refs and inc_reasons == ref_reasons
+
+
+def test_guessed_edge_and_duplicate_type_stay_uncertain():
+    """M1: a bare string in C# stays `literal` (`string [text]`), while SQL `table [text]` in `.sql` or a C# SQL string confirms `metadata`. S2: a type declared in two C# files is never `type`."""
+    with workspace(UsrPkg=PAGES, UsrFar=SCRIPTS) as ws:
+        pkg, far = ws / "packages/UsrPkg", ws / "packages/UsrFar"
+        write(pkg / "Files/cs/UsrSaid.cs", 'namespace Usr { public class UsrSaid { string s = "UsrOrder"; } }\n')
+        write(pkg / "Files/cs/UsrSqlInCode.cs", 'namespace Usr { public class UsrSqlInCode { string q = "SELECT 1 FROM \\"UsrOrder\\""; } }\n')
+        write(pkg / "SqlScripts/UsrOrderSql/descriptor.json", '{"SqlScript": {"UId": "5d2a1c3e-0000-4000-8000-000000000099", "Name": "UsrOrderSql", "DBEngineType": 2, "InstallType": 1}}')
+        write(pkg / "SqlScripts/UsrOrderSql/UsrOrderSql.sql", 'INSERT INTO "UsrOrder" ("Id") VALUES (1);\n')
+        write(pkg / "Files/cs/UsrConstants.cs", "namespace Usr.One { public class UsrConstants { public const int Max = 1; } }\n")
+        write(far / "Files/cs/UsrConstants.cs", "namespace Usr.Two { public class UsrConstants { public const int Max = 2; } }\n")
+        write(far / "Files/cs/UsrUse.cs", "namespace Usr.Two { public class UsrUse { int n = UsrConstants.Max; } }\n")
+        index_workspace(ws)
+        said_out = find_schema(ws, "Files/cs/UsrSaid.cs", 0)
+        assert "object UsrOrder  string  [text]" in said_out and "  mentions, uncertain: UsrOrder (literal)" in said_out and "  refers to:" not in said_out, said_out
+        sql_code_out = find_schema(ws, "Files/cs/UsrSqlInCode.cs", 0)
+        assert "object UsrOrder  table  [text]" in sql_code_out and "  refers to: UsrOrder (metadata)" in sql_code_out and "  mentions, uncertain:" not in sql_code_out, sql_code_out
+        sql_script_out = find_schema(ws, "UsrOrderSql", 0)
+        assert "object UsrOrder  table  [text]" in sql_script_out and "  refers to: UsrOrder (metadata)" in sql_script_out and "  mentions, uncertain:" not in sql_script_out, sql_script_out
+        order_out = find_schema(ws, "UsrOrder", 0)
+        assert "  mentioned by, uncertain: Files/cs/UsrSaid.cs (csharp, literal)" in order_out and "UsrSaid.cs (csharp, metadata)" not in order_out, order_out
+        assert "Files/cs/UsrSqlInCode.cs (csharp, metadata)" in order_out and "UsrOrderSql (sql, metadata)" in order_out, order_out
+        const_out = find_schema(ws, "Files/cs/UsrConstants.cs", 0)
+        assert "  used by: nothing confirmed" in const_out and "  mentioned by, uncertain: Files/cs/UsrUse.cs (csharp, UsrFar, text)" in const_out and "(csharp, type)" not in const_out, const_out
+        use_out = find_schema(ws, "Files/cs/UsrUse.cs", 0)
+        assert "  mentions, uncertain: Files/cs/UsrConstants.cs (text)" in use_out and "  refers to:" not in use_out, use_out
 
 
 if __name__ == "__main__":

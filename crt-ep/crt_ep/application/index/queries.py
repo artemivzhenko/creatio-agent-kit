@@ -55,6 +55,7 @@ class Lookup:
     own_columns: str  # "" when nothing says it
     bindings: list[Binding]
     users: int
+    mentioned: int
 
 
 @dataclass(frozen=True)
@@ -97,8 +98,9 @@ def lookups(facts: Facts, kinds: Kinds, heads: Iterable[Head]) -> Lookups:
             chain[folded(parent)] = parent
             parent = parents.get(folded(parent))
         own = re.search(r"\((\d+) own\)", fact.summary)  # two facts read back out of words, until the object says them itself (stage 2)
+        confirmed, uncertain = users.get(key, (0, 0))
         found.append(Lookup(fact, "replacing" in fact.summary, list(chain.values()), own.group(1) if own else "",
-                            bindings.get((fact.node.package, key), []), users.get(key, 0)))
+                            bindings.get((fact.node.package, key), []), confirmed, uncertain))
     return Lookups(found, undecided, facts.unreadable())
 
 

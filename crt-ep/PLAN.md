@@ -247,7 +247,8 @@ In this order:
 4. An answer that skipped something unreadable says so. This one is also fixed in the current tree. An answer built from other answers inherits
    their gaps, but only those that could change **this** answer: an unreadable page does not make "which processes write this column" partial, an
    unreadable process does. What could not even be recognised counts for every question.
-5. Every reference carries its reason, and an unconfirmed one is shown as uncertain.
+5. Every reference carries its reason, and an unconfirmed one is shown as uncertain. `uid`, `metadata` (an edge of the item names it; as good as the extractor of its kind) and `type` are confirmed, `literal` and `text`
+   are not. The words are in `domain/schema/references.py`, the rule for a type in `domain/csharp/type_places.py`: without a compiler, so a member that has the exact name of a type can be taken for it.
 6. The hand-written list of expected dependencies is checked after a rebuild and after every generated sequence.
 
 **Exit:** the list of known differences holds only the limit of the fast mode (step 6). No unexplained difference from the hand-written list.

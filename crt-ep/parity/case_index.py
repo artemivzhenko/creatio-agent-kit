@@ -31,6 +31,12 @@ CP1251 = " (cp1251)"
 CASE = "a name in another case"  # `crt_ep` compares names by one rule; the current tree does it in some places, and in SQL for Latin letters only
 BROKEN_BASE = "a layer over an object whose file is broken"  # an error, as after a rebuild; the current tree keeps what it said before
 BOTH = "{} is both a schema and an SQL script. Bindings, dependents and users are found by name, so both show the same ones."
+REASONS = frozenset({"uid", "metadata", "type", "literal", "text"})
+TYPED_REFS = "typed reference reasons"
+_REASON_WORD = r"(?:uid|metadata|type|literal|text)"
+_REF_REASON = re.compile(rf" \({_REASON_WORD}\)$")
+_USER_REASON = re.compile(rf", {_REASON_WORD}\)$")
+_LOOKUP_USERS = re.compile(r"  used by (\d+), mentioned by (\d+)$")
 CHANGING = {  # what differs without a meaning -> what stands there on both sides; each is counted, and the counts are compared as well
     "store": (re.compile(r"\b(?:index|crt-ep)\.sqlite\b"), "<store>"), "log": (re.compile(r"\b(?:crt-ep-)?errors\.log\b(?!:)"), "<log>"),
     "raised in the index": (re.compile(r"\(raised at (?:index|build)\.py:\d+\)"), "(raised)"), "seconds": (re.compile(r"\bin [\d.]+ s\b"), "in <s>"),
@@ -117,7 +123,7 @@ class Current:
 class New:
     """`crt_ep`, with the current tree behind the bridge."""
 
-    STORE, FORMAT = "crt-ep.sqlite", "11"
+    STORE, FORMAT = "crt-ep.sqlite", "12"
 
     def __init__(self):
         sys.modules["orjson"] = None
@@ -132,10 +138,14 @@ class New:
         with self.index.refreshed(WS) as (_, done, _):
             facts = done.store
             packages = [facts.entries(state.package) for state in done.states]
-            said = [repr([package(entries), package(entries, "error"), package(entries, "object")]) for entries in packages] + [repr(sorted(facts.referrer_counts().items()))]
+            counts = facts.referrer_counts()
+            assert all(confirmed >= 0 and uncertain >= 0 for confirmed, uncertain in counts.values()), counts
+            said = [repr([package(entries), package(entries, "error"), package(entries, "object")]) for entries in packages] + [repr(sorted((name, c + u) for name, (c, u) in counts.items()))]
             for name in names:
                 node = NodeId("", "Schemas", name)
-                said.append(repr([[(user.node.package, user.kind, user.node.name) for user in facts.referrers(node)],
+                users = facts.referrers(node)
+                assert all(user.reason in REASONS for user in users), users
+                said.append(repr([[(user.node.package, user.kind, user.node.name) for user in users],
                                   [(binding.node.package, binding.node.name, binding.rows) for binding in facts.bindings(node)],
                                   [(user.node.package, user.kind, key_of(user.node), edge_line(user.edge)) for user in facts.dependents(node)]]))
         return said
@@ -279,21 +289,102 @@ def tables(tree, names=TABLES) -> list[dict]:
                 assert json.loads(row.pop("made_from")) is not None, row
                 entry = json.loads(row["entry"])
                 assert {path.split("/")[0] for path in entry["files"]} - {"Resources"} == {row["collection"]}, row
+                reasons = entry.pop("reasons")
+                assert list(reasons) == entry["refs"] and set(reasons.values()) <= REASONS, (row, reasons)
+                row["entry"] = json.dumps(entry, ensure_ascii=False)
             if row["table"] != "packages":
                 assert (row["package"], row.get("node", row.get("name")), row.pop("collection")) in items, row
-            if row["table"] in ("edges", "refs"):
+            if row["table"] == "edges":
                 assert row.pop("to_key") == row["to_name"].lower(), row
+            if row["table"] == "refs":
+                assert row.pop("to_key") == row["to_name"].lower() and row.pop("reason") in REASONS, row
     return sorted(rows, key=lambda row: (TABLES.index(row["table"]), row.get("package", row.get("name")))) if names is TABLES else rows
+
+
+_REF_PREFIXES = ("  refers to: ", "  mentions, uncertain: ", "  used by: ", "  mentioned by, uncertain: ")
+
+
+def _check_paged_refs(full: str, paged: str, limit: int) -> str:
+    """Verify `paged` cuts each ref/user list of `full` at `limit`, then strip those lines from `paged` (`full` compares all items)."""
+    def split_line(line: str, prefix: str) -> list[str]:
+        body = line[len(prefix):]
+        return re.split(r"(?<=\)), ", body) if prefix in ("  used by: ", "  mentioned by, uncertain: ") else body.split(", ")
+
+    expected: list[list[str]] = []
+    for line in full.split("\n"):
+        if prefix := next((p for p in _REF_PREFIXES if line.startswith(p)), None):
+            body = line[len(prefix):]
+            if prefix == "  used by: " and body in ("nothing in the workspace", "nothing confirmed", "not found in what could be read"):
+                expected.append([line])
+            else:
+                items = split_line(line, prefix)
+                tail = [f"  ... {len(items) - limit} more; next: offset={limit}; add limit=0 for all"] if len(items) > limit else []
+                expected.append([prefix + ", ".join(items[:limit]), *tail])
+    lines, out, actual, i = paged.split("\n"), [], [], 0
+    while i < len(lines):
+        if any(lines[i].startswith(p) for p in _REF_PREFIXES):
+            group = [lines[i]]
+            if i + 1 < len(lines) and lines[i + 1].startswith("  ... "):
+                group.append(lines[i + 1])
+                i += 1
+            actual.append(group)
+        else:
+            out.append(lines[i])
+        i += 1
+    assert actual == expected, (actual, expected)
+    return "\n".join(out)
 
 
 def answers(tree) -> list[str]:
     index = tree.index
     names = sorted({folder.name for folder in WS.glob("packages/*/Schemas/*")})[::4] + ["UsrRenamedOne", "usrrenamedone", "UsrLegacyNote", "UsrNoSuch"]
     said = [index.index_workspace(WS, stats=True), index.lookups(WS, limit=0), index.lookups(WS, limit=2, offset=1)]
-    said += [index.find_schema(WS, name, limit) for name in names for limit in (0, 2)]
+    for name in names:
+        full, paged = index.find_schema(WS, name, 0), index.find_schema(WS, name, 2)
+        said += [full, _check_paged_refs(full, paged, 2)]
     said += [index.find_text(WS, pattern, kind, context, limit) for pattern, kind, context, limit in (
         (r"Usr\w+Status", "", 1, 20), ("Caption", "resource", 0, 40), ("select", "sql", 0, 0), ("no such text", "page", 0, 40), ("no such text", "", 0, 40))]
     return said + tree.facts(names)
+
+
+def _unsplit_refs(text: str) -> str:
+    """Put `refers to:` + `mentions, uncertain:` and `used by:` + `mentioned by, uncertain:` back into one sorted list, and add lookup counts."""
+    lines, out, i = text.split("\n"), [], 0
+
+    def split_items(line: str, prefix: str, pattern: re.Pattern, repl: str) -> list[str]:
+        body = line[len(prefix):]
+        if prefix in ("  used by: ", "  mentioned by, uncertain: "):
+            return [pattern.sub(repl, item) for item in re.split(r"(?<=\)), ", body)]
+        return [pattern.sub(repl, item) for item in body.split(", ")]
+
+    while i < len(lines):
+        line = lines[i]
+        if _LOOKUP_USERS.search(line):
+            out.append(_LOOKUP_USERS.sub(lambda m: f"  used by {int(m[1]) + int(m[2])}", line))
+            i += 1
+        elif line.startswith(("  refers to: ", "  mentions, uncertain: ")):
+            items = split_items(line, "  refers to: " if line.startswith("  refers to: ") else "  mentions, uncertain: ", _REF_REASON, "")
+            if line.startswith("  refers to: ") and i + 1 < len(lines) and lines[i + 1].startswith("  mentions, uncertain: "):
+                items += split_items(lines[i + 1], "  mentions, uncertain: ", _REF_REASON, "")
+                i += 1
+            out.append("  refers to: " + ", ".join(sorted(items)))
+            i += 1
+        elif line.startswith("  used by: "):
+            body = line[len("  used by: "):]
+            if body in ("nothing in the workspace", "not found in what could be read"):
+                out.append(line)
+                i += 1
+            else:
+                items = [] if body == "nothing confirmed" else split_items(line, "  used by: ", _USER_REASON, ")")
+                if i + 1 < len(lines) and lines[i + 1].startswith("  mentioned by, uncertain: "):
+                    items += split_items(lines[i + 1], "  mentioned by, uncertain: ", _USER_REASON, ")")
+                    i += 1
+                out.append("  used by: " + ", ".join(sorted(items)))
+                i += 1
+        else:
+            out.append(line)
+            i += 1
+    return "\n".join(out)
 
 
 def told(named: dict | None, tree, states: dict[str, list]) -> bytes:
@@ -302,7 +393,7 @@ def told(named: dict | None, tree, states: dict[str, list]) -> bytes:
         assert named is None or tree.named == named, f"on purpose: {dict(tree.named)}, expected {named}"
     counts, text = Counter(), {}
     for state, lines in states.items():
-        text[state] = "\n".join(line if isinstance(line, str) else json.dumps(line, ensure_ascii=False, sort_keys=True) for line in lines)
+        text[state] = "\n".join(_unsplit_refs(line) if isinstance(line, str) else json.dumps(line, ensure_ascii=False, sort_keys=True) for line in lines)
         for label, (pattern, stays) in CHANGING.items():
             text[state], count = pattern.subn(stays, text[state])
             counts[label] += count

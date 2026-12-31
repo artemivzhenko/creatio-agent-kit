@@ -21,7 +21,7 @@ from crt_ep.application.ports.site import SiteColumn, SiteSchema
 from crt_ep.application.ports.store import Binding, Dependent, Entry, Head, ItemFiles, MadeFrom, ObjectFact, Referrer, SiteHit, Statistics
 from crt_ep.domain.schema.identity import NodeId, key_of
 from crt_ep.domain.schema.names import folded
-from crt_ep.domain.schema.references import SchemaEdge
+from crt_ep.domain.schema.references import CONFIRMED, REASONS, SchemaEdge
 
 from .tables import CAPTIONS_FTS, CAPTIONS_PLAIN, DDL, OF_ITEMS, OF_PACKAGES, OF_PASSES, STORE_FORMAT, columns_of, kind_of, node_of, rows_of
 
@@ -211,7 +211,7 @@ class SqliteStore:
                 con.executemany("insert into files values (?, ?, ?, ?, ?, ?)", files)
                 con.executemany("insert into edges values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", edges)
                 con.executemany("insert into captions values (?, ?, ?, ?, ?, ?, ?)", captions)
-                con.executemany("insert into refs values (?, ?, ?, ?, ?)", refs)
+                con.executemany("insert into refs values (?, ?, ?, ?, ?, ?)", refs)
         finally:
             con.close()
         self._write_down(package, head, entries)
@@ -278,12 +278,17 @@ class SqliteStore:
                 for *node, kind, to_kind, name, uid, via, ref, detail in found]
 
     def referrers(self, of: NodeId) -> list[Referrer]:
-        found = self._ranked(f"select distinct {NODE}, n.kind from refs r join nodes n on {ITEM.format('r')} "
-                             "where r.{pkgs} and r.to_key = :n order by n.kind = 'data', n.name, n.collection", n=folded(key_of(of)))
-        return [Referrer(node_of(*node), kind) for *node, kind in found]
+        rank = " ".join(f"when '{reason}' then {at}" for at, reason in enumerate(REASONS))
+        found = self._ranked(f"select {NODE}, n.kind, min(case r.reason {rank} else {len(REASONS) - 1} end) from refs r join nodes n on {ITEM.format('r')} "
+                             f"where r.{{pkgs}} and r.to_key = :n group by {NODE}, n.kind order by n.kind = 'data', n.name, n.collection", n=folded(key_of(of)))
+        return [Referrer(node_of(*node), kind, REASONS[best]) for *node, kind, best in found]
 
-    def referrer_counts(self) -> dict[str, int]:
-        return dict(self._ask("select to_key, count(*) from (select distinct package, collection, node, to_key from refs where {pkgs}) group by to_key"))
+    def referrer_counts(self) -> dict[str, tuple[int, int]]:
+        confirmed = ", ".join(f"'{reason}'" for reason in sorted(CONFIRMED))
+        found = self._ask("select to_key, sum(confirmed), sum(1 - confirmed) from ("
+                          f"select package, collection, node, to_key, max(reason in ({confirmed})) as confirmed "
+                          "from refs where {pkgs} group by package, collection, node, to_key) group by to_key")
+        return {key: (confirmed, uncertain) for key, confirmed, uncertain in found}
 
     def unreadable(self) -> dict[NodeId, str]:
         found = self._ranked(f"select {NODE}, n.kind from nodes n where n.{{pkgs}} and json_extract(n.entry, '$.error') is not null order by n.name")

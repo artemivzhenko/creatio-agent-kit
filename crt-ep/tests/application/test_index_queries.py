@@ -46,12 +46,12 @@ def test_lookups_by_the_chain_of_their_parents():
     facts = [fact("UsrStatus", "BaseLookup", "3 columns (2 own), parent BaseLookup"), fact("UsrChild", "UsrStatus"), fact("UsrOfStock", "AccountType"), fact("UsrOrder", "BaseEntity"),
              fact("UsrFar", "UsrNobody"), fact("UsrBare", None), fact("UsrRing", "UsrRing2"), fact("UsrRing2", "UsrRing"), fact("UsrStatus", "UsrStatus", "replacing UsrStatus", "UsrNext")]
     row = Binding(NodeId("UsrPkg", "Data", "UsrRows"), "UsrChild", 2)
-    said = lookups(Facts(objects=facts, bindings=[row], referrer_counts={"usrchild": 4}, unreadable={schema("UsrX"): "?"}), Kinds(), [])
+    said = lookups(Facts(objects=facts, bindings=[row], referrer_counts={"usrchild": (3, 1)}, unreadable={schema("UsrX"): "?"}), Kinds(), [])
     # a layer names itself as its parent, and the last layer decides: its chain is a ring, as before
     assert [found.fact.node.name for found in said.found] == ["UsrOfStock"] and [(fact.node.name, parent) for fact, parent in said.undecided] == [("UsrFar", "UsrNobody"), ("UsrBare", None)]
-    said = lookups(Facts(objects=facts[:-1], bindings=[row], referrer_counts={"usrchild": 4}, unreadable={schema("UsrX"): "?"}), Kinds(), [])
-    assert [(found.fact.node.name, found.replacing, found.chain, found.own_columns, found.bindings, found.users) for found in said.found] == [
-        ("UsrStatus", False, [], "2", [], 0), ("UsrChild", False, ["UsrStatus"], "", [row], 4), ("UsrOfStock", False, ["AccountType"], "", [], 0)] and said.skipped == {schema("UsrX"): "?"}
+    said = lookups(Facts(objects=facts[:-1], bindings=[row], referrer_counts={"usrchild": (3, 1)}, unreadable={schema("UsrX"): "?"}), Kinds(), [])
+    assert [(found.fact.node.name, found.replacing, found.chain, found.own_columns, found.bindings, found.users, found.mentioned) for found in said.found] == [
+        ("UsrStatus", False, [], "2", [], 0, 0), ("UsrChild", False, ["UsrStatus"], "", [row], 3, 1), ("UsrOfStock", False, ["AccountType"], "", [], 0, 0)] and said.skipped == {schema("UsrX"): "?"}
 
 
 def test_lookups_whatever_the_spelling():
@@ -61,10 +61,10 @@ def test_lookups_whatever_the_spelling():
         ("UsrStatus", "BASELOOKUP"), ("UsrChild", "usrstatus"), (kind, "UsrChild"), ("UsrOfKind", upper), ("UsrOfStock", "accountTYPE"), ("ACCOUNTTYPE", "AccountType"), ("UsrOrder", "baseentity"),
         ("UsrRing", "USRRING2"), ("UsrRing2", "usrring"))]
     of_kind, of_nobody = Binding(NodeId("UsrPkg", "Data", "UsrRows"), lower, 2), Binding(NodeId("UsrPkg", "Data", "UsrBare"), None, 0)
-    said = lookups(Facts(objects=objects, bindings=[of_kind, of_nobody], referrer_counts={lower: 3}, unreadable={}), Kinds(), [])
-    assert [(found.fact.node.name, found.chain, found.bindings, found.users) for found in said.found] == [
-        ("UsrStatus", [], [], 0), ("UsrChild", ["usrstatus"], [], 0), (kind, ["UsrChild", "usrstatus"], [of_kind], 3), ("UsrOfKind", [upper, "UsrChild", "usrstatus"], [], 0),
-        ("UsrOfStock", ["accountTYPE"], [], 0), ("ACCOUNTTYPE", ["AccountType"], [], 0)] and said.undecided == []
+    said = lookups(Facts(objects=objects, bindings=[of_kind, of_nobody], referrer_counts={lower: (2, 1)}, unreadable={}), Kinds(), [])
+    assert [(found.fact.node.name, found.chain, found.bindings, found.users, found.mentioned) for found in said.found] == [
+        ("UsrStatus", [], [], 0, 0), ("UsrChild", ["usrstatus"], [], 0, 0), (kind, ["UsrChild", "usrstatus"], [of_kind], 2, 1), ("UsrOfKind", [upper, "UsrChild", "usrstatus"], [], 0, 0),
+        ("UsrOfStock", ["accountTYPE"], [], 0, 0), ("ACCOUNTTYPE", ["AccountType"], [], 0, 0)] and said.undecided == []
 
 
 def test_the_first_version_that_is_named_rules():
@@ -77,7 +77,7 @@ def test_the_first_version_that_is_named_rules():
 def test_a_schema_and_what_touches_it():
     order, code, broken = schema("UsrOrder"), NodeId("UsrPkg", "Files", "Files/cs/UsrOrder.Part.cs"), schema("UsrBroken")
     named = [(code, {"kind": "csharp"}), (order, {"kind": "object"})]
-    uses = {"dependents": [Dependent(code, "csharp", SchemaEdge("object", "UsrOrder", None, "table"))], "referrers": [Referrer(code, "csharp")], "bindings": []}
+    uses = {"dependents": [Dependent(code, "csharp", SchemaEdge("object", "UsrOrder", None, "table"))], "referrers": [Referrer(code, "csharp", "type")], "bindings": []}
     facts = Facts(named=lambda name: named, unreadable={}, on_sites=[], **{question: lambda node, answer=answer: answer if node == order else [] for question, answer in uses.items()})
     said = find_schema(facts, Files(), "usrorder")
     assert [(found.node, found.dependents, found.referrers) for found in said.found] == [(order, uses["dependents"], uses["referrers"])] and said.without_descriptor == []

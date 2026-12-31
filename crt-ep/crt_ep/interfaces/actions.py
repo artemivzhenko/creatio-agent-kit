@@ -60,7 +60,7 @@ def _index() -> list[Action]:
                "build or refresh the package index of a workspace or package; `rebuild` starts anew, `stats` adds the store's size and rows, `env` adds the site's extra columns and schemas, `project` picks the platform version",
                refresh),
         Action("find", "find", "schema", "bridged",
-               "where a schema lives and what touches it: package, kind, files, bindings, what it depends on and who uses it",
+               "where a schema lives and what touches it: package, kind, files, bindings, what it depends on and who uses it; uncertain mentions are unconfirmed text or string hits, so read the source before acting on them",
                find_schema),
         Action("find-text", "find", "text", "bridged",
                "a regex over the lines of every indexed file; `kind` keeps one kind (or `resource` for resource XML), `context` adds lines around each hit",

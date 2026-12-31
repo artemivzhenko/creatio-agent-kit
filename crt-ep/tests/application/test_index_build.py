@@ -8,9 +8,10 @@ from by_hand import look_of
 
 from crt_ep.application.index.build import MOST_KEYS, Around, build, cultures, digest_of_strings, matched_again
 from crt_ep.application.index.inputs import Now, Reading, behind, made_from
-from crt_ep.application.index.symbols import declared_types, mentioned, symbols
+from crt_ep.application.index.symbols import mentioned, symbols
 from crt_ep.application.ports.files import Text
 from crt_ep.application.ports.kinds import Hit, Inputs, Item
+from crt_ep.domain.csharp.type_places import declared_type_names
 from crt_ep.domain.schema.identity import Identity, NodeId, Reference
 from crt_ep.domain.schema.references import SchemaEdge
 
@@ -58,8 +59,9 @@ def built(node, files, readers=None, names=(), culture="en-US", look=None):
     return entry
 
 
-def made(node, files, readers=None, names=(), culture="en-US", look=None):
-    return build(files, Around(Now(look or files.look(), {}), readers or Readers(), dict(names), "", frozenset()), node, culture, "8.3.2")
+def made(node, files, readers=None, names=(), culture="en-US", look=None, spellings=None):
+    names_dict = dict(names)
+    return build(files, Around(Now(look or files.look(), {}), readers or Readers(), names_dict, {} if spellings is None else dict(spellings), "", frozenset()), node, culture, "8.3.2")
 
 
 # ---------- the names ----------
@@ -73,22 +75,43 @@ def test_which_name_means_which_item():
     def names():
         return symbols(Reading(files, files.look()), {"UsrPkg/Schemas/UsrOrder": layer})
 
-    assert declared_types("class UsrB {} interface IUsrA {} struct UsrB {}") == ["iusra", "usrb"]
-    assert names() == {"usrorder": "UsrOrder", OWN.lower(): "UsrOrder", BASE: "UsrOrder",  # a lookup points at the UId of the base
-                     "usrview": "UsrView", "usrscript": "UsrScript", "iusrone": "Files/a.cs", "usra": "Files/a.cs", "usrb": "Files/a.cs"}  # a type takes no name that is there
-    files.texts["Files/a.cs"] = "class UsrView { }"  # first file loses duplicate type -> second wins
-    assert names()["iusrone"] == "Files/b.cs"
+    assert declared_type_names("class UsrB {} interface IUsrA {} struct UsrB {}") == ["IUsrA", "UsrB"]
+    found = names()
+    assert found.names == {"usrorder": "UsrOrder", OWN.lower(): "UsrOrder", BASE: "UsrOrder",  # a lookup points at the UId of the base
+                           "usrview": "UsrView", "usrscript": "UsrScript", "iusrone": "Files/a.cs", "usra": "Files/a.cs", "usrb": "Files/a.cs"}  # a type takes no name that is there
+    assert found.spellings == {"usra": ("UsrA",), "usrb": ("USRB", "UsrB")}  # C# file types declared in one file only; iusrone is ambiguous, schemas/scripts need no entry
+    assert mentioned([("Files/use.cs", "var x = IUsrOne.Max;")], found.names, found.spellings, "Files/use.cs") == {"Files/a.cs": "text"}
+    files.texts["Files/a.cs"] = "class UsrView { }"  # first file loses duplicate type -> second wins and becomes unambiguous
+    after = names()
+    assert after.names["iusrone"] == "Files/b.cs" and after.spellings["iusrone"] == ("IUsrOne",)
     files.texts["Files/b.cs"] = "record UsrOrder"  # last file loses it -> gone; object keeps its name
-    assert "iusrone" not in names() and names()["usrorder"] == "UsrOrder"
+    assert "iusrone" not in names().names and names().names["usrorder"] == "UsrOrder"
     look = files.look()
     files.texts["Files/late.cs"] = "class UsrLate {}"  # it came after the look: it is not there yet
-    assert "usrlate" not in symbols(Reading(files, look), {}) and "usrlate" in names()
+    assert "usrlate" not in symbols(Reading(files, look), {}).names and "usrlate" in names().names
 
 
 def test_what_a_text_mentions():
-    names = {"usrorder": "UsrOrder", "usrstatus": "UsrStatus", OWN.lower(): "UsrFar"}
-    assert mentioned([f"x = USRORDER.UsrStatus; '{OWN}' UsrOrder UsrOrder", "UsrOrder UsrOrders"], names, "UsrStatus") == ["UsrFar", "UsrOrder"] and mentioned([], names, "") == []
-    assert mentioned(["UsrOrder"], {"usrorder": "usrorder"}, "UsrOrder") == []  # a script spells the name of the object otherwise: still its own
+    names = {"usrorder": "UsrOrder", "usrstatus": "UsrStatus", "usrbox": "Files/cs/UsrBox.cs", OWN.lower(): "UsrFar"}
+    spellings = {"usrorder": ("UsrOrder",), "usrstatus": ("UsrStatus",), "usrbox": ("UsrBox",)}
+    # each of the five reasons on a minimal text
+    assert mentioned([("Files/cs/A.cs", f"'{OWN}'")], names, spellings, "UsrSelf") == {"UsrFar": "uid"}
+    assert mentioned([("Schemas/A/a.sql", "select UsrOrder")], names, spellings, "UsrSelf", deps=["usrorder"]) == {"UsrOrder": "metadata"}
+    assert mentioned([("Files/cs/A.cs", "var b = new UsrBox();")], names, spellings, "UsrSelf") == {"Files/cs/UsrBox.cs": "type"}
+    assert mentioned([("Files/cs/A.cs", 'var s = "UsrBox";')], names, spellings, "UsrSelf") == {"Files/cs/UsrBox.cs": "literal"}
+    assert mentioned([("Schemas/A/metadata.json", '{"x": "UsrOrder"}')], names, spellings, "UsrSelf") == {"UsrOrder": "literal"}
+    assert mentioned([("Files/cs/A.cs", "// UsrBox")], names, spellings, "UsrSelf") == {"Files/cs/UsrBox.cs": "text"}
+    assert mentioned([("SqlScripts/A/A.sql", "select * from UsrOrder")], names, spellings, "UsrSelf") == {"UsrOrder": "text"}
+    # surest wins across two texts (in either order)
+    for pair in ((("SqlScripts/A/A.sql", "UsrOrder"), ("Schemas/A/a.json", '"UsrOrder"')), (("Schemas/A/a.json", '"UsrOrder"'), ("SqlScripts/A/A.sql", "UsrOrder"))):
+        assert mentioned(pair, names, spellings, "UsrSelf") == {"UsrOrder": "literal"}
+    for pair in ((("Files/cs/A.cs", 'var s = "UsrBox";'), ("Files/cs/B.cs", "UsrBox b;")), (("Files/cs/B.cs", "UsrBox b;"), ("Files/cs/A.cs", 'var s = "UsrBox";'))):
+        assert mentioned(pair, names, spellings, "UsrSelf") == {"Files/cs/UsrBox.cs": "type"}
+    assert mentioned([("Files/cs/A.cs", "UsrOrder o;"), ("Schemas/A/a.json", OWN)], names | {OWN.lower(): "UsrOrder"}, spellings, "UsrSelf", deps=["UsrOrder"]) == {"UsrOrder": "uid"}
+    # case matters for C# type positions, and an item never mentions itself
+    assert mentioned([("Files/cs/A.cs", "var b = new usrbox();")], names, spellings, "UsrSelf") == {"Files/cs/UsrBox.cs": "text"}
+    assert mentioned([("Files/cs/A.cs", f"x = USRORDER.UsrStatus; '{OWN}' UsrOrder;"), ("SqlScripts/B/B.sql", "UsrOrder UsrOrders")], names, spellings, "UsrStatus") == {"UsrFar": "uid", "UsrOrder": "text"}
+    assert mentioned([], names, spellings, "") == {} and mentioned([("Files/cs/A.cs", "UsrOrder")], {"usrorder": "usrorder"}, {"usrorder": ("usrorder",)}, "UsrOrder") == {}
 
 
 # ---------- a schema ----------
@@ -99,12 +122,31 @@ def test_the_entry_of_a_schema():
     readers = Readers(Item("object", "Order", "2 columns", "BaseEntity", "EntitySchemaManager", "u1", (SchemaEdge("object", "UsrStatus", "u2", "lookup"),), {"columns": {"UsrA": "A"}}, name="UsrOrder"))
     entry = built(ORDER, files, readers, {"usrstatus": "UsrStatus", "usrnote": "UsrNote"})
     assert entry == {"kind": "object", "caption": "Order", "summary": "2 columns", "parent": "BaseEntity", "files": {path: [1, 1] for path in files.texts}, "refs": ["UsrStatus"],
-                     "deps": [{"kind": "object", "name": "UsrStatus", "via": "lookup", "ref": "uid", "uid": "u2"}], "columns": {"UsrA": "A"}, "manager": "EntitySchemaManager", "uid": "u1",
-                     "resources": {"cultures": ["en-US", "uk-UA"], "keys": 2, "missing": {"uk-UA": 1}}}
+                     "reasons": {"UsrStatus": "metadata"}, "deps": [{"kind": "object", "name": "UsrStatus", "via": "lookup", "ref": "uid", "uid": "u2"}], "columns": {"UsrA": "A"},
+                     "manager": "EntitySchemaManager", "uid": "u1", "resources": {"cultures": ["en-US", "uk-UA"], "keys": 2, "missing": {"uk-UA": 1}}}
     assert readers.asked == [(ORDER, tuple(files.texts), "en-US", "8.3.2")]
     entry |= {"made_from": {"owned": ["UsrOrder.Entity"]}}
-    again = matched_again(files, Around(Now(files.look(), {}), readers, {"usrstatus": "UsrNew"}, "", frozenset()), ORDER, entry)
-    assert again == entry | {"refs": ["UsrNew"]} and list(again) == list(entry) and entry["refs"] == ["UsrStatus"]  # the old entry stays as it was
+    again = matched_again(files, Around(Now(files.look(), {}), readers, {"usrstatus": "UsrNew"}, {"usrstatus": ("UsrNew",)}, "", frozenset()), ORDER, entry)
+    assert again == entry | {"refs": ["UsrNew"], "reasons": {"UsrNew": "literal"}} and list(again) == list(entry) and entry["refs"] == ["UsrStatus"]  # the old entry stays as it was
+    again_same = matched_again(files, Around(Now(files.look(), {}), readers, {"usrstatus": "UsrStatus"}, {"usrstatus": ("UsrStatus",)}, "", frozenset()), ORDER, entry)
+    assert again_same == entry  # matched_again uses `deps` to keep `metadata`
+
+
+def test_guessed_edge_does_not_confirm_metadata():
+    """M1: `via` in `UNCONFIRMED_EDGE_VIAS` (`string`, `uncovered`) stays in `deps` without confirming `metadata`; `table` and `query` confirm `metadata`."""
+    files = Files({"Files/x.cs": 'namespace Usr { class UsrSaid { string s = "UsrStatus"; } }'})
+    guessed = Readers(Item("csharp", "", "1 type", None, None, None, (SchemaEdge("object", "UsrStatus", None, "string", "text"),)))
+    entry = built(CODE, files, guessed, {"usrstatus": "UsrStatus"})
+    assert entry["deps"] == [{"kind": "object", "name": "UsrStatus", "via": "string", "ref": "text"}]
+    assert entry["refs"] == ["UsrStatus"] and entry["reasons"] == {"UsrStatus": "literal"}
+    again = matched_again(files, Around(Now(files.look(), {}), guessed, {"usrstatus": "UsrStatus"}, {}, "", frozenset()), CODE, entry | {"made_from": {}})
+    assert again["reasons"] == {"UsrStatus": "literal"}
+    uncovered = Readers(Item("csharp", "", "1 type", None, None, None, (SchemaEdge("unknown", "UsrStatus", None, "uncovered", "text"),)))
+    assert built(CODE, files, uncovered, {"usrstatus": "UsrStatus"})["reasons"] == {"UsrStatus": "literal"}
+    sql_table = Readers(Item("csharp", "", "1 type", None, None, None, (SchemaEdge("object", "UsrStatus", None, "table", "text"),)))
+    assert built(CODE, files, sql_table, {"usrstatus": "UsrStatus"})["reasons"] == {"UsrStatus": "metadata"}
+    confirmed = Readers(Item("csharp", "", "1 type", None, None, None, (SchemaEdge("object", "UsrStatus", None, "query", "name"),)))
+    assert built(CODE, files, confirmed, {"usrstatus": "UsrStatus"})["reasons"] == {"UsrStatus": "metadata"}
 
 
 def test_an_empty_resource_folder_is_not_none():
@@ -167,8 +209,9 @@ def test_the_entry_of_a_binding():
     readers = Readers()
     entry = built(ROWS, files, readers, {"usrstatus": "UsrStatus"}, culture="uk-UA")
     assert entry == {"schema": "usrStatus", "columns": ["Code", "Name"], "rows": 2, "keys": [{"value": "new", "caption": "Novyi"}, {"value": "done", "caption": "Done"}],
-                     "files": {path: [1, 1] for path in files.texts}, "refs": ["UsrStatus"], "deps": [{"kind": "object", "name": "Usrstatus", "via": "binds", "ref": "name", "uid": "u9", "detail": ["Code", "Name"]}]}
-    assert readers.asked == [("usrStatus", "8.3.2")] and list(entry) == ["schema", "columns", "rows", "keys", "files", "refs", "deps"]
+                     "files": {path: [1, 1] for path in files.texts}, "refs": ["UsrStatus"], "reasons": {"UsrStatus": "metadata"},
+                     "deps": [{"kind": "object", "name": "Usrstatus", "via": "binds", "ref": "name", "uid": "u9", "detail": ["Code", "Name"]}]}
+    assert readers.asked == [("usrStatus", "8.3.2")] and list(entry) == ["schema", "columns", "rows", "keys", "files", "refs", "reasons", "deps"]
 
 
 def test_a_row_without_its_value_takes_the_first_translation():
@@ -187,7 +230,7 @@ def test_the_errors_of_a_binding():
     for path, content, said in (("Data/UsrRows/descriptor.json", FileNotFoundError(), "ValueError: Data/UsrRows/descriptor.json: missing"), ("Data/UsrRows/data.json", " ", "ValueError: Data/UsrRows/data.json: empty file"),
                                 ("Data/UsrRows/data.json", "{", "ValueError: Data/UsrRows/data.json: not JSON ("), ("Data/UsrRows/descriptor.json", "{}", "KeyError: 'Descriptor'")):
         entry = built(ROWS, Files(good.texts | {path: content}))
-        assert entry["error"].startswith(said) and re.search(r" \(raised at build\.py:\d+\)$", entry["error"]) and entry["refs"] == [] and "rows" not in entry, entry
+        assert entry["error"].startswith(said) and re.search(r" \(raised at build\.py:\d+\)$", entry["error"]) and entry["refs"] == [] and entry["reasons"] == {} and "rows" not in entry, entry
     for path in ("Data/UsrRows/data.json", "Data/UsrRows/filter.json"):  # one that is read for its rows, and one that is only searched
         entry = built(ROWS, Files(good.texts | {path: Text(refused=WIDE, where=f"{path}:7")}))
         assert entry["error"] == f"{path}:7: {WIDE}"
@@ -263,7 +306,7 @@ def test_a_file_that_does_not_open_is_to_be_tried_again():
     files = Files({"Files/x.cs": "UsrStatus"})
     entry = made(CODE, files, Readers(Item("csharp")))
     files.texts["Files/x.cs"] = PermissionError("closed")
-    again = matched_again(files, Around(Now(files.look(), {}), Readers(), {}, "", frozenset()), CODE, entry)
+    again = matched_again(files, Around(Now(files.look(), {}), Readers(), {}, {}, "", frozenset()), CODE, entry)
     assert again["made_from"] == {"files": {"packages/UsrPkg/Files/x.cs": "?"}} and entry["made_from"] == {}
 
 
@@ -279,7 +322,7 @@ def test_a_file_in_a_closed_folder_may_be_there():
 def test_a_binding_without_rows_is_not_matched():
     """As it is built, it refers to nothing. One whose file the platform refuses has rows, and is."""
     whole = binding([{"ColumnName": "Name"}])
-    around = Around(Now(whole.look(), {}), Readers(), {"usrstatus": "UsrStatus"}, "", frozenset())
+    around = Around(Now(whole.look(), {}), Readers(), {"usrstatus": "UsrStatus"}, {"usrstatus": ("UsrStatus",)}, "", frozenset())
     for path, content, refs in (("Data/UsrRows/data.json", "{", []), ("Data/UsrRows/filter.json", Text(refused=WIDE, where="x"), ["UsrStatus"])):
         files = Files(whole.texts | {path: content})
         entry = made(ROWS, files, names={"usrstatus": "UsrStatus"})

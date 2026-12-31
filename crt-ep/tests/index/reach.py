@@ -144,7 +144,7 @@ def read_store(db: Path, workspace: Path | None = None) -> dict:
         if "edges" in have:
             out["edges"] = named(con.execute("select package, collection, node, to_kind, to_name, to_uid, via, ref, detail from edges"))
         if "refs" in have:
-            out["refs"] = named(con.execute("select package, collection, node, to_name from refs"))
+            out["refs"] = named(con.execute("select package, collection, node, to_name, reason from refs"))
         if "captions" in have:
             out["captions"] = [
                 [package, node, kind, key, culture, _strip_workspace_path(text, None, variants) if isinstance(text, str) else text]
@@ -313,6 +313,7 @@ def versioned_sources() -> dict[str, dict[str, str]]:
             ep / "application" / "ports" / "kinds.py",
             ep / "application" / "ports" / "store.py",
             ep / "domain" / "csharp" / "outline.py",
+            ep / "domain" / "csharp" / "type_places.py",
             ep / "domain" / "schema" / "references.py",
             ep / "infrastructure" / "files" / "csharp.py",
             ep / "infrastructure" / "files" / "files.py",

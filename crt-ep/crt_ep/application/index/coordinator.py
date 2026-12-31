@@ -150,8 +150,10 @@ def _with_rows(store: Store, states: list[State]) -> list[State]:
 def _around(parts: Parts, look: Look, unseen: Iterable[str]) -> Around:
     schemas, unread = parts.files.schemas(look)
     reading = Reading(parts.files, look)
-    names = symbols(reading, schemas)
-    return Around(Now(look, schemas), parts.kinds.over(schemas), names, digest(sorted(names.items())), unread.union(reading.unread, map(look.path, unseen)))
+    found = symbols(reading, schemas)
+    return Around(Now(look, schemas), parts.kinds.over(schemas), found.names, found.spellings,
+                  digest([sorted(found.names.items()), sorted(found.spellings.items())]),
+                  unread.union(reading.unread, map(look.path, unseen)))
 
 
 def _update(parts: Parts, state: State, around: Around, registry: str, platform: str | None, rebuild: bool) -> State:

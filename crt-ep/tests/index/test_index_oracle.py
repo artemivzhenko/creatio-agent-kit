@@ -185,9 +185,14 @@ def check_store_consistency(snap: dict, side: str, *, packages: set[str] | None 
                 dep.get("via"), dep.get("ref"),
                 json.dumps(dep["detail"], ensure_ascii=False) if dep.get("detail") else None,
             )] += 1
-        ref_targets = set(entry.get("refs") or []) | ({exp_parent} if exp_kind == "data" and exp_parent else set())
+        reasons = entry.get("reasons") or {}
+        binding_target = exp_parent if exp_kind == "data" and exp_parent else None
+        ref_targets = set(entry.get("refs") or []) | ({binding_target} if binding_target else set())
         for to_name in sorted(ref_targets):
-            exp_refs[(pkg, name, to_name)] += 1
+            reason = reasons.get(to_name)
+            if to_name == binding_target:
+                reason = "uid" if reason == "uid" else "metadata"
+            exp_refs[(pkg, name, to_name, reason or "text")] += 1
         for cap_row in _expected_captions(pkg, name, exp_kind, pkg_culture.get(pkg, ""), entry):
             exp_caps[cap_row] += 1
 

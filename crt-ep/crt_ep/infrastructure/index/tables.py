@@ -8,7 +8,7 @@
                                                                            its object the parent
     files     (package, collection, node, path, size, mtime)
     edges     (package, collection, node, to_kind, to_name, to_uid, via, ref, detail, to_key)  the typed deps of an entry
-    refs      (package, collection, node, to_name, to_key)          the names an entry's text refers to; a binding refers to its object
+    refs      (package, collection, node, to_name, to_key, reason)  the names an entry's text refers to and why; a binding refers to its object (`metadata`)
     captions  FTS5 (package, collection, node, kind, key, culture, text)               what `resolve` searches: the schema's own
               caption, its columns', elements', parameters', rules' captions, a binding's lookup values (key = the value)
 
@@ -42,8 +42,9 @@ import json
 from crt_ep.application.ports.store import Entry
 from crt_ep.domain.schema.identity import NodeId, key_of
 from crt_ep.domain.schema.names import folded
+from crt_ep.domain.schema.references import surest
 
-STORE_FORMAT = "11"  # a new table, column, entry key or head key bumps it, a change of `folded`, or of what an entry means while `INDEX_FORMAT` is that of the current tree: every package is made anew
+STORE_FORMAT = "12"  # a new table, column, entry key or head key bumps it, a change of `folded`, or of what an entry means while `INDEX_FORMAT` is that of the current tree: every package is made anew
 # Another format drops the tables of the packages, which the disk gives back, and every index. The tables of the passes keep their rows and their shape: a
 # change of one is a step of its own.
 OF_ITEMS = ("nodes", "files", "edges", "refs", "captions")
@@ -61,7 +62,7 @@ DDL = (
     "via text, ref text, detail text, to_key text)",
     "create index if not exists edges_to_key on edges (to_key)",
     "create index if not exists edges_to_uid on edges (to_uid)",
-    "create table if not exists refs (package text, collection text, node text, to_name text, to_key text, "
+    "create table if not exists refs (package text, collection text, node text, to_name text, to_key text, reason text, "
     "primary key (package, collection, node, to_name))",
     "create index if not exists refs_to_key on refs (to_key)",
     "create table if not exists platform_captions (package text, schema text, key text, culture text, text text)",
@@ -93,6 +94,13 @@ def kind_of(node: NodeId, entry: Entry) -> str:
     return "data" if node.collection == "Data" else entry.get("kind", "?")
 
 
+def _ref_rows(item: tuple[str, str, str], kind: str, parent: str | None, entry: Entry) -> list[tuple]:
+    reasons = entry.get("reasons") or {}
+    bound = parent if kind == "data" and parent else None
+    targets = sorted(set(entry.get("refs") or []) | ({bound} if bound else set()))
+    return [(*item, to, folded(to), (surest(reasons[to], "metadata") if to in reasons else "metadata") if to == bound else reasons[to]) for to in targets]
+
+
 def rows_of(culture: str, entries: dict[NodeId, Entry]):
     """The rows of nodes, files, edges, captions and refs."""
     nodes, files, edges, captions, refs = [], [], [], [], []
@@ -101,7 +109,7 @@ def rows_of(culture: str, entries: dict[NodeId, Entry]):
         parent = e.get("schema") if kind == "data" else e.get("parent")  # a binding builds on its object
         nodes.append((*item, kind, e.get("uid"), e.get("caption"), e.get("summary"), parent, json.dumps({key: value for key, value in e.items() if key != "made_from"}, ensure_ascii=False),
                       json.dumps(e["made_from"], ensure_ascii=False) if "made_from" in e else None))
-        refs += [(*item, to, folded(to)) for to in sorted(set(e.get("refs") or []) | ({parent} if kind == "data" and parent else set()))]
+        refs += _ref_rows(item, kind, parent, e)
         files += [(*item, rel, st[0], st[1]) for rel, st in (e.get("files") or {}).items()]
         edges += [(*item, d.get("kind"), d.get("name"), d.get("uid"), d.get("via"), d.get("ref"),
                    json.dumps(d["detail"], ensure_ascii=False) if d.get("detail") else None, folded(d["name"])) for d in e.get("deps") or []]

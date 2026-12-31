@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from crt_ep.application.ports.files import Look, Stats, Text, WorkspaceFiles
 from crt_ep.application.ports.kinds import Inputs, Readers
 from crt_ep.application.ports.store import Entry, Resources
 from crt_ep.domain.schema.identity import NodeId
-from crt_ep.domain.schema.references import SchemaEdge
+from crt_ep.domain.schema.references import UNCONFIRMED_EDGE_VIAS, SchemaEdge
 from crt_ep.shared.text import digest
 
 from .inputs import Now, Reading, made_from, with_unread
@@ -28,8 +28,13 @@ class Around:
     now: Now
     readers: Readers  # over the same schemas
     names: dict[str, str]
+    spellings: Mapping[str, tuple[str, ...]]
     names_digest: str
     unread: frozenset[str]  # what did not open for the schemas or the names, files and whole packages: something is missing in every package
+
+
+def _mentioned(texts: Mapping[str, Text], around: Around, own: str, deps: Iterable[dict] = ()) -> dict[str, str]:
+    return mentioned(((path, text.text) for path, text in texts.items()), around.names, around.spellings, own, (d["name"] for d in deps if d.get("via") not in UNCONFIRMED_EDGE_VIAS))
 
 
 def matched_again(files: WorkspaceFiles, around: Around, node: NodeId, entry: Entry) -> Entry:
@@ -38,7 +43,8 @@ def matched_again(files: WorkspaceFiles, around: Around, node: NodeId, entry: En
         return entry
     reading = Reading(files, around.now.look)
     texts = _texts(reading, node, filter(_SEARCHED.fullmatch, entry["files"]))
-    return {**entry, "refs": mentioned((text.text for text in texts.values()), around.names, node.name), "made_from": with_unread(entry["made_from"], reading)}
+    reasons = _mentioned(texts, around, node.name, entry.get("deps") or ())
+    return {**entry, "refs": list(reasons), "reasons": reasons, "made_from": with_unread(entry["made_from"], reading)}
 
 
 def build(files: WorkspaceFiles, around: Around, node: NodeId, culture: str, platform: str) -> Entry:
@@ -84,10 +90,10 @@ def _texts(reading: Reading, node: NodeId, paths: Iterable[str]) -> dict[str, Te
 
 def _schema(reading: Reading, around: Around, node: NodeId, culture: str, platform: str, inputs: list[Inputs]) -> Entry:
     stats = reading.look.snapshot(node.package)[node]
-    texts = _texts(reading, node, filter(_SEARCHED.fullmatch, stats))
-    entry: Entry = {"kind": "?", "caption": "", "summary": "", "parent": None, "files": stats, "refs": mentioned((text.text for text in texts.values()), around.names, node.name)}
+    searched = _texts(reading, node, filter(_SEARCHED.fullmatch, stats))
+    entry: Entry = {"kind": "?", "caption": "", "summary": "", "parent": None, "files": stats, "refs": [], "reasons": {}}
     strings = reading.look.resources(node)
-    texts |= _texts(reading, node, (path for _, path in strings or ()))
+    texts = searched | _texts(reading, node, (path for _, path in strings or ()))
     item, asked = around.readers.build_item(node, stats, culture, platform)
     inputs.append(asked)
     entry |= {"kind": item.kind, "caption": item.caption, "summary": item.summary, "parent": item.parent}
@@ -97,6 +103,8 @@ def _schema(reading: Reading, around: Around, node: NodeId, culture: str, platfo
         entry["summary"] += " (cp1251)"
     if item.edges is not None:
         entry["deps"] = [edge.as_dict() for edge in item.edges]
+    reasons = _mentioned(searched, around, node.name, entry.get("deps") or ())
+    entry["refs"], entry["reasons"] = list(reasons), reasons
     if item.edges_error:
         entry["deps_error"] = item.edges_error
     entry |= item.captions
@@ -143,10 +151,11 @@ def _binding(reading: Reading, around: Around, node: NodeId, culture: str, platf
     try:
         entry = _rows(reading, around.readers, node, culture, platform, inputs)
     except Exception as error:  # noqa: BLE001 - an empty data.json, a folder without its descriptor, a shape the reader did not expect
-        return {"error": _said(error), "files": stats, "refs": []}
+        return {"error": _said(error), "files": stats, "refs": [], "reasons": {}}
     deps = entry.pop("deps")
     texts = _texts(reading, node, filter(_SEARCHED.fullmatch, stats))
-    entry |= {"files": stats, "refs": mentioned((text.text for text in texts.values()), around.names, node.name), "deps": deps}
+    reasons = _mentioned(texts, around, node.name, deps)
+    entry |= {"files": stats, "refs": list(reasons), "reasons": reasons, "deps": deps}
     return _refuse(entry, stats, texts)
 
 

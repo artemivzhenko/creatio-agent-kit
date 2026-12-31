@@ -29,6 +29,7 @@ from run import TREES
 
 TABLES = ("packages", "nodes", "files", "edges", "refs", "captions")
 SIDES = {"current": ("current",), "new": ("new", "current")}
+REASONS = frozenset({"uid", "metadata", "type", "literal", "text"})
 REFUSED = ("UTF-16; the platform reads UTF-8", "UnicodeDecodeError")  # what an item says that is an error only here, because the platform does not read a file of it
 
 
@@ -89,21 +90,31 @@ def of_itself(db: Path) -> dict[str, int]:
 
 def rows_of(db: Path) -> dict[str, Counter]:
     connection, found = sqlite3.connect(db), {}
-    for table in TABLES:
-        columns = [row[1] for row in connection.execute(f"pragma table_info({table})")]
-        found[table] = Counter()
-        for values in connection.execute(f"select * from {table}"):
-            row = dict(zip(columns, values))
-            row.pop("refreshed_at", None)
-            for mine in ("collection", "to_key", "made_from"):  # only the new store has them; the parity cases hold the first two against the files and the name
-                row.pop(mine, None)
-            if "head" in row:  # a culture without a key counts as none: the current tree reads a UTF-16 file as an empty one, the copy does not read it
-                head = {key: value for key, value in json.loads(row["head"]).items() if key not in ("built", "seconds", "store", "save", "strings", "names", "seen", "descriptor")}
-                head["cultures"], cultures = ({culture: keys for culture, keys in counts.items() if keys} for counts in (head["cultures"], json.loads(row["cultures"])))
-                row |= {"head": json.dumps(head), "cultures": json.dumps(cultures)}
-            found[table][json.dumps(row, sort_keys=True)] += 1
-    connection.close()
-    return found
+    try:
+        for table in TABLES:
+            columns = [row[1] for row in connection.execute(f"pragma table_info({table})")]
+            found[table] = Counter()
+            for values in connection.execute(f"select * from {table}"):
+                row = dict(zip(columns, values))
+                row.pop("refreshed_at", None)
+                for mine in ("collection", "to_key", "made_from"):  # only the new store has them; the parity cases hold the first two against the files and the name
+                    row.pop(mine, None)
+                if table == "refs" and "reason" in row:
+                    assert row.pop("reason") in REASONS, row
+                if table == "nodes" and "entry" in row:
+                    entry = json.loads(row["entry"])
+                    if "reasons" in entry:
+                        reasons = entry.pop("reasons")
+                        assert list(reasons) == entry.get("refs", []) and set(reasons.values()) <= REASONS, (row, reasons)
+                        row["entry"] = json.dumps(entry, ensure_ascii=False)
+                if "head" in row:  # a culture without a key counts as none: the current tree reads a UTF-16 file as an empty one, the copy does not read it
+                    head = {key: value for key, value in json.loads(row["head"]).items() if key not in ("built", "seconds", "store", "save", "strings", "names", "seen", "descriptor")}
+                    head["cultures"], cultures = ({culture: keys for culture, keys in counts.items() if keys} for counts in (head["cultures"], json.loads(row["cultures"])))
+                    row |= {"head": json.dumps(head), "cultures": json.dumps(cultures)}
+                found[table][json.dumps(row, sort_keys=True)] += 1
+        return found
+    finally:
+        connection.close()
 
 
 def raised_apart(row: str) -> str:

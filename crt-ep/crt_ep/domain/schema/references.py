@@ -1,8 +1,14 @@
-"""What one schema says about another: the edges of the dependency graph."""
+"""What one schema says about another: the edges of the dependency graph, and why a text refers to an item."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+REASONS = ("uid", "metadata", "type", "literal", "text")
+CONFIRMED = frozenset({"uid", "metadata", "type"})
+# Edge `via` values that do not confirm a `metadata` reference: a bare string naming an object is a guess, and `uncovered` marks a computed name.
+UNCONFIRMED_EDGE_VIAS = frozenset({"string", "uncovered"})
+_RANK = {reason: rank for rank, reason in enumerate(REASONS)}
 
 
 @dataclass(frozen=True)
@@ -27,3 +33,13 @@ class SchemaEdge:
     @classmethod
     def from_dict(cls, d: dict) -> SchemaEdge:
         return cls(d["kind"], d["name"], d.get("uid"), d["via"], d.get("ref", "uid"), tuple(d.get("detail", ())))
+
+
+def is_confirmed(reason: str) -> bool:
+    """Whether a reference reason is confirmed (`uid`, `metadata`, `type`) rather than uncertain (`literal`, `text`)."""
+    return reason in CONFIRMED
+
+
+def surest(first: str, second: str) -> str:
+    """The surer of two reasons."""
+    return first if _RANK[first] <= _RANK[second] else second

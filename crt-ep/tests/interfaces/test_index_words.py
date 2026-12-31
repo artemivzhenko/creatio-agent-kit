@@ -3,11 +3,12 @@
 import re
 from pathlib import Path
 
-from crt_ep.application.index.queries import Found, Hits, Line, Whereabouts
+from crt_ep.application.index.queries import Found, Hits, Line, Lookup, Lookups, Whereabouts
+from crt_ep.application.ports.store import ObjectFact, Referrer
 from crt_ep.domain.schema.identity import NodeId
 from crt_ep.domain.schema.references import SchemaEdge
 from crt_ep.interfaces.text import default_call, render
-from crt_ep.interfaces.text.index import Place, edge_line, hits, package, page, statistics, whereabouts
+from crt_ep.interfaces.text.index import Place, edge_line, hits, lookups, package, page, statistics, whereabouts
 from crt_ep.shared.errors import QueryError
 
 ORDER, BINDING, VIEW = NodeId("UsrPkg", "Schemas", "UsrOrder"), NodeId("UsrPkg", "Data", "UsrRows"), NodeId("UsrFar", "SqlScripts", "UsrView")
@@ -89,6 +90,28 @@ def test_a_search_says_what_it_could_not_read():
         "no line matches /x/ in UsrPkg, UsrFar", "outside scope: skipped 1 unreadable items (UsrFar/UsrView) - 1 items unreadable (package('/ws/packages/UsrFar', kind='error') lists them)"]
     assert hits("x", Hits([], {}, {}), PLACES, "", 40, default_call, incomplete=True) == ["/x/ not found in what could be read"]
     assert whereabouts("UsrNone", Whereabouts([], [], [], {}), PLACES, 0, 0, default_call, incomplete=True) == ["UsrNone: not found in what could be read"]
+
+
+def test_typed_refs_and_lookups_words():
+    entry = {"kind": "object", "summary": "2 columns", "caption": "Order", "files": {},
+             "refs": ["UsrA", "UsrB", "UsrC", "UsrD"], "reasons": {"UsrA": "uid", "UsrB": "literal", "UsrC": "type", "UsrD": "text"}}
+    refs_in = [Referrer(NodeId("UsrPkg", "Schemas", "UsrPage"), "page", "metadata"), Referrer(VIEW, "sql", "text"), Referrer(NodeId("UsrPkg", "Files", "Files/a.cs"), "csharp", "literal")]
+    both = whereabouts("UsrOrder", Whereabouts([Found(ORDER, entry, [], [], refs_in)], [], [], {}), PLACES, 0, 0, default_call)
+    assert "  refers to: UsrA (uid), UsrC (type)" in both and "  mentions, uncertain: UsrB (literal), UsrD (text)" in both, both
+    assert "  used by: UsrPage (page, metadata)" in both and "  mentioned by, uncertain: UsrView (sql, UsrFar, text), Files/a.cs (csharp, literal)" in both, both
+    only_uncertain = whereabouts("UsrOrder", Whereabouts([Found(ORDER, entry | {"refs": ["UsrD"], "reasons": {"UsrD": "text"}}, [], [], [Referrer(VIEW, "sql", "text")])], [], [], {}), PLACES, 0, 0, default_call)
+    assert "  used by: nothing confirmed" in only_uncertain and "  mentioned by, uncertain: UsrView (sql, UsrFar, text)" in only_uncertain and "nothing in the workspace" not in "\n".join(only_uncertain), only_uncertain
+    assert not any(line.startswith("  refers to: ") for line in only_uncertain) and "  mentions, uncertain: UsrD (text)" in only_uncertain, only_uncertain
+    partial_uncertain = whereabouts("UsrOrder", Whereabouts([Found(ORDER, entry, [], [], [Referrer(VIEW, "sql", "text")])], [], [], {}), PLACES, 0, 0, default_call, incomplete=True)
+    assert "  used by: not found in what could be read" in partial_uncertain and "  mentioned by, uncertain: UsrView (sql, UsrFar, text)" in partial_uncertain and "nothing" not in "\n".join(partial_uncertain), partial_uncertain
+    lk = lookups(Lookups([Lookup(ObjectFact(ORDER, "BaseLookup", "Order", ""), False, [], "1", [], 3, 12),
+                          Lookup(ObjectFact(NodeId("UsrPkg", "Schemas", "UsrKind"), "BaseLookup", "Kind", ""), False, [], "0", [], 2, 0)], [], {}), PLACES, 0, 0, default_call)
+    assert lk[1].endswith("bindings: none  used by 3, mentioned by 12") and lk[2].endswith("bindings: none  used by 2") and "mentioned by" not in lk[2], lk
+    try:
+        whereabouts("UsrOrder", Whereabouts([Found(ORDER, entry | {"refs": ["UsrA"], "reasons": {}}, [], [], [])], [], [], {}), PLACES, 0, 0, default_call)
+        raise AssertionError("missing reason must raise KeyError")
+    except KeyError:
+        pass
 
 
 def test_call_is_required_in_index_words():

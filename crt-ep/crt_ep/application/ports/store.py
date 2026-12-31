@@ -30,6 +30,7 @@ class Entry(TypedDict, total=False):
     parent: str | None
     files: Stats
     refs: list[str]
+    reasons: dict[str, str]
     deps: list[dict]
     deps_error: str
     columns: dict[str, str | None] | list[str]  # the captions of an object; the names of a binding
@@ -139,6 +140,7 @@ class Dependent(NamedTuple):
 class Referrer(NamedTuple):
     node: NodeId
     kind: str
+    reason: str
 
 
 class ItemFiles(NamedTuple):
@@ -171,8 +173,8 @@ class Facts(Protocol):
 
     def referrers(self, of: NodeId) -> list[Referrer]: ...
 
-    def referrer_counts(self) -> dict[str, int]:
-        """By the name they use, as names are compared. An item that spells one in two ways counts once."""
+    def referrer_counts(self) -> dict[str, tuple[int, int]]:
+        """By the name they use, as names are compared: `(confirmed, uncertain)`. An item that spells one in two ways counts once, by its surest reason."""
         ...
 
     def unreadable(self) -> dict[NodeId, str]:

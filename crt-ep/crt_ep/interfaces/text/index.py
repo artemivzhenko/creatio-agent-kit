@@ -11,7 +11,7 @@ from crt_ep.application.index.queries import Found, Hits, Lookup, Lookups, Where
 from crt_ep.application.ports.files import Stats
 from crt_ep.application.ports.store import Entry, Statistics
 from crt_ep.domain.schema.identity import NodeId, key_of
-from crt_ep.domain.schema.references import SchemaEdge
+from crt_ep.domain.schema.references import SchemaEdge, is_confirmed
 from crt_ep.interfaces.text import DEFAULT_LIMIT, Call
 from crt_ep.shared.errors import QueryError
 
@@ -126,9 +126,18 @@ def _found(found: Found, places: Places, is_partial: bool, limit: int, offset: i
     out += ["  files:", *_file_lines(place.folder, entry["files"])]
     out += _listed("  depends on: ", [edge_line(SchemaEdge.from_dict(edge)) for edge in entry.get("deps", [])], "; ", limit, offset, call)
     out += _listed("  dependents: ", sorted(f"{user.kind} {key_of(user.node)}{elsewhere(user.node)} ({user.edge.via})" for user in found.dependents), "; ", limit, offset, call)
-    out += _listed("  refers to: ", entry.get("refs", []), ", ", limit, offset, call)
-    users = _listed("  used by: ", [f"{user.node.name} ({user.kind}{elsewhere(user.node)})" for user in found.referrers], ", ", limit, offset, call)
-    return out + (users or ["  used by: not found in what could be read" if is_partial else "  used by: nothing in the workspace"])
+    refs, reasons = entry.get("refs", []), entry.get("reasons", {})
+    out += _listed("  refers to: ", [f"{ref} ({reasons[ref]})" for ref in refs if is_confirmed(reasons[ref])], ", ", limit, offset, call)
+    out += _listed("  mentions, uncertain: ", [f"{ref} ({reasons[ref]})" for ref in refs if not is_confirmed(reasons[ref])], ", ", limit, offset, call)
+    users = _listed("  used by: ", [f"{user.node.name} ({user.kind}{elsewhere(user.node)}, {user.reason})" for user in found.referrers if is_confirmed(user.reason)], ", ", limit, offset, call)
+    mentions = _listed("  mentioned by, uncertain: ", [f"{user.node.name} ({user.kind}{elsewhere(user.node)}, {user.reason})" for user in found.referrers if not is_confirmed(user.reason)], ", ", limit, offset, call)
+    if users:
+        return out + users + mentions
+    if is_partial:
+        return out + ["  used by: not found in what could be read", *mentions]
+    if mentions:
+        return out + ["  used by: nothing confirmed", *mentions]
+    return out + ["  used by: nothing in the workspace"]
 
 
 def _file_lines(folder: str, files: Stats) -> list[str]:
@@ -156,8 +165,10 @@ def lookups(said: Lookups, places: Places, limit: int, offset: int, call: Call) 
 
 def _lookup(found: Lookup, places: Places) -> str:
     bindings = ", ".join(f"{key_of(binding.node)} ({binding.rows} rows)" for binding in found.bindings) or "none"
+    mentioned = f", mentioned by {found.mentioned}" if found.mentioned else ""
     return (f"  {found.fact.node.name:<34} {found.fact.caption!r:<30} {places[found.fact.node.package].name:<16} {'replacing' if found.replacing else 'parent'} "
-            + " -> ".join([*found.chain, "BaseLookup"]) + (f"  {found.own_columns} own columns" if found.own_columns else "") + f"  bindings: {bindings}  used by {found.users}")
+            + " -> ".join([*found.chain, "BaseLookup"]) + (f"  {found.own_columns} own columns" if found.own_columns else "")
+            + f"  bindings: {bindings}  used by {found.users}{mentioned}")
 
 
 def hits(pattern: str, said: Hits, places: Places, kind: str, limit: int, call: Call, incomplete: bool = False) -> list[str]:

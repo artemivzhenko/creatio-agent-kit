@@ -29,12 +29,12 @@ BROKEN, ORDER, STATES = NodeId("UsrPkg", "Schemas", "UsrBroken"), NodeId("UsrPkg
 SCRIPT = NodeId("UsrPkg", "SqlScripts", "UsrOrder")
 HEAD = {"format": 9, "package": "UsrPkg", "version": "1.0", "depends_on": ["UsrBase"], "culture": "en-US", "cultures": {"en-US": 2}, "built": "2026-12-27T00:00:00"}
 ENTRIES = {
-    BROKEN: {"kind": "?", "caption": "", "summary": "", "parent": None, "files": {"Schemas/UsrBroken/metadata.json": [1, 2]}, "refs": [], "error": "ValueError: x"},
+    BROKEN: {"kind": "?", "caption": "", "summary": "", "parent": None, "files": {"Schemas/UsrBroken/metadata.json": [1, 2]}, "refs": [], "reasons": {}, "error": "ValueError: x"},
     ORDER: {"kind": "object", "caption": "Order", "summary": "2 columns", "parent": "BaseEntity", "files": {"Schemas/UsrOrder/metadata.json": [10, 20]},
-            "refs": ["UsrStatus"], "deps": [{"kind": "object", "name": "UsrStatus", "via": "lookup", "ref": "uid", "uid": "u2", "detail": ["UsrState"]}],
+            "refs": ["UsrStatus"], "reasons": {"UsrStatus": "metadata"}, "deps": [{"kind": "object", "name": "UsrStatus", "via": "lookup", "ref": "uid", "uid": "u2", "detail": ["UsrState"]}],
             "columns": {"UsrState": "State", "UsrNote": None}, "uid": "u1", "made_from": {"files": {"packages/UsrPkg/Schemas/UsrStatus/metadata.json": [1, 2], "packages/none": None}, "owned": ["UsrOrder.Entity"]}},
-    STATES: {"schema": "UsrStatus", "columns": ["Name"], "rows": 1, "keys": [{"value": "new", "caption": "New"}], "files": {"Data/UsrStates/data.json": [3, 4]}, "refs": [], "deps": []}}
-SQL = {"kind": "sql", "caption": "", "summary": "postgresql", "parent": None, "files": {"SqlScripts/UsrOrder/UsrOrder.sql": [5, 6]}, "refs": ["UsrStatus"],
+    STATES: {"schema": "UsrStatus", "columns": ["Name"], "rows": 1, "keys": [{"value": "new", "caption": "New"}], "files": {"Data/UsrStates/data.json": [3, 4]}, "refs": [], "reasons": {}, "deps": []}}
+SQL = {"kind": "sql", "caption": "", "summary": "postgresql", "parent": None, "files": {"SqlScripts/UsrOrder/UsrOrder.sql": [5, 6]}, "refs": ["UsrStatus"], "reasons": {"UsrStatus": "text"},
        "deps": [{"kind": "object", "name": "UsrStatus", "via": "table", "ref": "text", "uid": "u2"}]}
 
 
@@ -78,17 +78,23 @@ def test_a_package_comes_back_as_it_was_saved():
             assert found.files("UsrPkg") == {node: entry["files"] for node, entry in ENTRIES.items()}
         assert rows(path, "select name, version, depends_on, culture, cultures, refreshed_at, unreadable from packages") == [
             ("UsrPkg", "1.0", '["UsrBase"]', "en-US", '{"en-US": 2}', "2026-12-27T00:00:00", 1)]
-        assert rows(path, "select json_extract(head, '$.store') from packages") == [("11",)]
+        assert rows(path, "select json_extract(head, '$.store') from packages") == [("12",)]
         assert [(name, in_entry, made_from and json.loads(made_from)) for name, in_entry, made_from in rows(path, "select name, entry like '%made_from%', made_from from nodes order by rowid")] == [
             ("UsrBroken", 0, None), ("UsrOrder", 0, ENTRIES[ORDER]["made_from"]), ("Data/UsrStates", 0, None)]  # what is in it is not for the store to know
         assert rows(path, "select name, kind, parent, uid from nodes order by rowid") == [("UsrBroken", "?", None, None), ("UsrOrder", "object", "BaseEntity", "u1"), ("Data/UsrStates", "data", "UsrStatus", None)]
         assert rows(path, "select node, to_name, to_uid, via, detail from edges") == [("UsrOrder", "UsrStatus", "u2", "lookup", '["UsrState"]')]
-        assert rows(path, "select node, to_name from refs order by node") == [("Data/UsrStates", "UsrStatus"), ("UsrOrder", "UsrStatus")]  # a binding refers to its object
+        assert rows(path, "select node, to_name, reason from refs order by node") == [("Data/UsrStates", "UsrStatus", "metadata"), ("UsrOrder", "UsrStatus", "metadata")]  # a binding refers to its object
         assert rows(path, "select node, kind, key, text from captions") == [("UsrOrder", "object", "", "Order"), ("UsrOrder", "column", "UsrState", "State"),
                                                                              ("UsrOrder", "column", "UsrNote", ""), ("Data/UsrStates", "lookup", "new", "New")]
         with opened(path) as found:
             found.save("UsrPkg", HEAD, {})
         assert [rows(path, f"select count(*) from {table}") for table in ("nodes", "files", "edges", "refs", "captions")] == [[(0,)]] * 5
+        with opened(path) as found:
+            try:
+                found.save("UsrPkg", HEAD, {ORDER: ENTRIES[ORDER] | {"reasons": {}}})
+                raise AssertionError("missing reason must raise KeyError")
+            except KeyError:
+                pass
 
 
 def test_the_columns_of_an_item():
@@ -107,7 +113,7 @@ def test_a_schema_and_a_script_of_one_name():
             assert [(node, entry["kind"]) for node, entry in found.named("UsrOrder")] == [(ORDER, "object"), (SCRIPT, "sql")]
             status = NodeId("", "Schemas", "UsrStatus")
             assert [(user.node, user.kind, user.edge.via) for user in found.dependents(status)] == [(ORDER, "object", "lookup"), (SCRIPT, "sql", "table")]
-            assert found.referrers(status) == [Referrer(ORDER, "object"), Referrer(SCRIPT, "sql"), Referrer(STATES, "data")] and found.referrer_counts() == {"usrstatus": 3}
+            assert found.referrers(status) == [Referrer(ORDER, "object", "metadata"), Referrer(SCRIPT, "sql", "text"), Referrer(STATES, "data", "metadata")] and found.referrer_counts() == {"usrstatus": (2, 1)}
             assert [item.node for item in found.files_of()] == [BROKEN, ORDER, SCRIPT, STATES]
         assert all(rows(path, f"select distinct collection from {table} where {name} = 'UsrOrder' order by 1") == [("Schemas",), ("SqlScripts",)]
                    for table, name in (("nodes", "name"), ("files", "node"), ("edges", "node"), ("refs", "node")))
@@ -227,12 +233,12 @@ def test_an_older_store_and_no_store():
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / "none.sqlite"
         with opened(path) as found:
-            assert (found.formats(), found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ((None, "11"), {}, {}, None) and not path.exists()
+            assert (found.formats(), found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ((None, "12"), {}, {}, None) and not path.exists()
         path = stored(temp)
         with opened(path) as found:
-            assert found.formats() == ("11", "11") and found.reset == ""
+            assert found.formats() == ("12", "12") and found.reset == ""
         connection = sqlite3.connect(path)
-        connection.execute("update packages set head = replace(head, '\"store\": \"11\"', '\"store\": \"3\"')")
+        connection.execute("update packages set head = replace(head, '\"store\": \"12\"', '\"store\": \"3\"')")
         connection.commit()
         connection.close()
         with opened(path) as found:
@@ -311,6 +317,24 @@ def store_of_format_8(path, number="8"):
         found.save_site("dev", "2026-12-01T00:00:00Z", [], [SiteSchema("UsrFar", "aa", "object", "UsrFarPkg", None)])
 
 
+def store_of_format_11(path, number="11"):
+    """Format 11: `refs` had no `reason` column."""
+    connection = sqlite3.connect(path)
+    with connection:
+        before = [statement.replace("to_key text, reason text", "to_key text") for statement in tables.DDL]
+        assert before != list(tables.DDL)
+        for statement in (*before, tables.CAPTIONS_FTS if store.FTS5 else tables.CAPTIONS_PLAIN, f"pragma user_version = {number}",
+                          f"insert into meta values ('format', '{number}'), ('platform_version', '8.3.2')",
+                          "insert into platform_captions values ('CrtBase', 'UsrBase', 'Caption', 'en-US', 'Base')",
+                          "insert into site_schemas values ('dev', '2026-12-01T00:00:00Z', 'UsrFar', 'aa', 'object', 'UsrFarPkg', null)"):
+            connection.execute(statement)
+        for package, name in (("UsrPkg", "UsrOrder"), ("UsrGone", "UsrOld")):
+            connection.execute("insert into packages (name, head) values (?, ?)", (package, json.dumps({"format": 9, "store": number})))
+            connection.execute("insert into nodes (package, collection, name, kind, entry) values (?, 'Schemas', ?, 'object', '{}')", (package, name))
+            connection.execute("insert into refs values (?, 'Schemas', ?, 'UsrStatus', 'usrstatus')", (package, name))
+    connection.close()
+
+
 def everything(path, without=()):
     """The shape of a store and its rows, but for what the passes brought and the number a program writes for people. `without`: these indexes."""
     connection = sqlite3.connect(path)
@@ -322,7 +346,7 @@ def everything(path, without=()):
 
 
 def test_an_older_store_becomes_a_new_one():
-    for number, make in (("4", old_store), ("5", store_of_format_5), ("6", lambda path: store_of_format_7(path, "6")), ("7", store_of_format_7), ("8", store_of_format_8), ("9", lambda path: store_of_format_8(path, "9"))):
+    for number, make in (("4", old_store), ("5", store_of_format_5), ("6", lambda path: store_of_format_7(path, "6")), ("7", store_of_format_7), ("8", store_of_format_8), ("9", lambda path: store_of_format_8(path, "9")), ("11", store_of_format_11)):
         an_older_store_becomes_a_new_one(number, make)
 
 
@@ -332,9 +356,9 @@ def an_older_store_becomes_a_new_one(number, make):
         make(path)
         for at in (path, new):
             with opened(at) as found:
-                assert found.head("UsrPkg") == {} and found.formats() == ((number if at == path else None), "11")
+                assert found.head("UsrPkg") == {} and found.formats() == ((number if at == path else None), "12")
                 found.save("UsrPkg", HEAD, ENTRIES | {SCRIPT: SQL})
-                assert found.entries("UsrPkg") == ENTRIES | {SCRIPT: SQL} and found.formats() == ("11", "11")
+                assert found.entries("UsrPkg") == ENTRIES | {SCRIPT: SQL} and found.formats() == ("12", "12")
         assert everything(path) == everything(new)  # the columns, every index, the rows: the package that is gone is gone here too
         with opened(path) as found:  # the disk could not give these back
             assert found.platform() == ({"platform_version": "8.3.2"}, 1) and found.platform_caption("UsrBase", "Caption", "en-US") == "Base" and [hit.schema.package for hit in found.on_sites("UsrFar")] == ["UsrFarPkg"]
@@ -424,7 +448,7 @@ def test_a_store_that_is_locked_or_empty_is_not_thrown_away():
         empty = Path(temp) / "empty.sqlite"
         empty.write_bytes(b"")
         with opened(empty) as found:
-            assert found.head("UsrPkg") == {} and found.formats() == (None, "11") and found.reset == "" and empty.is_file()
+            assert found.head("UsrPkg") == {} and found.formats() == (None, "12") and found.reset == "" and empty.is_file()
             with found.reading():
                 assert found.head("UsrPkg") == {}  # no tables yet: that is an answer
 
@@ -549,7 +573,7 @@ def test_the_facts():
         path = stored(temp)
         with opened(path) as made:
             made.save("UsrNext", HEAD, {layer: ENTRIES[ORDER] | {"summary": "", "caption": None, "files": {"Schemas/UsrOrder/metadata.json": [1, 1], "Resources/UsrOrder.Entity/resource.en-US.xml": [1, 1]}},
-                                        code: {"kind": "csharp", "caption": "", "summary": "", "parent": None, "files": {code.name: [1, 1]}, "refs": ["UsrOrder"]}})
+                                        code: {"kind": "csharp", "caption": "", "summary": "", "parent": None, "files": {code.name: [1, 1]}, "refs": ["UsrOrder"], "reasons": {"UsrOrder": "literal"}}})
             made.save("UsrFar", HEAD, {NodeId("UsrFar", "Schemas", "UsrOrder"): ENTRIES[ORDER]})
         with opened(path, "UsrPkg", "UsrNext") as found:
             assert [node for node, _ in found.named("usrorder")] == [ORDER, code, layer] and dict(found.named("UsrNone")).keys() == {code} and found.named("usrorder")[0][1] | {"made_from": ENTRIES[ORDER]["made_from"]} == ENTRIES[ORDER] and "made_from" not in found.named("usrorder")[0][1]
@@ -557,8 +581,8 @@ def test_the_facts():
             status = NodeId("UsrPkg", "Schemas", "UsrStatus")
             assert found.bindings() == found.bindings(status) == [Binding(STATES, "UsrStatus", 1)] and found.bindings(ORDER) == []
             assert found.dependents(status) == found.dependents(NodeId("", "Schemas", "USRSTATUS")) == [Dependent(ORDER, "object", edge), Dependent(layer, "object", edge)]
-            assert found.referrers(status) == [Referrer(ORDER, "object"), Referrer(STATES, "data"), Referrer(layer, "object")] and found.referrers(ORDER) == [Referrer(code, "csharp")]
-            assert found.referrer_counts() == {"usrstatus": 3, "usrorder": 1} and found.unreadable() == {BROKEN: "?"}
+            assert found.referrers(status) == [Referrer(ORDER, "object", "metadata"), Referrer(STATES, "data", "metadata"), Referrer(layer, "object", "metadata")] and found.referrers(ORDER) == [Referrer(code, "csharp", "literal")]
+            assert found.referrer_counts() == {"usrstatus": (3, 0), "usrorder": (0, 1)} and found.unreadable() == {BROKEN: "?"}
             assert found.files_of("csharp") == [ItemFiles(code, "csharp", [code.name])]
             assert [(node, len(paths)) for node, _, paths in found.files_of()] == [(BROKEN, 1), (ORDER, 1), (STATES, 1), (code, 1), (layer, 2)]
         with opened(path, "UsrNext", "UsrPkg") as found:
@@ -572,8 +596,9 @@ def test_a_name_is_one_whatever_its_spelling():
     for name, other, upper in (("UsrStatus", "usrstatus", "USRSTATUS"), ("\u0423\u0441\u0440\u0412\u0438\u0434", "\u0443\u0441\u0440\u0432\u0438\u0434", "\u0423\u0421\u0420\u0412\u0418\u0414")):
         status, script, first, second = NodeId("UsrPkg", "Schemas", name), NodeId("UsrPkg", "SqlScripts", other), NodeId("UsrPkg", "Data", "UsrRows"), NodeId("UsrPkg", "Data", "usrrows")
         edge = {"kind": "object", "name": other, "via": "lookup", "ref": "uid", "uid": "u2"}
-        entries = {status: ENTRIES[ORDER] | {"refs": [], "deps": [], "files": {"Schemas/a.json": [1, 1]}}, script: SQL | {"refs": [], "deps": []}, ORDER: ENTRIES[ORDER] | {"refs": sorted((name, other)), "deps": [edge]},
-                   first: ENTRIES[STATES] | {"schema": other, "refs": [name], "files": {"Data/a.json": [1, 1]}}, second: ENTRIES[STATES] | {"schema": name, "files": {"Data/b.json": [1, 1]}},
+        entries = {status: ENTRIES[ORDER] | {"refs": [], "reasons": {}, "deps": [], "files": {"Schemas/a.json": [1, 1]}}, script: SQL | {"refs": [], "reasons": {}, "deps": []},
+                   ORDER: ENTRIES[ORDER] | {"refs": sorted((name, other)), "reasons": {name: "uid", other: "text"}, "deps": [edge]},
+                   first: ENTRIES[STATES] | {"schema": other, "refs": [name], "reasons": {name: "literal"}, "files": {"Data/a.json": [1, 1]}}, second: ENTRIES[STATES] | {"schema": name, "files": {"Data/b.json": [1, 1]}},
                    STATES: ENTRIES[STATES] | {"schema": None}}
         with tempfile.TemporaryDirectory() as temp, opened(stored(temp, entries=entries)) as found:
             for asked in (name, other, upper):
@@ -581,8 +606,8 @@ def test_a_name_is_one_whatever_its_spelling():
                 assert [item for item, _ in found.named(asked)] == sorted((status, script), key=lambda item: item.name), asked
                 assert [binding.node for binding in found.bindings(node)] == [first, second] and [binding.schema for binding in found.bindings(node)] == [other, name], asked
                 assert [(user.node, user.edge.to_name) for user in found.dependents(node)] == [(ORDER, other)], asked
-                assert found.referrers(node) == [Referrer(ORDER, "object"), Referrer(first, "data"), Referrer(second, "data")], asked
-            assert found.referrer_counts() == {other: 3} and len(rows(found.path, "select * from refs")) == 5  # the rows keep both spellings
+                assert found.referrers(node) == [Referrer(ORDER, "object", "uid"), Referrer(first, "data", "metadata"), Referrer(second, "data", "metadata")], asked
+            assert found.referrer_counts() == {other: (3, 0)} and len(rows(found.path, "select * from refs")) == 5  # the rows keep both spellings
             found.save_platform({}, [("CrtBase", name, "Caption", "en-US", "Kind")])
             found.save_site("dev", "2026-12-27T00:00:00Z", [], [SiteSchema(name, "aa", "object", "UsrFarPkg", None)])
             assert all(found.platform_caption(asked, "Caption", "en-US") == "Kind" and [hit.schema.name for hit in found.on_sites(asked)] == [name] for asked in (name, other, upper))
@@ -628,7 +653,7 @@ def test_what_a_site_brought():
 def test_the_size_of_a_store():
     with tempfile.TemporaryDirectory() as temp, opened(stored(temp)) as found:
         size = found.statistics()
-        assert (size.format, size.own_format, size.fts5, size.platform, size.packages) == ("11", "11", store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
+        assert (size.format, size.own_format, size.fts5, size.platform, size.packages) == ("12", "12", store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
         assert size.kilobytes > 1 and size.rows == {"packages": 1, "nodes": 3, "files": 3, "edges": 1, "refs": 2, "captions": 4, "platform_captions": 0, "site_columns": 0, "site_schemas": 0}
 
 

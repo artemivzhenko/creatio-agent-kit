@@ -340,7 +340,15 @@ def test_index_actions_in_both_doors():
                 answered = in_context_server(INDEX, name, given)
                 assert printed == answered and not printed[1] and printed[0].startswith(f"<{name}>"), (name, printed, answered)
         # Hints come from the door's `call`: CLI produces a runnable CLI command, MCP a runnable tool call.
+        assert "uncertain" in INDEX["find"].description and "read the source" in INDEX["find"].description
         (ws / "packages/UsrPkg/Files/cs").mkdir(parents=True, exist_ok=True)
+        (ws / "packages/UsrPkg/Files/cs/UsrNote.cs").write_text('namespace Usr { public class UsrNote { string a = "UsrOrder"; string b = "UsrOrderStatus"; } }\n', encoding="utf-8")
+        cli_find, cli_err = in_context_cli("index", INDEX, "find", {"path": str(ws), "schema": "UsrOrder"})
+        mcp_find, mcp_err = in_context_server(INDEX, "find", {"path": str(ws), "schema": "UsrOrder"})
+        assert not cli_err and not mcp_err and cli_find == mcp_find and "  used by: " in cli_find and "  mentioned by, uncertain: Files/cs/UsrNote.cs (csharp, literal)" in cli_find, cli_find
+        cli_lk, cli_err = in_context_cli("index", INDEX, "lookups", {"path": str(ws)})
+        mcp_lk, mcp_err = in_context_server(INDEX, "lookups", {"path": str(ws)})
+        assert not cli_err and not mcp_err and cli_lk == mcp_lk and "used by 1, mentioned by 1" in cli_lk, cli_lk
         (ws / "packages/UsrPkg/Files/cs/UsrBroken.cs").write_bytes(b"\x98\xff")
         cli_out, failed = in_context_cli("index", INDEX, "find", {"path": str(ws), "schema": "UsrOrder", "limit": 1})
         assert not failed and "next: --offset 1; add --limit 0 for all" in cli_out, cli_out
