@@ -38,6 +38,12 @@ def culture_of(settings: dict) -> str | None:
     return value if is_text(value) and value else None
 
 
+def prefixes_of(settings: dict) -> set[str]:
+    """Those of the names of the workspace, when the project says them; anything but a list of texts counts as not given."""
+    value = settings.get("prefixes")
+    return set(value) if isinstance(value, list) and all(is_text(prefix) and prefix for prefix in value) else set()
+
+
 def installation_of(settings: dict, folder: Path) -> Path | None:
     """`paths.platform`, from the folder of the project."""
     paths = settings.get("paths")

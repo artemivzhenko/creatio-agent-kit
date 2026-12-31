@@ -45,7 +45,7 @@ class SiteBeyond:
                 only_there.append(SiteSchema(name, uid, MANAGER_KINDS.get(row["manager"], row["manager"]), row["package"], row["caption"] or None))
             elif (known := here[folded(name)] - {""}) and uid not in known:
                 clashes.append((name, uid, ", ".join(sorted(known))))
-        return Beyond(columns, only_there, clashes)
+        return Beyond(columns, only_there, sorted(clashes))
 
 
 def _owners(rows: list[dict]) -> dict[tuple[str, str], tuple[str, str | None]]:
@@ -58,7 +58,7 @@ def _owners(rows: list[dict]) -> dict[tuple[str, str], tuple[str, str | None]]:
 
     for row in sorted(rows, key=lambda r: (str(r["replacing"]).lower() == "true", -int(r["depth"] or 0), r["package"])):
         owners.setdefault(key(row), (row["package"], None))
-    for row in sorted(rows, key=lambda r: int(r["depth"] or 0)):
+    for row in sorted(rows, key=lambda r: (int(r["depth"] or 0), r["package"], r.get("caption") or "")):
         if row.get("caption") and owners[key(row)][1] is None:
             owners[key(row)] = (owners[key(row)][0], row["caption"])
     return owners

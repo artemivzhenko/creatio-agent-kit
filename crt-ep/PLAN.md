@@ -199,7 +199,7 @@ Creatio's data types and identifiers, and those go to `domain/schema`. Three imp
   columns, the cache of a copied workspace) come along with their tests.
 - The answers of the current tree on the fixtures and on the synthetic legacy project are saved as the reference.
 - The bridge returns the inputs from the first day, although nothing uses them before step 5. Its completeness test is part of this step.
-- The new index writes a store file of its own. Two trees that write one file with two formats would rebuild it for each other for ever.
+- The new index writes a store file of its own, and each format of it one more, with the number in its name. Two programs that write one file with two formats would rebuild it for each other for ever. The file of an older format stays until somebody deletes it.
 - The baseline of the measurements is taken here, on a committed revision and on mains power.
 
 - **The first shadow run**: both indexes read the real local workspaces, read-only. At this point every difference is a defect of the copy.
@@ -243,9 +243,9 @@ In this order:
    arrives in an existing file or moves to another one is seen. No package tells another one anything.
 3. Each entry records what it was computed from: files, what was not there, lists, look-ups with their results **and their misses**. It is computed again when any of these changed. An entry is made from the disk and never from another entry, so
    one round is all. The culture is that of the whole package and is in its head. The head also keeps the digest of the look at the disk that all its items are in line with; what a head promises stands above `Head` in `application/ports/store.py`.
-   A package that is no longer there loses its rows in a call for the workspace, never in one for a package, and only "not found" says that it is not there. Three limits: a package that comes back, and is saved by another process, between
-   the last look of such a call and its delete loses its rows, and the next call builds it again; and two processes over one store have to have the same access to the disk, or each makes anew what the other made from what it alone can see; and
-   what an item is made from is known by the look and not by the reading, so a file that is swapped between the two, while its package is closed, and put back with its old time is not noticed.
+   A package that is no longer there loses its rows in a call for the workspace, never in one for a package, and only "not found" says that it is not there. Three limits. A package that comes back, and is saved by another process, between
+   the last look of such a call and its delete loses its rows, and the next call builds it again. Two processes over one store have to have the same access to the disk, or each makes anew what the other made from what it alone can see. What an item
+   is made from is known by the look and not by the reading, so a file that is swapped between the two, while its package is closed, and put back with its old time is not noticed.
 4. An answer that skipped something unreadable says so. This one is also fixed in the current tree. An answer built from other answers inherits
    their gaps, but only those that could change **this** answer: an unreadable page does not make "which processes write this column" partial, an
    unreadable process does. What could not even be recognised counts for every question. An item that is read but for one of its files (`unread`) or its edges
@@ -261,8 +261,8 @@ In this order:
 Decided by the owner on 2026-12-31, at checkpoint D. In this order:
 
 1. The answers that checkpoint D found wrong or silent. A question about one package looks at the whole workspace.
-2. The store: an index by package, one order of the answers.
-3. **Versions.** One number for the layout of the store and the meaning of the extractors: with another one the store is made anew, about nine seconds once after an update of the kit. The registry of kinds, the platform,
+2. The store: one statement for all the packages that go, one order of the answers (done, S72-T09). An index by package over the edges won some milliseconds of 16 s on the largest local workspace, and is left out.
+3. **Versions.** One number for the layout of the store and the meaning of the extractors, in the name of the store file and nowhere else (done, S72-T09): with another one the store is made anew, about nine seconds once after an update of the kit. The registry of kinds, the platform,
    the culture and the table of names are inputs and stand in the head of a package. A test fails when the source of the extractors changed and nobody looked at the number.
 4. A workspace of 25,000 files is measured, and the point where a full rebuild is cheaper. No threshold enters the code before that.
 

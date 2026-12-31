@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -33,6 +34,7 @@ from crt_ep.application.index import coordinator  # noqa: E402
 from crt_ep.application.ports.site import SiteSchema  # noqa: E402
 from crt_ep.infrastructure.files import workspace as disk  # noqa: E402
 from crt_ep.infrastructure.files.workspace import Workspace  # noqa: E402
+from crt_ep.infrastructure.index import store  # noqa: E402
 from crt_ep.infrastructure.index.store import STORE_FORMAT, SqliteStore  # noqa: E402
 from crt_ep.infrastructure.legacy import kinds  # noqa: E402
 from crt_ep.interfaces import index as door  # noqa: E402
@@ -761,7 +763,7 @@ def test_a_descriptor_of_a_package_that_cannot_be_read_is_said_until_it_can():
 
 def test_what_a_descriptor_says_of_the_wrong_kind_is_an_error_of_its_package():
     """The others are answered; `index` makes them, and then says which file it is."""
-    for says in ('{"DependsOn": [null]}', '{"PackageVersion": {}}', '{"DependsOn": [{"Name": 7}]}', '{"Name": null}', '{"DependsOn": 7}', "[]", None,
+    for says in ('{"DependsOn": [null]}', '{"PackageVersion": {}}', '{"DependsOn": [{"Name": 7}]}', '{"Name": null}', '{"DependsOn": 7}', "[]", None, "[" * 200_000 + "]" * 200_000,
                  '{"DependsOn": [{"Name": 0}]}', '{"DependsOn": [{"UId": false}]}', '{"DependsOn": false}', '{"DependsOn": {}}',  # what the model would fill in
                  r'{"PackageVersion": "\ud800"}', r'{"Name": "\ud800"}', r'{"DependsOn": [{"Name": "\ud800"}]}'):  # and a text that is none in UTF-8
         with two_packages() as (ws, base, other):
@@ -779,7 +781,7 @@ def test_what_a_descriptor_says_of_the_wrong_kind_is_an_error_of_its_package():
             assert entry(ws, "Files/cs/UsrFar.cs", "UsrNext") and head(ws, "UsrBase")["depends_on"] == ["UsrNext"], says
             put(other / "Files/cs/UsrFar.cs", "class UsrFar { int edited; }")
             first, second, *_ = door.find_schema(ws, "UsrFar").splitlines()
-            assert first.startswith(UNSEEN.format("UsrBase", "packages/UsrBase/descriptor.json: ")[:-1]) and second.startswith("Files/cs/UsrFar.cs"), (says, first)
+            assert first.startswith(UNSEEN.split("{}.")[0].format("UsrBase") + "packages/UsrBase/descriptor.json: ") and second.startswith("Files/cs/UsrFar.cs"), (says, first)
             put(base / "descriptor.json", whole)
             call(ws)
             is_as_new(ws)
@@ -976,6 +978,42 @@ def test_index_does_not_call_up_to_date_what_it_could_not_check():
         assert "up to date" in door.index_workspace(base) and entry(ws, "Files/cs/UsrCaller.cs")["refs"] == ["Files/cs/UsrProvider.cs"]
 
 
+def test_a_program_of_another_format_has_a_store_of_its_own():
+    """A copy of the program with the next number runs around every writing of ours: while a package is saved that changed, and while one is confirmed or forgotten. Neither sees what the other wrote."""
+    with two_packages() as (ws, base, other), tempfile.TemporaryDirectory() as temp:
+        W.create_object(base, "UsrOrder", "Order")
+        put(other / "Files/cs/UsrReader.cs", "class UsrReader { UsrOrder o; }")
+        put(W.create_package(ws, "UsrThird") / "Files/cs/UsrFar.cs", "class UsrFar { }")
+        call(ws)
+        shutil.copytree(disk.__file__.partition("infrastructure")[0], Path(temp) / "crt_ep")
+        tables, theirs = Path(temp) / "crt_ep/infrastructure/index/tables.py", reach.store_path(ws).with_name(f"crt-ep-{int(STORE_FORMAT) + 1}.sqlite")
+        W.write_text_raw(tables, W.read_text_raw(tables).replace(f'STORE_FORMAT = "{STORE_FORMAT}"', f'STORE_FORMAT = "{int(STORE_FORMAT) + 1}"'))
+        runs, connect = [], store.connect
+
+        def they() -> None:
+            environment = os.environ | {"PYTHONPATH": os.pathsep.join([temp, str(reach.TOOLS)])}
+            runs.append(subprocess.run([sys.executable, "-c", "import sys; from crt_ep.interfaces.index import index_workspace; print(index_workspace(sys.argv[1]))", str(other)], cwd=temp, env=environment, capture_output=True, text=True, check=True).stdout)
+
+        def between(path, write=True):
+            if not write:
+                return connect(path, write=False)
+            they()
+            connection = connect(path)
+            they()
+            return connection
+
+        for change in (lambda: put(other / "Files/cs/UsrReader.cs", "class UsrReader { UsrOrder o; }\n"), lambda: put(ws / "packages/UsrThird/note.txt", "x"), lambda: shutil.rmtree(ws / "packages/UsrThird")):
+            for ask in (door.find_schema, door.index_workspace):
+                change() if ask is door.find_schema else put(base / "note.txt", str(len(runs)))
+                began = len(runs)
+                with patch.object(store, "connect", between):
+                    said = ask(ws, "UsrOrder") if ask is door.find_schema else ask(ws)
+                assert len(runs) > began and "stale" not in said and ("  used by: Files/cs/UsrReader.cs (csharp, UsrNext, type)" if ask is door.find_schema else "UsrBase: 1 schemas, 0 data bindings; up to date") in said, said
+            is_as_new(ws)
+        assert "+1 added" in runs[0] and all("up to date" in said or "~1 changed" in said for said in runs[1:]), runs
+        assert [name for (name,) in sqlite3.connect(theirs).execute("select name from packages")] == ["UsrNext"] and packages_in_store(ws) == {"UsrBase", "UsrNext"}
+
+
 def test_index_does_not_believe_a_head_that_could_not_be_taken_back():
     """The neighbour is closed and the store is locked, so the head says what the last whole look said."""
     with two_packages() as (ws, base, other):
@@ -1017,25 +1055,13 @@ def test_the_site_is_not_compared_with_a_workspace_that_was_not_seen_whole():
                 assert "UsrFar  " not in door.find_schema(base, "UsrFar") and "UsrGone  object  site: UsrNext (not in workspace)" in door.find_schema(base, "UsrGone"), what
 
 
-def test_a_new_format_says_which_packages_were_rebuilt():
-    with two_packages() as (ws, base, other):
-        for path, words in ((base, "UsrBase rebuilt, another package when it is asked for"), (ws, "every package rebuilt")):
-            call(ws)
-            connection = sqlite3.connect(reach.store_path(ws))
-            with connection:
-                connection.execute("pragma user_version = 13")
-            connection.close()
-            said = door.index_workspace(path).splitlines()
-            assert said[0].endswith(f": store format 13, this toolkit writes {STORE_FORMAT}; {words}"), said
-
-
 def test_a_neighbour_that_was_never_seen_is_said_in_words_that_are_true():
     with two_packages() as (ws, base, other):
         put(base / "Files/cs/UsrCaller.cs", "class UsrCaller { UsrTarget value; }")
         put(other / "Files/cs/UsrProvider.cs", "class UsrTarget { }")
         with shut(other):
             said = door.index_workspace(base).splitlines()
-        assert UNSEEN.format("UsrNext", "UsrNext is closed") in said and "cannot be looked at, so what it holds is missing, or as an earlier call saw it, and so are references to it" in UNSEEN and not any("last seen" in line for line in said), said
+        assert UNSEEN.format("UsrNext", "UsrNext is closed") in said and "is missing or as an earlier call saw it" in UNSEEN and not any("last seen" in line for line in said), said
 
 
 def test_an_item_made_from_a_file_of_a_closed_package_is_made_again():
@@ -1192,7 +1218,7 @@ def test_a_package_that_cannot_be_looked_at_did_not_go():
         with shut(other):
             for ask in (lambda: door.find_schema(ws, "UsrStatus"), lambda: door.lookups(ws)):
                 first, *answer = ask().splitlines()
-                assert first.startswith("(index stale: UsrNext cannot be looked at, ") and "UsrStatus" in "".join(answer), (first, answer)
+                assert first.startswith("(index stale: UsrNext cannot be looked at: ") and "UsrStatus" in "".join(answer), (first, answer)
             assert rows(ws)["nodes"] == wanted["nodes"]
         with patch.object(os.path, "isfile", lambda path: Path(path) != other / "descriptor.json" and is_file(path)):
             assert door.find_schema(ws, "UsrStatus").startswith("UsrStatus  object in UsrNext")

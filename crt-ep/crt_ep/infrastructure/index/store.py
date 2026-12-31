@@ -26,7 +26,9 @@ from crt_ep.domain.schema.references import CONFIRMED, REASONS, SchemaEdge
 from .tables import CAPTIONS_FTS, CAPTIONS_PLAIN, DDL, OF_ITEMS, OF_PACKAGES, OF_PASSES, STORE_FORMAT, columns_of, kind_of, node_of, rows_of
 
 INDEX_DIR = OWN_FOLDER
-STORE_NAME = "crt-ep.sqlite"  # not the name of the current tree: two trees that write one file would rebuild it for each other for ever
+# A program of another format has a file of its own, as the current tree has: two that write one file would rebuild it for each other for ever, and take rows from each other in the middle of a call.
+# shortcut: the file of an older format stays, for a program that still runs may be reading it; one file a format, and the whole folder can be deleted at any time.
+STORE_NAME = f"crt-ep-{STORE_FORMAT}.sqlite"
 LOG_NAME = "crt-ep-errors.log"
 WAIT = 5  # seconds for another process
 NODE = "n.package, n.collection, n.name"  # what `node_of` takes
@@ -80,19 +82,11 @@ def connect(path: Path, write: bool = True) -> sqlite3.Connection:
 
 
 def _make_tables(con: sqlite3.Connection) -> None:
-    """In one transaction, or another program finds a store without tables, or makes them again in the shape it knows. What shape they have stands in
-    `user_version`: a program of format 4 writes its number into `meta` whenever it opens a store, whatever is in it."""
+    """In one transaction, or another program finds a store with half of its tables."""
     with con:
         con.execute("begin immediate")
-        if con.execute("pragma user_version").fetchone() != (int(STORE_FORMAT),):  # `create .. if not exists` would keep the old shape
-            for table in OF_PACKAGES:
-                con.execute(f"drop table if exists {table}")
-            for (index,) in con.execute("select name from sqlite_master where type = 'index' and sql is not null").fetchall():
-                con.execute(f"drop index {index}")
-            con.execute(f"pragma user_version = {STORE_FORMAT}")
         for statement in DDL + ((CAPTIONS_FTS if FTS5 else CAPTIONS_PLAIN),):
             con.execute(statement)
-        con.execute("insert or replace into meta (key, value) values ('format', ?)", (STORE_FORMAT,))  # for a program of format 4: nobody here reads it
         con.execute("insert or ignore into meta (key, value) values ('fts5', ?)", ("1" if FTS5 else "0",))
 
 
@@ -179,8 +173,7 @@ class SqliteStore:
 
     def head(self, package: str) -> Head:
         found = self._ask_first("select head from packages where name = :p", p=package)
-        head = json.loads(found[0][0]) if found else {}
-        return head if head.pop("store", None) == STORE_FORMAT else {}
+        return json.loads(found[0][0]) if found else {}
 
     def files(self, package: str) -> dict[NodeId, Stats]:
         nodes: dict[tuple[str, str, str], Stats] = {node: {} for node in self._ask("select package, collection, name from nodes where package = :p order by rowid", p=package)}
@@ -206,7 +199,7 @@ class SqliteStore:
                 con.execute("insert or replace into packages values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             (package, None, head.get("version"), json.dumps(head.get("depends_on") or []), head.get("culture"),
                              json.dumps(head.get("cultures") or {}), head.get("built"), sum("error" in e for e in entries.values()),
-                             json.dumps({**head, "save": uuid.uuid4().hex, "store": STORE_FORMAT}, ensure_ascii=False)))
+                             json.dumps({**head, "save": uuid.uuid4().hex}, ensure_ascii=False)))
                 con.executemany("insert into nodes values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", nodes)
                 con.executemany("insert into files values (?, ?, ?, ?, ?, ?)", files)
                 con.executemany("insert into edges values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", edges)
@@ -231,14 +224,18 @@ class SqliteStore:
 
     def confirm(self, heads: dict[str, Head]) -> None:
         self._write_if_possible("update packages set head = ? where name = ? and json_extract(head, '$.save') = ?",
-                                [(json.dumps({**head, "store": STORE_FORMAT}, ensure_ascii=False), package, head["save"]) for package, head in heads.items()])
+                                [(json.dumps(head, ensure_ascii=False), package, head["save"]) for package, head in heads.items()])
 
     def packages(self) -> set[str]:
         return {name for (name,) in self._ask_first("select name from packages")}
 
     def forget(self, packages: set[str]) -> None:
-        gone = [(package,) for package in packages]
-        self._write_if_possible(*(part for table in OF_ITEMS for part in (f"delete from {table} where package = ?", gone)), "delete from packages where name = ?", gone)
+        """One statement a table for all of them: each one reads `edges` and `captions` whole."""
+        if not packages:
+            return
+        gone = [(json.dumps(sorted(packages)),)]
+        self._write_if_possible(*(part for table, column in (*((table, "package") for table in OF_ITEMS), ("packages", "name"))
+                                  for part in (f"delete from {table} where {column} in (select value from json_each(?))", gone)))
 
     def _write_if_possible(self, *statements: str | list[tuple]) -> None:
         """Statement and rows in turn, in one transaction. What a refusal leaves undone, the next call does."""
@@ -273,7 +270,8 @@ class SqliteStore:
 
     def dependents(self, of: NodeId) -> list[Dependent]:
         found = self._ranked(f"select {NODE}, n.kind, e.to_kind, e.to_name, e.to_uid, e.via, e.ref, e.detail from edges e "
-                             f"join nodes n on {ITEM.format('e')} where e.{{pkgs}} and e.to_key = :n", n=folded(key_of(of)))
+                             f"join nodes n on {ITEM.format('e')} where e.{{pkgs}} and e.to_key = :n "
+                             "order by n.kind = 'data', n.name, n.collection, e.via, e.ref, e.to_kind, e.to_name, e.to_uid, e.detail", n=folded(key_of(of)))
         return [Dependent(node_of(*node), kind, SchemaEdge(to_kind, name, uid, via, ref or "uid", tuple(json.loads(detail)) if detail else ()))
                 for *node, kind, to_kind, name, uid, via, ref, detail in found]
 
@@ -291,12 +289,12 @@ class SqliteStore:
         return {key: (confirmed, uncertain) for key, confirmed, uncertain in found}
 
     def unreadable(self) -> dict[NodeId, str]:
-        found = self._ranked(f"select {NODE}, n.kind from nodes n where n.{{pkgs}} and json_extract(n.entry, '$.error') is not null order by n.name")
+        found = self._ranked(f"select {NODE}, n.kind from nodes n where n.{{pkgs}} and json_extract(n.entry, '$.error') is not null order by n.name, n.collection")
         return {node_of(*node): kind for *node, kind in found}
 
     def half_read(self) -> dict[NodeId, str]:
         found = self._ranked(f"select {NODE}, n.kind from nodes n where n.{{pkgs}} and json_extract(n.entry, '$.error') is null "
-                             "and coalesce(json_extract(n.entry, '$.deps_error'), json_extract(n.entry, '$.unread')) is not null order by n.name")
+                             "and coalesce(json_extract(n.entry, '$.deps_error'), json_extract(n.entry, '$.unread')) is not null order by n.name, n.collection")
         return {node_of(*node): kind for *node, kind in found}
 
     def files_of(self, kind: str = "") -> list[ItemFiles]:
@@ -304,15 +302,10 @@ class SqliteStore:
         return [ItemFiles(node_of(*node), item_kind, list(json.loads(files))) for *node, item_kind, files in found]
 
     def on_sites(self, name: str) -> list[SiteHit]:
-        found = self._ask("select env, at, name, uid, kind, package, caption from site_schemas where folded(name) = :n order by env", n=folded(name))
+        found = self._ask("select env, at, name, uid, kind, package, caption from site_schemas where folded(name) = :n order by env, package, name, uid, kind, caption, at", n=folded(name))
         return [SiteHit(environment, at, SiteSchema(*schema)) for environment, at, *schema in found]
 
     # ---------- the command `index` ----------
-
-    def formats(self) -> tuple[str | None, str]:
-        """That of the tables. The file says it (`_make_tables`); 0 is a store from before that, and there `meta` does."""
-        found = self._ask_first("select coalesce(nullif(user_version, 0), (select value from meta where key = 'format')) from pragma_user_version")
-        return (str(found[0][0]) if found and found[0][0] is not None else None), STORE_FORMAT
 
     def platform(self) -> tuple[dict[str, str], int]:
         return dict(self._ask("select key, value from meta where key like 'platform%'")), self._ask("select count(*) from platform_captions")[0][0]
@@ -330,11 +323,8 @@ class SqliteStore:
 
     def platform_caption(self, schema: str, key: str, culture: str) -> str | None:
         """In `culture`, else en-US."""
-        try:
-            found = self._ask("select text from platform_captions where folded(schema) = :s and key = :k and culture in (:c, 'en-US') "
-                              "and text != '' order by culture = :c desc, package limit 1", s=folded(schema), k=key, c=culture)
-        except sqlite3.OperationalError:  # a store of an older format: no table yet
-            return None
+        found = self._ask("select text from platform_captions where folded(schema) = :s and key = :k and culture in (:c, 'en-US') "
+                          "and text != '' order by culture = :c desc, package, schema, text limit 1", s=folded(schema), k=key, c=culture)
         return found[0][0] if found else None
 
     def save_site(self, environment: str, at: str, columns: list[SiteColumn], schemas: list[SiteSchema]) -> None:
@@ -359,6 +349,6 @@ class SqliteStore:
         meta = dict(self._ask("select key, value from meta"))
         size = self.path.stat().st_size + sum(file.stat().st_size for file in self.path.parent.glob(self.path.name + "-wal"))
         have = {name for (name,) in self._ask("select name from sqlite_master where type in ('table', 'view')")}
-        return Statistics(size / 1024, self.formats()[0] or "?", STORE_FORMAT, meta.get("fts5") == "1", meta.get("platform_version") or "",
+        return Statistics(size / 1024, STORE_FORMAT, meta.get("fts5") == "1", meta.get("platform_version") or "",
                           {table: self._ask(f"select count(*) from {table}")[0][0] if table in have else None for table in OF_PACKAGES + OF_PASSES},
                           self._ask("select name, refreshed_at, unreadable from packages order by name"))

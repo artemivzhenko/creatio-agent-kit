@@ -42,7 +42,7 @@ _USER_REASON = re.compile(rf", {_REASON_WORD}\)$")
 _LOOKUP_USERS = re.compile(r"  used by (\d+), mentioned by (\d+)(?=$| in what could be read$)")
 _UID_NOT_FOUND = re.compile(r"(?<=[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}) \(not found\)")
 CHANGING = {  # what differs without a meaning -> what stands there on both sides; each is counted, and the counts are compared as well
-    "store": (re.compile(r"\b(?:index|crt-ep)\.sqlite\b"), "<store>"), "log": (re.compile(r"\b(?:crt-ep-)?errors\.log\b(?!:)"), "<log>"),
+    "store": (re.compile(r"\b(?:index|crt-ep-\d+)\.sqlite\b"), "<store>"), "log": (re.compile(r"\b(?:crt-ep-)?errors\.log\b(?!:)"), "<log>"),
     "raised in the index": (re.compile(r"\(raised at (?:index|build)\.py:\d+\)"), "(raised)"), "seconds": (re.compile(r"\bin [\d.]+ s\b"), "in <s>"),
     "built": (re.compile(r"\bbuilt \d\S+"), "built <at>"), "format of the store": (re.compile(r"(?<=KB, format )\d+\b"), "<format>"), "size": (re.compile(r"<store>: \d+ KB"), "<store>: <n> KB"),
     "time of a pass": (re.compile(r"\d{4}-\d\d-\d\dT[\d:]+Z"), "<at>"), "day of a pass": (re.compile(r"(?<=[( ])\d{4}-\d\d-\d\d(?=\))"), "<day>"),
@@ -52,7 +52,7 @@ CHANGING = {  # what differs without a meaning -> what stands there on both side
 class Current:
     """The current tree."""
 
-    STORE, FORMAT = "index.sqlite", "4"
+    STORE = "index.sqlite"
 
     def __init__(self):
         sys.modules["orjson"] = None  # its errors have other words than those of `json`, which `crt_ep` reads with
@@ -101,7 +101,7 @@ class Current:
         said = [repr([one.lines(), one.lines("error"), one.lines("object")]) for one in read.indexes] + [repr(sorted((name.lower(), count) for name, count in read.referrer_counts().items()))]
         spelled = {name.lower(): name for name in reversed(names)}
         for name in names:
-            edges, meant = [(package, kind, node, edge.line()) for package, kind, node, edge in read.dependents(name)], spelled[name.lower()]
+            edges, meant = sorted((package, kind, node, edge.line()) for package, kind, node, edge in read.dependents(name)), spelled[name.lower()]
             users = [read.referrers(meant), read.bindings(meant)]
             self.named.update([CASE] if [read.referrers(name), read.bindings(name)] != users else [])
             said.append(repr([*users, edges]))
@@ -138,8 +138,10 @@ class Current:
 
     def of_it_alone(self, said: list[str], package: str) -> list[str]:
         """Both trees ask the rows of the one package only; `crt_ep` says so, and does not call it the workspace."""
-        self.named[ALONE] += len(said)
-        return [f"(asked of {package} alone: users and bindings in other packages are not shown; the path of the workspace shows them)\n" + text.replace("nothing in the workspace", f"nothing in {package}").replace("parent outside the workspace", f"their chain of parents leaves {package}") for text in said]
+        words = {"nothing in the workspace": f"nothing in {package}", "parent outside the workspace": f"their chain of parents leaves {package}"}
+        self.named[ALONE] += len(said) + sum(text.count(old) for text in said for old in words)  # the line, and what is replaced
+        said = [re.sub("|".join(words), lambda old: words[old[0]], text) for text in said]
+        return [f"(asked of {package} alone: users and bindings in other packages are not shown; the path of the workspace shows them)\n{text}" for text in said]
 
     def without_label(self, said: list[str]) -> list[str]:
         """The answers after the file is mended; no other file of the workspaces has the label."""
@@ -150,14 +152,12 @@ class Current:
 class New:
     """`crt_ep`, with the current tree behind the bridge (`types = {}`, matching the current tree; source-schema classes have their own case)."""
 
-    STORE, FORMAT = "crt-ep.sqlite", "14"
-
     def __init__(self):
         sys.modules["orjson"] = None
         from creatio_schemas import environment
         from crt_ep.application.index import coordinator
         from crt_ep.interfaces import index
-        self.index, self.environment, self.coordinator = index, environment, coordinator
+        self.STORE, self.index, self.environment, self.coordinator = index.STORE_NAME, index, environment, coordinator
         self._all_symbols = coordinator.symbols
         coordinator.symbols = lambda reading, schemas: replace(self._all_symbols(reading, schemas), types={})
 
@@ -177,7 +177,7 @@ class New:
                 assert all(user.reason in REASONS for user in users), users
                 said.append(repr([[(user.node.package, user.kind, user.node.name) for user in users],
                                   [(binding.node.package, binding.node.name, binding.rows) for binding in facts.bindings(node)],
-                                  [(user.node.package, user.kind, key_of(user.node), edge_line(user.edge)) for user in facts.dependents(node)]]))
+                                  sorted((user.node.package, user.kind, key_of(user.node), edge_line(user.edge)) for user in facts.dependents(node))]))  # the current tree gives them no order
         return said
 
     def expected(self, rows, mended, refused):
@@ -309,7 +309,8 @@ def tables(tree, names=TABLES) -> list[dict]:
             row.pop("refreshed_at", None)
             if "head" in row:
                 head = json.loads(row["head"])
-                assert head.pop("built") and head.pop("seconds") >= 0 and head.pop("store") == tree.FORMAT
+                assert head.pop("built") and head.pop("seconds") >= 0
+                assert (head.pop("store", None), head.pop("format", None)) == (("4", 9) if isinstance(tree, Current) else (None, None)), head  # `crt_ep` has one number, and it is that of the file
                 head.pop("touched", None)
                 assert isinstance(tree, Current) or all(head.pop(mine) for mine in ("names", "seen", "save", "strings", "descriptor")), head
                 row["head"] = json.dumps(head, ensure_ascii=False)
@@ -719,7 +720,7 @@ CASES = [
     index_case("index of the shapes of a real disk", of_a_real_disk, {CASE: 2}),
     index_case("index beside a descriptor without a UId", with_a_nameless_one, {"a descriptor without a UId ends the refresh": 1, CASE: 2}),
     index_case("index of files in UTF-16", utf_16, {"UTF-16 is not cp1251": 2, "UTF-16 is an error": 2}),
-    index_case("index with a project", with_a_project, {ALONE: 2}),
+    index_case("index with a project", with_a_project, {ALONE: 3}),
     index_case("index of an object and a script of one name", with_one_name, {"a row of a script beside the object of its name": 10, "an answer about both": 3, "a lookup the script uses as well": 2, LOOKUP: 12}),
     index_case("index of a name in other spellings", with_other_spellings, {CASE: 5}),
     index_case("index of object metadata null and list", null_object_metadata, {"object metadata null or [] is an error": 2}),

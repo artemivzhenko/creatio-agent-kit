@@ -20,7 +20,7 @@ from crt_ep.shared.text import digest
 
 from .build import Around, build, cultures, digest_of_strings, matched_again
 from .inputs import Now, Reading, behind
-from .plan import INDEX_FORMAT, Changes, Known, by_place, complete, detect, must_rebuild, primary_culture
+from .plan import Changes, Known, by_place, complete, detect, must_rebuild, primary_culture
 from .symbols import symbols
 
 
@@ -51,6 +51,11 @@ class Refreshed:
     stale: str = ""  # why the store could not take them
     unseen: dict[str, str] = field(default_factory=dict)  # package -> why it is as it was last seen
     unread: tuple[str, ...] = ()  # files that did not open for the schemas or the names: what they declare is missing in every package
+
+    @property
+    def is_incomplete(self) -> bool:
+        """This call did not see all there is."""
+        return bool(self.unseen or self.unread)
 
 
 class _Closed(Exception):
@@ -96,13 +101,13 @@ def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None,
         if stand:
             store.confirm(stand)
     _forget_gone(files, store)
-    asked = [error for package, error in unseen.items() if package in files.packages]  # another one is only said: no row of it is asked for
-    if asked and spare is None:
-        raise asked[0]
-    if whole or stale or asked:
+    own_errors = [error for package, error in unseen.items() if package in files.packages]  # another package is only said: no row of it is asked for
+    if own_errors and spare is None:
+        raise own_errors[0]
+    if whole or stale or own_errors:
         states = _with_rows(store, states)
     said = {package: _said(error) for package, error in unseen.items()}
-    if not stale and not asked:
+    if not stale and not own_errors:
         return Refreshed(states, store, unseen=said, unread=unread)
     other = other or spare()
     try:
@@ -178,7 +183,7 @@ def _update(parts: Parts, state: State, around: Around, registry: str, platform:
             entries[node] = (build(files, around, node, culture, platform) if node in todo.build else
                              matched_again(files, around, node, before[node]) if node in todo.match else before[node])
         now = parts.now()
-        head = {"format": INDEX_FORMAT, "registry": registry, "package": described.name, "version": described.version, "platform": platform,
+        head = {"registry": registry, "package": described.name, "version": described.version, "platform": platform,
                 "depends_on": [needed.name for needed in described.depends_on], "descriptor": descriptor, "culture": culture, "cultures": dict(sorted(counts.items())), "strings": "" if reading.unread else strings,
                 "built": now.strftime("%Y-%m-%dT%H:%M:%S"), "seconds": round((now - began).total_seconds(), 2)}
     unsettled = {f"{path} could not be read": "" for path in reading.unread}

@@ -10,8 +10,6 @@ from crt_ep.domain.schema.identity import NodeId
 
 from .inputs import Now, behind
 
-INDEX_FORMAT = 9  # the entries are those of the current tree under this number; what each number brought is written there
-
 
 @dataclass(frozen=True)
 class Changes:
@@ -45,8 +43,8 @@ class Plan:
 # ---------- why everything is read again ----------
 
 def must_rebuild(head: Head, registry: str, platform: str | None) -> bool:
-    """`platform`: None when the call names no version. The culture is another reason: `complete`."""
-    return head.get("format") != INDEX_FORMAT or head.get("registry") != registry or (platform is not None and platform != head.get("platform", ""))
+    """`head`: {} for a package nobody knows. `platform`: None when the call names no version. The culture is another reason: `complete`."""
+    return not head or head.get("registry") != registry or (platform is not None and platform != head.get("platform", ""))
 
 
 def primary_culture(counts: dict[str, int], of_project: str | None) -> str:

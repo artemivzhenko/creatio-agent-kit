@@ -193,7 +193,7 @@ def test_the_first_time_everything_is_built_and_saved_once():
     assert entry(world, READS)["refs"] == ["UsrOrder"] and world.seen() == [True] * 3
     head = world.store.head("B")
     assert all(isinstance(head.pop(digest), str) for digest in ("names", "strings", "seen")) and len({head["names"] for head, _ in world.store.rows.values()}) == 1
-    assert head == {"format": 9, "registry": "object|csharp", "package": "B", "version": "1.0", "platform": "", "depends_on": ["CrtBase"], "descriptor": [1, 1], "culture": "en-US",
+    assert head == {"registry": "object|csharp", "package": "B", "version": "1.0", "platform": "", "depends_on": ["CrtBase"], "descriptor": [1, 1], "culture": "en-US",
                     "cultures": {"en-US": 1, "uk-UA": 1}, "built": "2026-01-01T00:00:04", "seconds": 1.0, "save": 2}
     assert [state.changes for state in done.states] == [Changes(added=tuple(items)) for items in world.disk.values()]
     assert all("made_from" in entry for _, entries in world.store.rows.values() for entry in entries.values())

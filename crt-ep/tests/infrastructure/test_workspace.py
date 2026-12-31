@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from crt_ep.application.ports.files import Text
 from crt_ep.infrastructure.files import workspace
-from crt_ep.infrastructure.files.project import culture_of, installation_of, read_settings, usable_settings
+from crt_ep.infrastructure.files.project import culture_of, installation_of, prefixes_of, read_settings, usable_settings
 from crt_ep.infrastructure.files.workspace import Workspace
 from crt_ep.shared.errors import UnreadableFile
 
@@ -184,6 +184,7 @@ def test_a_descriptor_that_says_nobody_is_left_out():
         for number, raw in enumerate((b"{", b"\x98", "{}".encode("utf-16"), b"{}", b"[]", b'{"Descriptor": []}', *(json.dumps({"Descriptor": bad}).encode() for bad in (
                 {}, {"UId": uid(1)}, {"Name": "UsrOrder"}, says | {"UId": None}, says | {"UId": ""}, says | {"Name": 7}, says | {"Parent": "x"})))):
             write(folder / f"Schemas/Usr{number}/descriptor.json", raw)
+        write(folder / "Schemas/UsrDeep/descriptor.json", '{"Descriptor": ' + "[" * 200_000 + "]" * 200_000 + "}")
         schema(folder, "UsrGood", 9)
         write(folder / "Schemas/UsrLayer/descriptor.json", json.dumps({"Descriptor": says | {"ExtendParent": True, "Parent": {"UId": None, "Name": 7}}}))  # a parent that says nothing is none
         found = Workspace(folder)
@@ -198,7 +199,8 @@ def test_the_settings_of_a_project():
         root, file = Path(temp), Path(temp) / "project.json"
         assert usable_settings(root) == {} and installation_of({}, root) is None and culture_of({}) is None
         assert culture_of({"culture": "uk-UA"}) == "uk-UA" and culture_of({"culture": "\ud800"}) is None  # half of a surrogate pair is no text, and no store takes it
-        for raw in (b"{", b"[]", b"\x98", '{"culture": "uk-UA"}'.encode("utf-16")):
+        assert prefixes_of({"prefixes": ["Usr", "Abc"]}) == {"Usr", "Abc"} and not any(prefixes_of(said) for said in ({}, {"prefixes": "Usr"}, {"prefixes": ["Usr", 7]}, {"prefixes": ["Usr", "\ud800"]}, {"prefixes": ["Usr", ""]}))
+        for raw in (b"{", b"[]", b'{"culture":' + b"[" * 20_000 + b"]" * 20_000 + b"}", b"\x98", '{"culture": "uk-UA"}'.encode("utf-16")):
             file.write_bytes(raw)
             assert usable_settings(root) == {}, raw
             try:

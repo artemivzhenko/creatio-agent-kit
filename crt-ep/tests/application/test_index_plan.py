@@ -3,13 +3,13 @@
 from by_hand import look_of
 
 from crt_ep.application.index.inputs import Now
-from crt_ep.application.index.plan import INDEX_FORMAT, Changes, Known, Plan, complete, detect, must_rebuild, primary_culture
+from crt_ep.application.index.plan import Changes, Known, Plan, complete, detect, must_rebuild, primary_culture
 from crt_ep.domain.schema.identity import Identity, NodeId
 
 ORDER, STATUS, SCRIPT, CODE, BINDING = (NodeId("UsrPkg", collection, name) for collection, name in (
     ("Schemas", "UsrOrder"), ("Schemas", "UsrStatus"), ("SqlScripts", "UsrView"), ("Files", "Files/cs/UsrCode.cs"), ("Data", "UsrOrder")))
 DISK = {node: {f"{node.name}": [1, 1]} for node in (ORDER, STATUS, SCRIPT, CODE, BINDING)}
-HEAD = {"format": INDEX_FORMAT, "registry": "object|sql", "platform": "8.3.2", "culture": "en-US", "names": "the names"}
+HEAD = {"registry": "object|sql", "platform": "8.3.2", "culture": "en-US", "names": "the names"}
 FAR = "packages/UsrFar/x.js"
 NOW = Now(look_of({FAR: [2, 2]}), {"UsrFar/Schemas/UsrBase": Identity("U1", "UsrBase", "EntitySchemaManager")})
 GOOD, BEHIND = {"files": {FAR: [2, 2]}}, {"files": {FAR: [1, 1]}}  # what an item was made from
@@ -24,7 +24,7 @@ def planned(changes=Changes(), made_from=(), names="the names", culture="en-US",
 
 def test_the_reasons_for_a_rebuild():
     assert not must_rebuild(HEAD, "object|sql", None) and not must_rebuild(HEAD, "object|sql", "8.3.2")
-    for changed, registry, platform in (({}, "object", None), ({}, "object|sql", "8.2.3"), ({"format": INDEX_FORMAT - 1}, "object|sql", None), ({"registry": ""}, "object|sql", None)):
+    for changed, registry, platform in (({}, "object", None), ({}, "object|sql", "8.2.3"), ({"registry": ""}, "object|sql", None)):
         assert must_rebuild(HEAD | changed, registry, platform), (changed, registry, platform)
     assert must_rebuild({}, "", None)  # a package nobody knows
     without = {key: value for key, value in HEAD.items() if key != "platform"}

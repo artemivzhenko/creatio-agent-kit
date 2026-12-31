@@ -50,7 +50,7 @@ class Workspace:
         try:
             said = Package({"Name": package, **json.loads(read_text(file).text)["Descriptor"]})
             said.check()
-        except (ValueError, KeyError, TypeError) as error:
+        except (ValueError, KeyError, TypeError, RecursionError) as error:
             raise ValueError(f"{file.relative_to(self.root).as_posix()}: {type(error).__name__}: {error}") from error
         return said
 
@@ -65,7 +65,7 @@ class Workspace:
                         said = identity_of(json.loads(read_text(self.root / path).text)["Descriptor"])
                         if is_text(f"{said.uid}{said.name}{said.manager}"):
                             found[place] = said
-                    except (ValueError, KeyError, TypeError, AttributeError):  # no JSON, or not the shape of a descriptor
+                    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):  # no JSON, or not the shape of a descriptor
                         continue
                     except OSError:  # gone since the look, or closed to us
                         unread.add(path)

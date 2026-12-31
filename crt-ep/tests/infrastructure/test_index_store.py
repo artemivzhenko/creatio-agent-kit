@@ -14,10 +14,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.append(str(Path(__file__).resolve().parents[3] / "creatio-knowledge-base/no-code/tools"))  # the program of format 4
-
-from creatio_schemas.describe import store as old  # noqa: E402
-
 from crt_ep.application.ports.site import SiteColumn, SiteSchema
 from crt_ep.application.ports.store import Binding, Dependent, ItemFiles, ObjectFact, Referrer
 from crt_ep.domain.schema.identity import NodeId
@@ -27,7 +23,7 @@ from crt_ep.infrastructure.index.store import SqliteStore
 
 BROKEN, ORDER, STATES = NodeId("UsrPkg", "Schemas", "UsrBroken"), NodeId("UsrPkg", "Schemas", "UsrOrder"), NodeId("UsrPkg", "Data", "UsrStates")
 SCRIPT = NodeId("UsrPkg", "SqlScripts", "UsrOrder")
-HEAD = {"format": 9, "package": "UsrPkg", "version": "1.0", "depends_on": ["UsrBase"], "culture": "en-US", "cultures": {"en-US": 2}, "built": "2026-12-27T00:00:00"}
+HEAD = {"package": "UsrPkg", "version": "1.0", "depends_on": ["UsrBase"], "culture": "en-US", "cultures": {"en-US": 2}, "built": "2026-12-27T00:00:00"}
 ENTRIES = {
     BROKEN: {"kind": "?", "caption": "", "summary": "", "parent": None, "files": {"Schemas/UsrBroken/metadata.json": [1, 2]}, "refs": [], "reasons": {}, "error": "ValueError: x"},
     ORDER: {"kind": "object", "caption": "Order", "summary": "2 columns", "parent": "BaseEntity", "files": {"Schemas/UsrOrder/metadata.json": [10, 20]},
@@ -78,7 +74,6 @@ def test_a_package_comes_back_as_it_was_saved():
             assert found.files("UsrPkg") == {node: entry["files"] for node, entry in ENTRIES.items()}
         assert rows(path, "select name, version, depends_on, culture, cultures, refreshed_at, unreadable from packages") == [
             ("UsrPkg", "1.0", '["UsrBase"]', "en-US", '{"en-US": 2}', "2026-12-27T00:00:00", 1)]
-        assert rows(path, "select json_extract(head, '$.store') from packages") == [("14",)]
         assert [(name, in_entry, made_from and json.loads(made_from)) for name, in_entry, made_from in rows(path, "select name, entry like '%made_from%', made_from from nodes order by rowid")] == [
             ("UsrBroken", 0, None), ("UsrOrder", 0, ENTRIES[ORDER]["made_from"]), ("Data/UsrStates", 0, None)]  # what is in it is not for the store to know
         assert rows(path, "select name, kind, parent, uid from nodes order by rowid") == [("UsrBroken", "?", None, None), ("UsrOrder", "object", "BaseEntity", "u1"), ("Data/UsrStates", "data", "UsrStatus", None)]
@@ -229,168 +224,42 @@ def test_the_log_of_what_cannot_be_read():
             "?\tUsrBroken\tValueError: x", "deps\tUsrOrder\tKeyError: 'a'", "captions\tUsrOrder\tValueError: b", "unread\tUsrOrder\ta.js, b.js", "data\tData/UsrStates\tc")]
 
 
-def test_an_older_store_and_no_store():
+def test_no_store_and_a_foreign_one():
     with tempfile.TemporaryDirectory() as temp:
-        path = Path(temp) / "none.sqlite"
+        path, foreign = Path(temp) / "none.sqlite", Path(temp) / "text.sqlite"
         with opened(path) as found:
-            assert (found.formats(), found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ((None, "14"), {}, {}, None) and not path.exists()
-        path = stored(temp)
-        with opened(path) as found:
-            assert found.formats() == ("14", "14") and found.reset == ""
-        connection = sqlite3.connect(path)
-        connection.execute("update packages set head = replace(head, '\"store\": \"14\"', '\"store\": \"3\"')")
-        connection.commit()
-        connection.close()
-        with opened(path) as found:
-            assert found.head("UsrPkg") == {}
-        for ask in (SqliteStore.formats, lambda found: found.head("UsrPkg")):
-            foreign = Path(temp) / "text.sqlite"
-            foreign.write_bytes(b"not a database" * 100)
-            with opened(foreign) as found:
-                ask(found)
-                assert found.reset == "file is not a database" and not foreign.exists()  # said, and made anew
+            assert (found.head("UsrPkg"), found.entries("UsrPkg"), found.statistics()) == ({}, {}, None) and not path.exists()
+        foreign.write_bytes(b"not a database" * 100)
+        with opened(foreign) as found:
+            assert found.head("UsrPkg") == {} and found.reset == "file is not a database" and not foreign.exists()  # said, and made anew
 
 
-def old_store(path):
-    """What the program of format 4 left: a package of ours, one that is gone, the rows of both passes, and an index of another shape."""
-    assert old.STORE_FORMAT == "4" and int(store.STORE_FORMAT) > 4
-    for package, entries in (("UsrPkg", {"UsrOrder": ENTRIES[ORDER]}), ("UsrGone", {"UsrOld": ENTRIES[ORDER]})):
-        old.save_package(path, package, {**HEAD, "schemas": entries, "data": {}})
-    connection = old.connect(path)
-    with connection:
-        connection.execute("insert into platform_captions values ('CrtBase', 'UsrBase', 'Caption', 'en-US', 'Base')")
-        connection.execute("insert into site_schemas values ('dev', '2026-12-01T00:00:00Z', 'UsrFar', 'aa', 'object', 'UsrFarPkg', null)")
-        connection.execute("insert into meta values ('platform_version', '8.3.2')")
-        connection.execute("drop index site_schemas_name")  # no format has changed an index of a pass yet: this one stands for it
-        connection.execute("create index site_schemas_name on site_schemas (caption)")
-    connection.close()
-
-
-FORMAT_5 = (  # what `e41bc7d` made otherwise than today
-    "create table edges (package text, collection text, node text, to_kind text, to_name text, to_uid text, via text, ref text, detail text)",
-    "create table refs (package text, collection text, node text, to_name text, primary key (package, collection, node, to_name))",
-    "create index edges_to_name on edges (to_name collate nocase)", "create index edges_to_uid on edges (to_uid)", "create index refs_to_name on refs (to_name)",
-    "create index nodes_name on nodes (name collate nocase)", "create index platform_captions_schema on platform_captions (schema collate nocase, key)",
-    "create index site_columns_object on site_columns (env, object collate nocase)", "create index site_schemas_name on site_schemas (env, name collate nocase)")
-
-
-def store_of_format_5(path):
-    """The same rows as `old_store`, in the tables of that format."""
-    connection = sqlite3.connect(path)
-    with connection:
-        shared = [statement for statement in tables.DDL if statement.startswith("create table") and " edges " not in statement and " refs " not in statement]
-        for statement in (*shared, tables.CAPTIONS_FTS if store.FTS5 else tables.CAPTIONS_PLAIN, *FORMAT_5, "pragma user_version = 5", "insert into meta values ('format', '5'), ('platform_version', '8.3.2')",
-                          "insert into platform_captions values ('CrtBase', 'UsrBase', 'Caption', 'en-US', 'Base')",
-                          "insert into site_schemas values ('dev', '2026-12-01T00:00:00Z', 'UsrFar', 'aa', 'object', 'UsrFarPkg', null)"):
-            connection.execute(statement)
-        for package, name in (("UsrPkg", "UsrOrder"), ("UsrGone", "UsrOld")):
-            connection.execute("insert into packages (name, head) values (?, ?)", (package, '{"format": 9, "store": "5"}'))
-            connection.execute("insert into nodes (package, collection, name, entry) values (?, 'Schemas', ?, '{}')", (package, name))
-            connection.execute("insert into edges (package, collection, node, to_name) values (?, 'Schemas', ?, 'UsrStatus')", (package, name))
-            connection.execute("insert into refs values (?, 'Schemas', ?, 'UsrStatus')", (package, name))
-    connection.close()
-
-
-def store_of_format_7(path, number="7"):
-    """What `0811a5c` made: the tables without what an item was made from. Those of format 6 were the same."""
-    connection = sqlite3.connect(path)
-    with connection:
-        before = [statement.replace("entry text, made_from text", "entry text") for statement in tables.DDL]
-        assert before != list(tables.DDL)
-        for statement in (*before, tables.CAPTIONS_FTS if store.FTS5 else tables.CAPTIONS_PLAIN, f"pragma user_version = {number}",
-                          f"insert into meta values ('format', '{number}'), ('platform_version', '8.3.2')",
-                          "insert into platform_captions values ('CrtBase', 'UsrBase', 'Caption', 'en-US', 'Base')",
-                          "insert into site_schemas values ('dev', '2026-12-01T00:00:00Z', 'UsrFar', 'aa', 'object', 'UsrFarPkg', null)"):
-            connection.execute(statement)
-        for package, name in (("UsrPkg", "UsrOrder"), ("UsrGone", "UsrOld")):
-            connection.execute("insert into packages (name, head) values (?, ?)", (package, json.dumps({"format": 9, "store": number})))
-            connection.execute("insert into nodes (package, collection, name, kind, entry) values (?, 'Files', ?, 'csharp', '{}')", (package, f"Files/cs/{name}.cs"))
-    connection.close()
-
-
-def store_of_format_8(path, number="8"):
-    """What `8b89b81` made: the tables of today, and heads that do not say what they were matched with. With 9 they do not say of which descriptor they are."""
-    with opened(path, "UsrPkg", "UsrGone") as found, patch.object(store, "STORE_FORMAT", number):
-        for package in ("UsrPkg", "UsrGone"):
-            found.save(package, HEAD, {NodeId(package, "Schemas", "UsrOrder"): ENTRIES[ORDER]})
-        found.save_platform({"platform_version": "8.3.2"}, [("CrtBase", "UsrBase", "Caption", "en-US", "Base")])
-        found.save_site("dev", "2026-12-01T00:00:00Z", [], [SiteSchema("UsrFar", "aa", "object", "UsrFarPkg", None)])
-
-
-def store_of_format_11(path, number="11"):
-    """Format 11: `refs` had no `reason` column."""
-    connection = sqlite3.connect(path)
-    with connection:
-        before = [statement.replace("to_key text, reason text", "to_key text") for statement in tables.DDL]
-        assert before != list(tables.DDL)
-        for statement in (*before, tables.CAPTIONS_FTS if store.FTS5 else tables.CAPTIONS_PLAIN, f"pragma user_version = {number}",
-                          f"insert into meta values ('format', '{number}'), ('platform_version', '8.3.2')",
-                          "insert into platform_captions values ('CrtBase', 'UsrBase', 'Caption', 'en-US', 'Base')",
-                          "insert into site_schemas values ('dev', '2026-12-01T00:00:00Z', 'UsrFar', 'aa', 'object', 'UsrFarPkg', null)"):
-            connection.execute(statement)
-        for package, name in (("UsrPkg", "UsrOrder"), ("UsrGone", "UsrOld")):
-            connection.execute("insert into packages (name, head) values (?, ?)", (package, json.dumps({"format": 9, "store": number})))
-            connection.execute("insert into nodes (package, collection, name, kind, entry) values (?, 'Schemas', ?, 'object', '{}')", (package, name))
-            connection.execute("insert into refs values (?, 'Schemas', ?, 'UsrStatus', 'usrstatus')", (package, name))
-    connection.close()
-
-
-def everything(path, without=()):
-    """The shape of a store and its rows, but for what the passes brought and the number a program writes for people. `without`: these indexes."""
+def everything(path):
+    """The shape of a store and its rows."""
     connection = sqlite3.connect(path)
     try:
-        shape = sorted(row for row in connection.execute("select type, name, sql from sqlite_master where name not like 'captions_%'") if row[1] not in without)
-        return shape, {table: sorted(re.sub(r'"save": "\w+", ', "", repr(row)) for row in connection.execute(f"select * from {table}")) for table in tables.OF_PACKAGES}
+        shape = sorted(connection.execute("select type, name, sql from sqlite_master where name not like 'captions_%'"))
+        return shape, {table: sorted(re.sub(r', "save": "\w+"', "", repr(row)) for row in connection.execute(f"select * from {table}")) for table in tables.OF_PACKAGES}
     finally:
         connection.close()
 
 
-def test_an_older_store_becomes_a_new_one():
-    for number, make in (("4", old_store), ("5", store_of_format_5), ("6", lambda path: store_of_format_7(path, "6")), ("7", store_of_format_7), ("8", store_of_format_8), ("9", lambda path: store_of_format_8(path, "9")), ("11", store_of_format_11)):
-        an_older_store_becomes_a_new_one(number, make)
-
-
-def an_older_store_becomes_a_new_one(number, make):
-    with tempfile.TemporaryDirectory() as temp:
-        path, new = Path(temp) / "old.sqlite", Path(temp) / "new.sqlite"
-        make(path)
-        for at in (path, new):
-            with opened(at) as found:
-                assert found.head("UsrPkg") == {} and found.formats() == ((number if at == path else None), "14")
-                found.save("UsrPkg", HEAD, ENTRIES | {SCRIPT: SQL})
-                assert found.entries("UsrPkg") == ENTRIES | {SCRIPT: SQL} and found.formats() == ("14", "14")
-        assert everything(path) == everything(new)  # the columns, every index, the rows: the package that is gone is gone here too
-        with opened(path) as found:  # the disk could not give these back
-            assert found.platform() == ({"platform_version": "8.3.2"}, 1) and found.platform_caption("UsrBase", "Caption", "en-US") == "Base" and [hit.schema.package for hit in found.on_sites("UsrFar")] == ["UsrFarPkg"]
-
-
-def test_two_writers_over_an_older_store():
-    """The first makes the tables; between any two of its statements another program opens the store: this one, or one of format 4 that was not restarted.
-    Nobody finds a store without tables, and at the end nothing tells it from a new one."""
-    def ours(path):
-        with opened(path, "UsrNext") as other:
-            other.save("UsrNext", HEAD, {NodeId("UsrNext", "Schemas", "UsrOther"): ENTRIES[ORDER]})
-
-    def theirs(path):
-        old.connect(path).close()
-
+def test_two_that_make_one_store():
+    """Another one comes between any two statements of the first. At the end nothing tells the store from one that they made in turns."""
     make, first_thread = store._make_tables, threading.current_thread()
     with tempfile.TemporaryDirectory() as temp:
-        kept, new = Path(temp) / "kept.sqlite", Path(temp) / "new.sqlite"
-        old_store(kept)
+        def save(path, package):
+            with opened(path, package) as found:
+                found.save(package, HEAD, {NodeId(package, "Schemas", "UsrOrder"): ENTRIES[ORDER]})
 
-        def first(path, at, other):
+        def first(path, at):
             """How many moments there were."""
-            moments, threads, trouble = [], [], []
+            moments, threads = [], []
 
             def moment(sql):
                 moments.append(sql)
-                try:
-                    rows(path, "select count(*) from nodes")
-                except sqlite3.Error as error:  # an exception here would be lost
-                    trouble.append(f"a reader before {sql}: {error}")
                 if len(moments) == at:
-                    threads.append(threading.Thread(target=other, args=(path,)))
+                    threads.append(threading.Thread(target=save, args=(path, "UsrNext")))
                     threads[0].start()
                     threads[0].join(0.02)  # it is through, or it waits for the lock
 
@@ -400,30 +269,20 @@ def test_two_writers_over_an_older_store():
                 make(connection)
                 connection.set_trace_callback(None)
 
-            with patch.object(store, "_make_tables", traced), opened(path) as found:
-                found.save("UsrPkg", HEAD, {ORDER: ENTRIES[ORDER]})
-                [thread.join() for thread in threads]
-                with patch.object(store, "_make_tables", make):
-                    theirs(path) if other is theirs else None  # and once more between two packages
-                    found.save("UsrFar", HEAD, {NodeId("UsrFar", "Schemas", "UsrOther"): ENTRIES[ORDER]})
-            assert not trouble, trouble[:3]
+            with patch.object(store, "_make_tables", traced):
+                save(path, "UsrPkg")
+            [thread.join() for thread in threads]
             return len(moments)
 
-        for other in (ours, theirs):
-            new.unlink(missing_ok=True)
-            with opened(new) as found:
-                found.save("UsrPkg", HEAD, {ORDER: ENTRIES[ORDER]})
-                found.save("UsrFar", HEAD, {NodeId("UsrFar", "Schemas", "UsrOther"): ENTRIES[ORDER]})
-            if other is ours:
-                ours(new)
-            at, count = 1, 2
-            while at <= count:
-                path = Path(temp) / f"{other.__name__}{at}.sqlite"
-                shutil.copyfile(kept, path)
-                count = first(path, at, other)
-                assert everything(path, () if other is ours else ("nodes_name", "edges_to_name", "refs_to_name", "platform_captions_schema")) == everything(new), (other.__name__, at)  # it makes its indexes again; no statement asks them
-                at += 1
-            assert count > 20, count
+        new = Path(temp) / "new.sqlite"
+        save(new, "UsrPkg"), save(new, "UsrNext")
+        at, count = 1, 2
+        while at <= count:
+            path = Path(temp) / f"{at}.sqlite"
+            count = first(path, at)
+            assert everything(path) == everything(new), at
+            at += 1
+        assert count > 15, count
 
 
 def test_a_store_that_is_locked_or_empty_is_not_thrown_away():
@@ -448,7 +307,7 @@ def test_a_store_that_is_locked_or_empty_is_not_thrown_away():
         empty = Path(temp) / "empty.sqlite"
         empty.write_bytes(b"")
         with opened(empty) as found:
-            assert found.head("UsrPkg") == {} and found.formats() == (None, "14") and found.reset == "" and empty.is_file()
+            assert found.head("UsrPkg") == {} and found.reset == "" and empty.is_file()
             with found.reading():
                 assert found.head("UsrPkg") == {}  # no tables yet: that is an answer
 
@@ -594,6 +453,57 @@ def test_the_facts():
             assert found.half_read() == {ORDER: "object", STATES: "data"} and found.unreadable() == {BROKEN: "?"}
 
 
+def test_an_answer_has_one_order_whatever_that_of_the_rows():
+    """Two edges of one item, an item in each collection, two schemas of one name on a site: written forwards and backwards."""
+    edges = [{"kind": "object", "name": "UsrStatus", "via": via, "ref": ref, "uid": "u2", "detail": detail} for via, ref, detail in (("lookup", "uid", ["UsrB"]), ("lookup", "uid", ["UsrA"]), ("query", "name", ["UsrA"]), ("table", "text", []))]
+    items = [(NodeId("UsrPkg", collection, name), {"kind": kind, "caption": "", "summary": "", "parent": None, "files": {}, "refs": ["UsrStatus"], "reasons": {"UsrStatus": "uid"}, "deps": edges} | given)
+             for name, given in (("UsrView", {}), ("UsrViewBroken", {"error": "x"}), ("UsrViewHalf", {"deps_error": "x"})) for collection, kind in (("Schemas", "object"), ("SqlScripts", "sql"))]
+    schemas = [SiteSchema(name, uid, kind, package, caption) for name, uid, kind, package, caption in (("UsrFar", "u1", "object", "UsrB", None), ("USRFAR", "u2", "object", "UsrA", None), ("UsrFar", "u3", "object", "UsrA", None),
+                                                                                                       ("UsrFar", "u3", "page", "UsrA", "A"), ("UsrFar", "u3", "object", "UsrA", "B"), ("UsrFar", "u3", "object", "UsrA", "A"))]
+    captions = [("CrtBase", schema, "Caption", "en-US", text) for schema, text in (("UsrBase", "One"), ("USRBASE", "Two"), ("UsrBase", "Three"))]
+    said = []
+    with tempfile.TemporaryDirectory() as temp:
+        for number, way in enumerate((list, lambda rows: list(reversed(rows)))):
+            with opened(Path(temp) / f"{number}.sqlite") as found:
+                found.save("UsrPkg", HEAD, dict(way([(node, entry | {"deps": way(entry["deps"])}) for node, entry in items])))
+                found.save_site("dev", "2026-12-01T00:00:00Z", [], way(schemas))
+                found.save_platform({}, way(captions))
+                of = NodeId("", "Schemas", "UsrStatus")
+                said.append([found.dependents(of), list(found.unreadable()), list(found.half_read()), found.on_sites("UsrFar"), found.platform_caption("UsrBase", "Caption", "en-US"),
+                             [node for node, _ in found.named("UsrView")], found.objects(), found.files_of(), found.referrers(of)])
+    assert all(said[0]) and [one == two for one, two in zip(*said)] == [True] * 9, [one == two for one, two in zip(*said)]
+    assert [(user.node.collection, user.edge.via, user.edge.detail) for user in said[0][0][:8]] == [
+        (collection, *edge) for collection in ("Schemas", "SqlScripts") for edge in (("lookup", ("UsrA",)), ("lookup", ("UsrB",)), ("query", ("UsrA",)), ("table", ()))]
+
+
+def test_what_goes_is_found_by_its_package():
+    """The edges and the captions have no index by package, and every statement reads them whole: so one takes all that go."""
+    with tempfile.TemporaryDirectory() as temp:
+        path = stored(temp)
+        for table in ("nodes", "files", "refs"):
+            plan = " ".join(row[3] for row in rows(path, f"explain query plan delete from {table} where package = 'UsrPkg'"))
+            assert "SEARCH" in plan and "(package=?)" in plan, (table, plan)
+        with opened(path) as found:
+            for package in ("UsrA", "UsrB", "UsrC"):
+                found.save(package, HEAD, {NodeId(package, "Schemas", "UsrOrder"): ENTRIES[ORDER]})
+            asked, connect = [], store.connect
+
+            def watched(*given, **more):
+                connection = connect(*given, **more)
+                connection.set_trace_callback(asked.append)
+                return connection
+
+            with patch.object(store, "connect", watched):
+                found.forget({"UsrA", "UsrC"})
+                assert all(sum(statement.startswith(f"delete from {table}") for statement in asked) == 1 for table in tables.OF_PACKAGES), asked
+                asked.clear()
+                found.forget(set())
+            assert not asked
+            assert found.packages() == {"UsrPkg", "UsrB"}
+        for table in tables.OF_ITEMS:
+            assert {package for (package,) in rows(path, f"select package from {table}")} == {"UsrPkg", "UsrB"}, table
+
+
 def test_a_name_is_one_whatever_its_spelling():
     """Asked in any case, Latin or Cyrillic. One item that names an object in two ways is one user of it; two bindings whose names differ by case are two items."""
     for name, other, upper in (("UsrStatus", "usrstatus", "USRSTATUS"), ("\u0423\u0441\u0440\u0412\u0438\u0434", "\u0443\u0441\u0440\u0432\u0438\u0434", "\u0423\u0421\u0420\u0412\u0418\u0414")):
@@ -656,7 +566,7 @@ def test_what_a_site_brought():
 def test_the_size_of_a_store():
     with tempfile.TemporaryDirectory() as temp, opened(stored(temp)) as found:
         size = found.statistics()
-        assert (size.format, size.own_format, size.fts5, size.platform, size.packages) == ("14", "14", store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
+        assert (size.format, size.fts5, size.platform, size.packages) == (store.STORE_FORMAT, store.FTS5, "", [("UsrPkg", "2026-12-27T00:00:00", 1)])
         assert size.kilobytes > 1 and size.rows == {"packages": 1, "nodes": 3, "files": 3, "edges": 1, "refs": 2, "captions": 4, "platform_captions": 0, "site_columns": 0, "site_schemas": 0}
 
 

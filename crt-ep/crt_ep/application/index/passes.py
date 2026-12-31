@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import timezone
 
 from crt_ep.application.ports.site import Beyond, Installation, Site
@@ -12,7 +12,7 @@ from crt_ep.application.ports.store import PassStore, Statistics
 from crt_ep.domain.schema.identity import logical_uid
 from crt_ep.domain.schema.names import folded
 
-from .coordinator import Parts, Refreshed, State, refresh
+from .coordinator import Parts, Refreshed, refresh
 
 _PREFIX_RE = re.compile(r"^([a-z][a-z0-9]*|[A-Z][a-z0-9]+)(?=[A-Z])")
 
@@ -43,20 +43,16 @@ class Failed:
 
 @dataclass(frozen=True)
 class Indexed:
-    states: list[State]
-    formats: tuple[str | None, str]
+    done: Refreshed
     reset: str
     installation: FromInstallation | Failed | None = None
     site: FromSite | Failed | None = None
     statistics: Statistics | None = None
-    unseen: dict[str, str] = field(default_factory=dict)  # of the refresh, as the next
-    unread: tuple[str, ...] = ()
 
 
 def index(parts: Parts, store: PassStore, *, rebuild: bool = False, platform: str | None = None, installation: Installation | None = None,
           site: Site | None = None, prefixes: set[str] = frozenset(), stats: bool = False) -> Indexed:
     """`prefixes`: those the project names."""
-    formats = store.formats()
     done = refresh(parts, rebuild=rebuild, platform=platform, whole=True)
     from_installation = from_site = None
     if installation:
@@ -69,7 +65,7 @@ def index(parts: Parts, store: PassStore, *, rebuild: bool = False, platform: st
             from_site = _on_site(parts, store, site, done, prefixes)
         except (RuntimeError, ValueError, KeyError, OSError) as error:
             from_site = Failed(f"site {site.environment}", str(error))
-    return Indexed(done.states, formats, store.reset, from_installation, from_site, store.statistics() if stats else None, done.unseen, done.unread)
+    return Indexed(done, store.reset, from_installation, from_site, store.statistics() if stats else None)
 
 
 def _installed(parts: Parts, store: PassStore, installation: Installation, cultures: set[str]) -> FromInstallation:

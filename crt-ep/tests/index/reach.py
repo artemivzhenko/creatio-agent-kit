@@ -27,7 +27,8 @@ if str(ROOT) not in sys.path:
 if str(TOOLS) not in sys.path:
     sys.path.append(str(TOOLS))
 
-from crt_ep.application.index import coordinator, plan  # noqa: E402
+from crt_ep.application.index import coordinator  # noqa: E402
+from crt_ep.infrastructure.index import tables  # noqa: E402
 from crt_ep.domain.schema.identity import NodeId, key_of  # noqa: E402
 from crt_ep.infrastructure.index import store  # noqa: E402
 from crt_ep.infrastructure.legacy import kinds  # noqa: E402
@@ -110,7 +111,6 @@ def read_store(db: Path, workspace: Path | None = None) -> dict:
                 head = json.loads(raw_head) if raw_head else {}
                 head.pop("built", None)
                 head.pop("seconds", None)
-                head.pop("store", None)
                 for own in ("save", "strings", "descriptor"):  # of one save, and of the times of the files
                     head.pop(own, None)
                 marks[name] = {mark: head.pop(mark, "") for mark in ("names", "seen")}
@@ -247,8 +247,8 @@ def find_schema(workspace: Path, name: str) -> str:
 
 
 def index_format() -> int:
-    """Current `INDEX_FORMAT` integer."""
-    return plan.INDEX_FORMAT
+    """The one number, `STORE_FORMAT`."""
+    return int(tables.STORE_FORMAT)
 
 
 def _sha256_lf(path: Path) -> str:

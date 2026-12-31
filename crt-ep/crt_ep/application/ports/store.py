@@ -64,7 +64,6 @@ class Head(TypedDict, total=False):
     depends_on: list[str]
     descriptor: list[int]  # its size and time in the look
     # how it was built
-    format: int
     registry: str
     platform: str
     culture: str
@@ -199,7 +198,6 @@ class Statistics:
     """The size of a store."""
     kilobytes: float
     format: str
-    own_format: str
     fts5: bool
     platform: str
     rows: dict[str, int | None]  # table -> rows; None for a table that is not there
@@ -211,10 +209,6 @@ class PassStore(Protocol):
     place: str
     log: str  # the file with the errors of every refresh
     reset: str  # why the file was not one of ours and is made anew
-
-    def formats(self) -> tuple[str | None, str]:
-        """(that of the file, the one written here)."""
-        ...
 
     def platform(self) -> tuple[dict[str, str], int]:
         """What the last pass over an installation said of itself, and its captions."""

@@ -118,6 +118,17 @@ def test_the_site_beyond_the_workspace():
     assert wanted == [("UsrOrder", "Columns.UsrLegacyCode.Caption")] and len(asked.asked) == 3  # asked only for what the site does not caption
 
 
+def test_what_a_site_says_has_one_order_whatever_that_of_its_rows():
+    """Two UIds of one name, and two layers of one depth that caption a column."""
+    on_site = [{"name": "UsrOrder", "uid": uid, "manager": "EntitySchemaManager", "package": "UsrFar", "caption": ""} for uid in ("BBBB", "CCCC")]
+    captions = [{"object": "UsrOrder", "key": "Columns.UsrCode.Caption", "package": package, "replacing": "true", "depth": "0", "caption": caption} for package, caption in (("UsrBase", "Order"), ("UsrNext", "Contact"), ("UsrNext", None))]
+    columns = [{"object": "UsrOrder", "column": "UsrCode", "type": "integer", "length": ""}]
+    for way in (list, lambda rows: rows[::-1]):
+        found = SiteBeyond("dev", lambda environment: lambda sql: columns if "information_schema.columns" in sql else way(captions) if "SysLocalizableValue" in sql else way(on_site)).beyond(
+            {"UsrOrder": ("UsrPkg", frozenset())}, {"UsrOrder": "aaaa"}, {"Usr"}, None)
+        assert found.clashes == [("UsrOrder", "bbbb", "aaaa"), ("UsrOrder", "cccc", "aaaa")] and found.columns == [SiteColumn("UsrPkg", "UsrOrder", "UsrCode", "integer", "UsrBase", "Order")]
+
+
 def test_a_site_that_spells_a_name_otherwise():
     """It is the schema of the workspace: not one that only the site has, and its UId is compared."""
     kind, upper = "Usr\u0412\u0438\u0434", "USR\u0412\u0418\u0414"

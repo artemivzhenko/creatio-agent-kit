@@ -1,8 +1,8 @@
 """The tables of the store, and an entry as their rows.
 
-    <workspace>/.creatio-index/crt-ep.sqlite       (next to the package when it is not in a clio workspace)
+    <workspace>/.creatio-index/crt-ep-<format>.sqlite       (next to the package when it is not in a clio workspace)
 
-    meta      (key, value)                              format of the store
+    meta      (key, value)                              FTS5 or not, and what the platform pass read
     packages  (name, uid, version, depends_on, culture, cultures, refreshed_at, unreadable, head)
     nodes     (package, collection, name, kind, uid, caption, summary, parent, entry, made_from)   one per item; a binding is `Data/<name>`,
                                                                            its object the parent
@@ -28,9 +28,8 @@ The tables the S31 passes fill (S26-T03; the rows are theirs, a package refresh 
 `entry` is the entry as JSON, unchanged; `head` the head of the package; the other columns are taken from them when it is saved, for the questions.
 Without FTS5 `captions` is a plain table.
 
-`to_key` is `to_name` in the form names are compared in (`folded`), for the index over it: the rows of the packages are made anew when the format rises,
-so it is never that of an older rule. The rows of the passes are not, so their names are compared by the function `folded` when a question is asked, and so
-are names among rows that are walked anyway.
+`to_key` is `to_name` in the form names are compared in (`folded`), for the index over it. The rows of the passes have no such column: their names are compared by the function
+`folded` when a question is asked, and so are names among rows that are walked anyway.
 
 Three columns say who an item is, in every table of a package: `columns_of` and `node_of` are the only way in and out.
 """
@@ -44,9 +43,9 @@ from crt_ep.domain.schema.identity import NodeId, key_of
 from crt_ep.domain.schema.names import folded
 from crt_ep.domain.schema.references import surest
 
-STORE_FORMAT = "14"  # a new table, column, entry key or head key bumps it, a change of `folded`, or of what an entry means while `INDEX_FORMAT` is that of the current tree: every package is made anew
-# Another format drops the tables of the packages, which the disk gives back, and every index. The tables of the passes keep their rows and their shape: a
-# change of one is a step of its own.
+# One number for the shape of the store and for what stands in it; it is in the name of the file (`STORE_NAME`) and nowhere else. A new table, column, index, entry key or head
+# key raises it, a change of `folded`, and of what an entry says: of the extractors as well. A new number is a workspace without a store: every package is made, and the passes are asked for again.
+STORE_FORMAT = "15"
 OF_ITEMS = ("nodes", "files", "edges", "refs", "captions")
 OF_PACKAGES = ("packages", *OF_ITEMS)
 OF_PASSES = ("platform_captions", "site_columns", "site_schemas")

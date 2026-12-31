@@ -18,7 +18,7 @@ from crt_ep.shared.errors import QueryError
 
 WIDTH = 160
 STALE = "(index stale: built from disk - the store cannot be written here: {})"
-UNSEEN = "(index stale: {} cannot be looked at, so what it holds is missing, or as an earlier call saw it, and so are references to it: {})"
+UNSEEN = "(index stale: {} cannot be looked at: {}. What it holds, and what refers to it, is missing or as an earlier call saw it.)"
 ALONE = "(asked of {} alone: users and bindings in other packages are not shown; the path of the workspace shows them)"
 UNREAD = "(index incomplete: {} could not be read, so references to what they declare may be missing: {})"
 _BY_CULTURE = re.compile(r"(.*/)(resource|data)\.[a-z]{2}-[A-Z]{2}\.(xml|json)")
@@ -37,11 +37,8 @@ type Places = dict[str, Place]  # by the name of the folder, in the order of the
 
 def stale(done: Refreshed) -> list[str]:
     """Why an answer is not that of the store, not of today, or not whole: a line for the store, one for each package, one for the files."""
-    return ([STALE.format(done.stale)] if done.stale else []) + not_seen(done.unseen, done.unread)
-
-
-def not_seen(packages: dict[str, str], paths: tuple[str, ...]) -> list[str]:
-    return [UNSEEN.format(package, why) for package, why in packages.items()] + (
+    paths = done.unread
+    return ([STALE.format(done.stale)] if done.stale else []) + [UNSEEN.format(package, why) for package, why in done.unseen.items()] + (
         [UNREAD.format(f"{len(paths)} file{'s' if len(paths) > 1 else ''}", ", ".join(paths[:3]) + (" ..." if len(paths) > 3 else ""))] if paths else [])
 
 
@@ -170,9 +167,9 @@ def _file_lines(folder: str, files: Stats) -> list[str]:
 
 # ---------- the lookups, a text, a package ----------
 
-def lookups(said: Lookups, places: Places, limit: int, offset: int, call: Call, unseen: bool = False, unread: bool = False, alone: str = "") -> list[str]:
+def lookups(said: Lookups, places: Places, limit: int, offset: int, call: Call, incomplete: bool = False, unseen: bool = False, alone: str = "") -> list[str]:
     lacks_bindings = unseen or any(node.collection == "Data" for node in said.skipped)  # what a binding that cannot be read fills is not known
-    out = [f"{len(said.found)} lookups in {', '.join(places)}", *page([_lookup(found, places, lacks_bindings, unseen or unread or bool(said.skipped)) for found in said.found], call, limit, offset=offset, paged=True)]
+    out = [f"{len(said.found)} lookups in {', '.join(places)}", *page([_lookup(found, places, lacks_bindings, incomplete or bool(said.skipped)) for found in said.found], call, limit, offset=offset, paged=True)]
     if said.undecided:
         out.append(f"  not decided ({len(said.undecided)}; {f'their chain of parents leaves {alone}' if alone else 'parent outside the workspace'} and the stock list):")
         out += page([f"    {fact.node.name} (parent {parent}, {places[fact.node.package].name})" for fact, parent in said.undecided], call, limit, offset=offset, paged=True)
@@ -220,25 +217,22 @@ def _lost(entry: Entry) -> str:
 
 # ---------- the command `index` ----------
 
-def indexed(said: Indexed, place: str, log: str, call: Call, alone: str = "") -> list[str]:
-    stored, own = said.formats
-    rebuilt = f"{alone} rebuilt, another package when it is asked for" if alone else "every package rebuilt"
-    out = [f"{place}: store format {stored}, this toolkit writes {own}; {rebuilt}"] if stored and stored != own else []
-    out += [f"{place}: not a store this toolkit reads ({said.reset}); rebuilt from disk"] if said.reset else []
-    out += not_seen(said.unseen, said.unread)
-    for state in said.states:
-        out += _changed(state, place, log, call, bool(said.unseen or said.unread))
+def indexed(said: Indexed, place: str, log: str, call: Call) -> list[str]:
+    out = [f"{place}: not a store this toolkit reads ({said.reset}); rebuilt from disk"] if said.reset else []
+    out += stale(said.done)
+    for state in said.done.states:
+        out += _changed(state, place, log, call, said.done.is_incomplete)
     for part, words in ((said.installation, _installation), (said.site, _site)):
         if part is not None:
             out += [f"{part.what}: {part.reason}"] if isinstance(part, Failed) else words(part)
     return out
 
 
-def _changed(state: State, place: str, log: str, call: Call, is_partial: bool) -> list[str]:
-    """`is_partial`: this call did not see all; the stored head may not know it, when the store did not take it."""
+def _changed(state: State, place: str, log: str, call: Call, incomplete: bool) -> list[str]:
+    """`incomplete`: this call did not see all; the stored head may not know it, when the store did not take it."""
     changes, bindings = state.changes, sum(node.collection == "Data" for node in state.entries)
     counts = f"; +{len(changes.added)} added, ~{len(changes.changed)} changed, -{len(changes.removed)} removed in {state.head.get('seconds', 0)} s" if changes else (
-        "; up to date" if state.head.get("seen") and not state.unsettled and not is_partial else "; not all of it could be checked, so the next call looks again")
+        "; up to date" if state.head.get("seen") and not state.unsettled and not incomplete else "; not all of it could be checked, so the next call looks again")
     out = [f"{state.package}: {len(state.entries) - bindings} schemas, {bindings} data bindings{counts}  -> {place}"]
     for title, nodes in (("added", changes.added), ("changed", changes.changed), ("removed", changes.removed)):
         if nodes:
@@ -278,7 +272,6 @@ def statistics(said: Statistics | None, place: str, call: Call) -> list[str]:
     if said is None:
         return [f"{place}: no store yet (the first {call('index', None)} builds it)"]
     return [f"{place}: {said.kilobytes:.0f} KB, format {said.format}"
-            + ("" if said.format == said.own_format else f" (this toolkit writes {said.own_format}: the next refresh rebuilds every package)")
             + f", FTS5 {'on' if said.fts5 else 'off (captions is a plain table)'}" + (f", platform {said.platform}" if said.platform else ""),
             "  rows: " + ", ".join(f"{table} {'-' if rows is None else rows}" for table, rows in said.rows.items()),
             *(f"  {name}: built {at}" + (f", {unreadable} unreadable" if unreadable else "") for name, at, unreadable in said.packages)]

@@ -158,7 +158,7 @@ def read_part(package: Path, path: str, format: Format, sources: dict[str, TextF
     file = sources[path] = read_text(package / path)
     try:
         return format.parse(plain_lines(file.text))
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:  # one that nests deeper than Python can follow is no better than one that is broken
         raise UnreadableFile(package / path, str(error)) from None
 
 

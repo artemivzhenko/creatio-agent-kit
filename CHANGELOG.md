@@ -5,6 +5,10 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S72-T09: the store of the index of `crt-ep` has the number of its format in the name of its file, `crt-ep-15.sqlite`, and nowhere else: programs of two formats no longer share a file and rebuild it for each other. A new format is a workspace without a store, so every package is built, and
+  what a pass brought (`index` with a site or an installation) has to be asked for once more. The older `crt-ep.sqlite` is not used any more and can be deleted, as the whole folder can. The number of the extractors and the copy in each package are gone. Packages that went are deleted with
+  one statement a table. Who depends on an item is listed in one order, by item and then by edge, whatever the rows are in; so is what a site has beyond the workspace. JSON that nests too deep counts as a broken file, in settings and descriptors as well. `prefixes` in `project.json` that is
+  no list of texts counts as not given and no longer stops `index`. The line on a package that cannot be looked at is shorter. Restart a server that ran before the update.
 - S72-T17: a question of the index of `crt-ep` about one package looks at the whole workspace. Before, a change in another package was not seen while the package had none of its own, and nothing said so. Only the package that was asked for is made again and saved, and no other one is
   forgotten. `find` and `lookups` of one package say that users and bindings in other packages are not shown. Another package that cannot be looked at is named, in the answer of `index` as well, and stops nothing; `index` does not say `up to date` then, and what was made
   from its files meanwhile is made again when they are other ones once it opens. After a new format of the store it says which package was rebuilt. The path of a package can be typed as `.` or with `..`;

@@ -11,7 +11,7 @@ from pathlib import Path
 from crt_ep.application.index import passes, queries
 from crt_ep.application.index.coordinator import Parts, Refreshed, refresh
 from crt_ep.infrastructure.files.files import read_text
-from crt_ep.infrastructure.files.project import culture_of, installation_of, read_settings, usable_settings
+from crt_ep.infrastructure.files.project import culture_of, installation_of, prefixes_of, read_settings, usable_settings
 from crt_ep.infrastructure.files.workspace import Workspace
 from crt_ep.infrastructure.index.store import INDEX_DIR, STORE_NAME, SqliteStore
 from crt_ep.infrastructure.legacy.kinds import CurrentKinds, site_rows
@@ -30,8 +30,8 @@ def index_workspace(path: Path | str, rebuild: bool = False, stats: bool = False
     installed = installation_of(settings, parts.files.root)
     try:
         said = passes.index(parts, parts.store, rebuild=rebuild, platform=version or None, installation=Installation(installed, _text) if installed else None,
-                            site=SiteBeyond(env, site_rows) if env else None, prefixes=set(settings.get("prefixes") or ()), stats=stats)
-        return render("index", text.indexed(said, parts.store.place, parts.store.log, call, _alone(parts.files)) + (text.statistics(said.statistics, parts.store.place, call) if stats else []), cut)
+                            site=SiteBeyond(env, site_rows) if env else None, prefixes=prefixes_of(settings), stats=stats)
+        return render("index", text.indexed(said, parts.store.place, parts.store.log, call) + (text.statistics(said.statistics, parts.store.place, call) if stats else []), cut)
     finally:
         parts.store.close()
 
@@ -40,14 +40,14 @@ def find_schema(path: Path | str, name: str, limit: int = DEFAULT_LIMIT, offset:
     """Where a schema lives and what touches it: package, kind, files, what it refers to, who refers to it, its data bindings."""
     text.page([], call, limit, offset=offset)
     with refreshed(path) as (parts, done, places):
-        return _answer("find", done, text.whereabouts(name, queries.find_schema(done.store, parts.files, name), places, limit, offset, call, incomplete=bool(done.unseen or done.unread), alone=_alone(parts.files)), cut)
+        return _answer("find", done, text.whereabouts(name, queries.find_schema(done.store, parts.files, name), places, limit, offset, call, incomplete=done.is_incomplete, alone=_alone(parts.files)), cut)
 
 
 def lookups(path: Path | str, limit: int = DEFAULT_LIMIT, offset: int = 0, call: Call = default_call, cut: Cut = uncut) -> str:
     """Every lookup of the workspace with package, caption, own columns, data bindings and how many items refer to it."""
     text.page([], call, limit, offset=offset)
     with refreshed(path) as (parts, done, places):
-        return _answer("lookups", done, text.lookups(queries.lookups(done.store, parts.kinds, [state.head for state in done.states]), places, limit, offset, call, unseen=bool(done.unseen), unread=bool(done.unread), alone=_alone(parts.files)), cut)
+        return _answer("lookups", done, text.lookups(queries.lookups(done.store, parts.kinds, [state.head for state in done.states]), places, limit, offset, call, incomplete=done.is_incomplete, unseen=bool(done.unseen), alone=_alone(parts.files)), cut)
 
 
 def find_text(path: Path | str, pattern: str, kind: str = "", context: int = 0, limit: int = DEFAULT_LIMIT, call: Call = default_call, cut: Cut = uncut) -> str:
@@ -55,7 +55,7 @@ def find_text(path: Path | str, pattern: str, kind: str = "", context: int = 0, 
     wanted = queries.searched(pattern, context)
     text.page([], call, limit)
     with refreshed(path) as (parts, done, places):
-        return _answer("find-text", done, text.hits(pattern, queries.find_text(done.store, parts.files, wanted, kind, context), places, kind, limit, call, incomplete=bool(done.unseen or done.unread)), cut)
+        return _answer("find-text", done, text.hits(pattern, queries.find_text(done.store, parts.files, wanted, kind, context), places, kind, limit, call, incomplete=done.is_incomplete), cut)
 
 
 def package_lines(path: Path | str, kind: str = "", call: Call = default_call, cut: Cut = uncut) -> str:

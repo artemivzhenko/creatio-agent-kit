@@ -124,7 +124,7 @@ def test_typed_refs_and_lookups_words():
     one = Lookup(ObjectFact(ORDER, "BaseLookup", "Order", ""), False, [], "", [], 0, 0)
     lost = "not found in what could be read"
     for skipped, given, said, users in (({}, {}, "none", "0"), ({VIEW: "sql"}, {}, "none", "0 in what could be read"), ({BINDING: "data"}, {}, lost, "0 in what could be read"),
-                                        ({}, {"unseen": True}, lost, "0 in what could be read"), ({}, {"unread": True}, "none", "0 in what could be read")):
+                                        ({}, {"incomplete": True, "unseen": True}, lost, "0 in what could be read"), ({}, {"incomplete": True}, "none", "0 in what could be read")):
         assert lookups(Lookups([one], [], skipped), PLACES, 0, 0, default_call, **given)[1].endswith(f"  bindings: {said}  used by {users}"), (skipped, given)
     assert lookups(Lookups([Lookup(one.fact, False, [], "", [], 3, 12)], [], {VIEW: "sql"}), PLACES, 0, 0, default_call)[1].endswith("  used by 3, mentioned by 12 in what could be read")
     try:

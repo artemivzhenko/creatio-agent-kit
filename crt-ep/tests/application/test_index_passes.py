@@ -38,9 +38,6 @@ class Around:
     def own_columns(self, name):
         return frozenset({f"{name}Column"})
 
-    def formats(self):
-        return "4", "4"
-
     def platform(self):
         return self.said, self.captions_there
 
@@ -109,7 +106,7 @@ def test_a_pass_that_fails_leaves_the_index_and_the_other_one():
     around = Around()
     around.fails = RuntimeError("no such site")
     done = index(around, site=around, installation=around)
-    assert done.site == Failed("site dev", "no such site") and done.installation.captions == 2 and len(done.states) == 2
+    assert done.site == Failed("site dev", "no such site") and done.installation.captions == 2 and len(done.done.states) == 2
 
 
 def test_a_workspace_that_was_not_seen_whole_is_not_compared():

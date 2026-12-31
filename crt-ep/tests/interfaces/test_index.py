@@ -21,7 +21,6 @@ TOOLS = ROOT.parent / "creatio-knowledge-base/no-code/tools"
 sys.path += [str(TOOLS), str(ROOT / "parity")]  # the bridge needs the current tree
 
 from creatio_schemas.describe import index as old_index  # noqa: E402
-from creatio_schemas.describe import store as old_store  # noqa: E402
 from creatio_schemas.entity import EntitySchema  # noqa: E402
 from creatio_schemas.page import PageSchema  # noqa: E402
 from creatio_schemas.workspace import Workspace as OldWorkspace  # noqa: E402
@@ -92,14 +91,6 @@ def in_line(ws):
     return {head["seen"] for head in heads} == {Workspace(ws).look().digest} and len({head["names"] for head in heads}) == 1
 
 
-def changed(ws, *statements):
-    """Rows as another version could have left them."""
-    connection = sqlite3.connect(ws / ".creatio-index" / store.STORE_NAME)
-    with connection:
-        [connection.execute(statement) for statement in statements]
-    connection.close()
-
-
 def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(text if isinstance(text, bytes) else text.encode())
@@ -121,7 +112,7 @@ def test_the_index_follows_the_disk():
     with workspace(UsrPkg=PAGES) as ws:
         package = ws / "packages/UsrPkg"
         first = index_workspace(ws)
-        assert "UsrPkg: 5 schemas" in first and "+5 added" in first and (ws / ".creatio-index/crt-ep.sqlite").is_file()
+        assert "UsrPkg: 5 schemas" in first and "+5 added" in first and (ws / ".creatio-index" / store.STORE_NAME).is_file()
         assert "up to date" in index_workspace(ws)
         shutil.copytree(RULES / "Schemas/UsrPkgBusinessRule", package / "Schemas/UsrPkgBusinessRule")  # as after a pull
         again = index_workspace(ws)
@@ -176,7 +167,7 @@ def test_side_by_side_with_the_current_tree():
         for _ in range(2):  # neither takes the store of the other for a broken one of its own
             assert "rebuilt" not in index_workspace(ws) + old_index.index_workspace(ws)
         assert "up to date" in index_workspace(ws) and "up to date" in old_index.index_workspace(ws)
-        assert {"crt-ep.sqlite", "index.sqlite"} <= {path.name for path in (ws / ".creatio-index").iterdir()}
+        assert {store.STORE_NAME, "index.sqlite"} <= {path.name for path in (ws / ".creatio-index").iterdir()}
 
 
 def test_a_store_outside_the_workspace_leaves_it_untouched():
@@ -316,7 +307,7 @@ def test_what_is_not_in_line_is_said():
         (ws / "packages/UsrPkg/SqlScripts").mkdir()
         ask(ws)
         with patch.object(os, "scandir", lambda path=".": closing(ws / "packages/UsrPkg/Schemas") if Path(path) == ws / "packages/UsrPkg/SqlScripts" else scandir(path)):
-            assert find_schema(ws / "packages/UsrPkg", "UsrOrder").startswith("(index stale: UsrPkg cannot be looked at, ")  # nothing of it is gone, and nobody knows what came
+            assert find_schema(ws / "packages/UsrPkg", "UsrOrder").startswith("(index stale: UsrPkg cannot be looked at: ")  # nothing of it is gone, and nobody knows what came
 
 
 def test_a_descriptor_that_says_nobody_is_an_error_of_its_own_item_alone():
@@ -439,7 +430,7 @@ def test_a_new_version_of_the_platform_beside_any_other_change():
 
 # ---------- what an entry holds ----------
 
-def test_bindings_resources_and_an_older_format():
+def test_bindings_and_resources():
     with workspace(UsrPkg=DATA) as ws:
         package = ws / "packages/UsrPkg"
         assert [key["value"] for key in refreshed(package)[0].entries["Data/UsrStatus"]["keys"]] == ["New", "In progress", "Done"]
@@ -457,10 +448,6 @@ def test_bindings_resources_and_an_older_format():
         assert "resources:" in said and "Data/UsrStatus (2 rows, UsrPkg)" in said
         with patch.object(Workspace, "text", side_effect=AssertionError("unexpected file read")):
             assert "Data/UsrStatus (2 rows)" in lookups(package)
-        changed(ws, "update packages set head = replace(head, '\"format\": 9', '\"format\": 1')", "update nodes set entry = replace(entry, '\"rows\": 2', '\"rows\": 99')")
-        assert stored(package).head["format"] == 1 and stored(package).entries["Data/UsrStatus"]["rows"] == 99
-        again, _ = refreshed(package)
-        assert again.head["format"] == 9 and again.entries["Data/UsrStatus"]["rows"] == 2
 
 
 def test_captions_in_the_culture_with_the_most_keys():
@@ -704,7 +691,7 @@ def test_a_store_that_cannot_be_written():
         assert find_schema(ws, "UsrOrder3").startswith("UsrOrder3  object in UsrPkg")
 
 
-def test_a_damaged_and_an_older_store_are_rebuilt():
+def test_a_damaged_store_is_rebuilt():
     with workspace(UsrPkg=PAGES, UsrPkg2=PAGES) as ws:
         out = index_workspace(ws, stats=True).splitlines()
         db = ws / ".creatio-index" / store.STORE_NAME
@@ -737,17 +724,6 @@ def test_a_damaged_and_an_older_store_are_rebuilt():
             said = mends()
             assert said.startswith("UsrOrder  object in UsrPkg") if number == 0 else "(database disk image is malformed); rebuilt from disk" in said.splitlines()[0], said
             assert "UsrOrder" in stored(ws / "packages/UsrPkg").entries
-        old_index.index_workspace(ws)
-        for mends in (find_schema, index_workspace):  # a real store of format 4: that of the current tree has the same tables
-            for path in db.parent.glob(db.name + "*"):
-                path.unlink()
-            shutil.copyfile(db.with_name("index.sqlite"), db)
-            said = mends(ws, "UsrOrder").splitlines() if mends is find_schema else mends(ws).splitlines()
-            assert said[0].startswith("UsrOrder  object in UsrPkg") if mends is find_schema else said[0] == f"{db}: store format 4, this toolkit writes {store.STORE_FORMAT}; every package rebuilt", said
-            assert "up to date" in index_workspace(ws).splitlines()[0] and "UsrOrder" in stored(ws / "packages/UsrPkg2").entries, mends
-        old_store.connect(db).close()  # a program of format 4 that was not restarted writes its number, and nothing else changes
-        said = index_workspace(ws, stats=True).splitlines()
-        assert "up to date" in said[0] and any(f"KB, format {store.STORE_FORMAT}, FTS5 " in line for line in said) and not any("rebuil" in line for line in said), said
 
 
 def test_an_object_and_a_script_of_one_name():
@@ -892,6 +868,15 @@ def test_a_site_beyond_the_workspace():
         with patch.object(door, "site_rows", unknown):
             assert index_workspace(ws, env="dev").splitlines()[-1] == "site dev: no environment dev"
         assert find_schema(ws, "UsrFar").startswith("UsrFar  object 'Far'")  # what the last pass found stays
+
+
+def test_prefixes_that_are_no_list_of_texts_count_as_not_given():
+    """The names of the workspace say them then, as without the key; it stopped `index` before."""
+    with workspace(UsrPkg=PAGES) as ws:
+        for number, prefixes in enumerate((7, True, {"Usr": 1}, "Abc", [["Abc"]], [{}], [1], ["Abc", None], ["\ud800"], [""], [], None)):
+            write(ws / "project.json", json.dumps({"prefixes": prefixes, "note": number}))
+            with patch.object(door, "site_rows", lambda environment: lambda sql: []):
+                assert index_workspace(ws).startswith("UsrPkg: ") and index_workspace(ws, env="dev").endswith("(prefixes Usr)"), prefixes
 
 
 def test_the_prefixes_of_a_flat_folder_of_packages():
@@ -1073,7 +1058,7 @@ def test_three_states_table():
         with patch.object(os, "scandir", closed_pkg):
             ans = ask_all(ws)
         for key, out in ans.items():
-            assert "(index stale: UsrOther cannot be looked at, " in out, (key, out)
+            assert "(index stale: UsrOther cannot be looked at: " in out, (key, out)
             assert "nothing" not in out.lower() and "no schema named" not in out.lower(), (key, out)
         assert "UsrNobody: not found in what could be read" in ans["find_missing"], ans["find_missing"]
         assert "used by: not found in what could be read" in ans["find_unused"], ans["find_unused"]
@@ -1106,34 +1091,13 @@ def test_object_null_or_list_metadata_and_malformed_descriptors():
             assert find_schema(ws, "UsrOrder").startswith("UsrOrder  cannot read, in UsrPkg: "), bad
     with workspace(UsrPkg=OBJECTS) as ws:
         package = ws / "packages/UsrPkg"
-        for number, raw in enumerate(("null", "[]", '{"Descriptor": null}', '{"Descriptor": []}')):
+        for number, raw in enumerate(("null", "[]", '{"Descriptor": null}', '{"Descriptor": []}', '{"Descriptor": ' + "[" * 200_000 + "]" * 200_000 + "}")):
             write(package / f"Schemas/UsrBad{number}/descriptor.json", raw)
             write(package / f"Schemas/UsrBad{number}/metadata.json", '{"MetaData": {"Schema": {}}}')
         found = refreshed(package)[0].entries
-        assert "error" not in found["UsrOrder"] and all("error" in found[f"UsrBad{number}"] for number in range(4)), found
+        assert "error" not in found["UsrOrder"] and all("error" in found[f"UsrBad{number}"] for number in range(5)), list(found)
         where = find_schema(ws, "UsrOrder")
-        assert where.startswith("UsrOrder  object in UsrPkg") and "partial: skipped 4 unreadable items" in where, where
-
-
-def test_store_format_10_rebuilds_null_metadata_object():
-    with workspace(UsrPkg=OBJECTS) as ws:
-        package, db = ws / "packages/UsrPkg", ws / ".creatio-index" / store.STORE_NAME
-        assert store.STORE_FORMAT == "14"
-        write(package / "Schemas/UsrOrder/metadata.json", "null")
-        index_workspace(ws)
-        assert "expected a JSON object" in stored(package).entries["UsrOrder"]["error"]
-        # Simulate a store written under format 10 that kept UsrOrder as a good object under the current `seen`.
-        changed(
-            ws,
-            "pragma user_version = 10",
-            "update meta set value = '10' where key = 'format'",
-            "update packages set unreadable = 0, head = replace(head, '\"store\": \"14\"', '\"store\": \"10\"')",
-            "update nodes set summary = '6 columns (0 own), parent BaseEntity', parent = 'BaseEntity', "
-            "entry = json_remove(entry, '$.error') where name = 'UsrOrder'",
-        )
-        assert find_schema(ws, "UsrOrder").startswith("UsrOrder  cannot read, in UsrPkg: ")
-        assert "expected a JSON object" in stored(package).entries["UsrOrder"]["error"]
-        assert rows(ws, "pragma user_version")[0] == [(14,)]
+        assert where.startswith("UsrOrder  object in UsrPkg") and "partial: skipped 5 unreadable items" in where, where
 
 
 def test_matched_again_gives_the_same_reasons_as_a_build_over_all_fixtures():
