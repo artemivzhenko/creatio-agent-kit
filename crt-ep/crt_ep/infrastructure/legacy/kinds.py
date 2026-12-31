@@ -50,6 +50,7 @@ from crt_ep.application.ports.kinds import Hit, Inputs, Item
 from crt_ep.domain.schema.identity import Identity, NodeId, logical_uid
 from crt_ep.domain.schema.names import folded
 from crt_ep.domain.schema.references import SchemaEdge
+from crt_ep.shared.text import is_text
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(old_files.__file__)))
 
@@ -126,7 +127,7 @@ def _item(package: Path, node: NodeId, files: Iterable[str], culture: str, platf
         data = descriptor.data if hasattr(descriptor, "data") else descriptor
         if isinstance(data, dict):
             found["manager"] = data.get("ManagerName")
-            found["uid"], found["name"] = (data[key] if isinstance(data.get(key), str) and data[key] else None for key in ("UId", "Name"))
+            found["uid"], found["name"] = (data[key] if is_text(data.get(key)) and data[key] else None for key in ("UId", "Name"))
             found["uid"] = found["uid"] and found["uid"].lower()
     except Exception as error:  # noqa: BLE001 - one broken schema must not stop the index
         found["error"] = located(package, files, _without_hook(error))

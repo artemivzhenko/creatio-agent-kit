@@ -6,16 +6,14 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from crt_ep.domain.csharp.type_places import declared_type_names, is_type_place
+from crt_ep.domain.csharp.type_places import aliases_in, declared_type_names, is_type_place, strings_in
 from crt_ep.domain.schema.identity import Identity, is_uid, logical_uid
 from crt_ep.domain.schema.names import folded
-from crt_ep.domain.schema.references import surest
+from crt_ep.domain.schema.references import TOKEN_RE, surest
 from crt_ep.shared.text import mask
 
 from .inputs import Reading
 
-# UIds and Latin names, as the current tree finds them, so an object with a Cyrillic name has no users by text.
-TOKEN_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z_][A-Za-z0-9_]{2,}")  # GUID first: one may start with a letter
 type _Pending = tuple[set[str], set[str], tuple[str, ...]]  # (folded keys from `names`, exact tokens from `types`, spellings allowed for C# `type`)
 
 
@@ -135,7 +133,7 @@ def _code_reasons(text: str, masked: str, targets: Mapping[str, _Pending]) -> di
     by_key, by_exact, alt = _match_tables(targets)
     exact_map = {target: frozenset(exacts) for target, (_, _, exacts) in targets.items()}
     pattern = re.compile(r"\b(?:" + alt + r")\b", re.ASCII | re.IGNORECASE)
-    found = dict.fromkeys(targets, "text")
+    found, aliases = dict.fromkeys(targets, "text"), aliases_in(masked)
     last_pos, last_ch = 0, ""
     for match in pattern.finditer(text):
         start, end = match.span()
@@ -153,7 +151,7 @@ def _code_reasons(text: str, masked: str, targets: Mapping[str, _Pending]) -> di
         for target in hits:
             if in_lit:
                 found[target] = surest(found[target], "literal")
-            elif in_code and found[target] != "type" and token in exact_map[target] and is_type_place(masked, start, end):
+            elif in_code and found[target] != "type" and token in exact_map[target] and token not in aliases and is_type_place(masked, start, end):
                 found[target] = "type"
     return found
 
@@ -165,7 +163,8 @@ def mentioned(
     deps: Iterable[str] = (),
 ) -> dict[str, str]:
     """{item: surest reason} named in `texts` (`(path, text)` pairs), itself excluded, also when another item spells its name otherwise.
-    Asks `found.names` by the folded token first and then `found.types` by the token as it stands; inspects only texts with a non-`uid`/non-`metadata` hit."""
+    Asks `found.names` by the folded token first and then `found.types` by the token as it stands; inspects only texts with a non-`uid`/non-`metadata` hit.
+    A UId in a comment of a `.cs` is a mention like a name there."""
     names, spellings, types = found.names, found.spellings, found.types
     own_key = folded(own)
     dep_keys = {folded(name) for name in deps}
@@ -173,12 +172,15 @@ def mentioned(
     for path, text in texts:
         in_names: dict[str, set[str]] = {}
         in_types: dict[str, set[str]] = {}
+        is_code, quoted = path.lower().endswith(".cs"), None  # `quoted`: the tokens of its strings, once a UId asks for them
         for token in set(TOKEN_RE.findall(text)):
             key = folded(token)
             if target := names.get(key):
                 if folded(target) == own_key:
                     continue
-                if is_uid(token):
+                if is_code and quoted is None and is_uid(token):
+                    quoted = set(TOKEN_RE.findall(strings_in(text)))
+                if is_uid(token) and (not is_code or token in quoted):
                     reasons[target] = "uid"
                 else:
                     in_names.setdefault(target, set()).add(key)

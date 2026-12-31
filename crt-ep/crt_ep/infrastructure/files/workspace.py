@@ -10,6 +10,7 @@ from crt_ep.domain.package.model import Package
 from crt_ep.domain.schema.identity import Identity
 from crt_ep.domain.schema.model import identity_of
 from crt_ep.shared.errors import UnreadableFile
+from crt_ep.shared.text import is_text
 
 from . import scan
 from .files import decode_text, read_text
@@ -61,7 +62,9 @@ class Workspace:
                 path = look.path(place, "descriptor.json")
                 if look.stamp(path):
                     try:
-                        found[place] = identity_of(json.loads(read_text(self.root / path).text)["Descriptor"])
+                        said = identity_of(json.loads(read_text(self.root / path).text)["Descriptor"])
+                        if is_text(f"{said.uid}{said.name}{said.manager}"):
+                            found[place] = said
                     except (ValueError, KeyError, TypeError, AttributeError):  # no JSON, or not the shape of a descriptor
                         continue
                     except OSError:  # gone since the look, or closed to us

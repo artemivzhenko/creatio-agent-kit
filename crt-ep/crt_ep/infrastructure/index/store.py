@@ -220,8 +220,8 @@ class SqliteStore:
         """`<built>\t<package>\t<kind>\t<item>\t<error>` a line: the file a person reads to see what the parsers choke on."""
         lines = []
         for node, entry in entries.items():
-            lines += [f"{head['built']}\t{package}\t{what}\t{key_of(node)}\t{entry[field]}"
-                      for field, what in (("error", kind_of(node, entry)), ("deps_error", "deps"), ("captions_error", "captions")) if entry.get(field)]
+            lines += [f"{head['built']}\t{package}\t{what}\t{key_of(node)}\t{', '.join(entry[field]) if field == 'unread' else entry[field]}"
+                      for field, what in (("error", kind_of(node, entry)), ("deps_error", "deps"), ("captions_error", "captions"), ("unread", "unread")) if entry.get(field)]
         if lines:
             try:
                 with open(self.log, "a", encoding="utf-8") as file:
@@ -292,6 +292,11 @@ class SqliteStore:
 
     def unreadable(self) -> dict[NodeId, str]:
         found = self._ranked(f"select {NODE}, n.kind from nodes n where n.{{pkgs}} and json_extract(n.entry, '$.error') is not null order by n.name")
+        return {node_of(*node): kind for *node, kind in found}
+
+    def half_read(self) -> dict[NodeId, str]:
+        found = self._ranked(f"select {NODE}, n.kind from nodes n where n.{{pkgs}} and json_extract(n.entry, '$.error') is null "
+                             "and coalesce(json_extract(n.entry, '$.deps_error'), json_extract(n.entry, '$.unread')) is not null order by n.name")
         return {node_of(*node): kind for *node, kind in found}
 
     def files_of(self, kind: str = "") -> list[ItemFiles]:

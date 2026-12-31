@@ -1,10 +1,11 @@
 """Reference reasons and C# type-position rules, from memory: no files needed."""
 
+from time import perf_counter
 from unittest.mock import patch
 
 from crt_ep.application.index import symbols as index_symbols
 from crt_ep.application.index.symbols import Symbols, mentioned
-from crt_ep.domain.csharp.type_places import declared_type_names, is_type_place
+from crt_ep.domain.csharp.type_places import aliases_in, declared_type_names, is_type_place, strings_in
 from crt_ep.domain.schema.references import CONFIRMED, REASONS, UNCONFIRMED_EDGE_VIAS, is_confirmed, surest
 from crt_ep.shared.text import mask
 
@@ -56,7 +57,7 @@ def test_every_csharp_type_position():
         ("typeof", "var t = typeof(UsrBox);"),
         ("typeof_qualified", "var t = typeof(Ns.UsrBox);"),
         ("typeof_array", "var t = typeof(UsrBox[]);"),
-        ("nameof", "var n = nameof(UsrBox);"),
+        ("nameof_static", "var n = nameof(UsrBox.Create);"),
         ("is", "if (x is UsrBox) { }"),
         ("is_not", "if (x is not UsrBox) { }"),
         ("is_pattern", "if (x is UsrBox b) { }"),
@@ -125,6 +126,12 @@ def test_every_csharp_type_position():
     assert declared_type_names("class UsrB {}\ninterface IUsrA {}\nstruct UsrB {}") == ["IUsrA", "UsrB"]
     assert declared_type_names("// the class that does work\n/* interface Fake */\n[Attr]\npublic sealed record class UsrReal {}\n") == ["UsrReal"]
     assert declared_type_names("// class that\n") == []
+    for text, declared in (
+            ("/*\npublic class UsrGhost {}\n*/\nclass UsrReal {}", ["UsrReal"]), ("/* a\n*/ class UsrReal {}", ["UsrReal"]), ("/*\nclass UsrGhost {}", []),  # to the end of the file
+            ('var a = "/*";\nclass UsrReal {}\nvar b = "*/";', ["UsrReal"]), ("// see /*\nclass UsrReal {}\n// */", ["UsrReal"]), ("var a = '\"'; /*\nclass UsrGhost {}\n*/", []),
+            ('var a = @"\\";\n/*\nclass UsrGhost {}\n*/', []), ('var a = $@"\nclass UsrGhost {}\n""/*";\nclass UsrReal {}', ["UsrReal"]),
+            ("#region Don't\nclass UsrReal {}\n#endregion '", ["UsrReal"]), ('[Usr("a]b")]\nclass UsrReal {}', ["UsrReal"])):
+        assert declared_type_names(text) == declared, text
     assert declared_type_names("void F<T>() where T :\nclass\nwhere U : struct\n") == []
     assert declared_type_names("public class where {}\n") == []
 
@@ -135,6 +142,7 @@ def test_csharp_traps_are_not_type():
         ("member_read", "var x = obj.UsrBox;", "text"),
         ("member_chain", "var x = obj.UsrBox.Name;", "text"),
         ("member_null_cond", "var x = obj?.UsrBox;", "text"),
+        ("nameof", "string Test(int UsrBox) => nameof(UsrBox);", "text"),  # the parameter; nothing in the text says that it is the type
         ("nameof_member", "var n = nameof(obj.UsrBox);", "text"),
         ("enum_in_is", "if (x is OtherEnum.UsrBox) { }", "text"),
         ("using_ns", "using MyCompany.UsrBox;", "text"),
@@ -190,6 +198,49 @@ def test_csharp_traps_are_not_type():
         masked = mask(code)
         at = masked.index(kw)
         assert not is_type_place(masked, at, at + len(kw)), (kw, code)
+
+
+def test_a_name_the_file_gives_an_alias_is_not_the_type():
+    for text, said in (("using UsrBox = System.String;\nclass A { UsrBox b; }", "text"), ("namespace N {\n    using UsrBox=System.String;\n    class A { UsrBox b = new UsrBox(); }\n}", "text"),
+                       ("// using UsrBox = System.String;\nclass A { UsrBox b; }", "type"), ("using Box = Usr.Other;\nclass A { UsrBox b; }", "type"),
+                       ("using System; using UsrBox = System.String;\nclass A { UsrBox b; }", "text"), ("namespace N { using UsrBox = System.String; class A { UsrBox b; } }", "text"),
+                       ("using\n    UsrBox\n    = System.String;\nclass A { UsrBox b; }", "text"), ("using @UsrBox = System.String;\nclass A { @UsrBox b; }", "text"), ("global using UsrBox = System.String;\nclass A { UsrBox b; }", "text"), ("class A { void F() { using (UsrBox = null) { } UsrBox b; } }", "type")):
+        assert reason("Files/cs/A.cs", text) == said, text
+
+
+def test_a_uid_has_an_end_and_a_place():
+    for path, text, said in (
+            ("Files/cs/A.cs", f'var a = "{UID}";', "uid"), ("Files/cs/A.cs", f"var a = @\"where Id = '{UID.upper()}'\";", "uid"), ("Files/cs/A.cs", f'// {UID}\nvar a = "{UID}";', "uid"),
+            ("Files/cs/A.cs", f'var a = "x"; // {UID}', "text"), ("Files/cs/A.cs", f"/* {UID} */", "text"), ("Files/cs/A.cs", f'// "{UID}"', "text"),
+            ("Schemas/UsrA/metadata.json", f'{{"a": "{UID}"}}', "uid"), ("Schemas/UsrA/UsrA.js", f"// {UID}", "uid"), ("SqlScripts/UsrA/UsrA.sql", f"-- {UID}", "uid"),
+            *(("Files/cs/A.cs", f'var a = "\\{escape}{UID}";', "uid") for escape in "0abf"), ("Files/cs/A.cs", f'var a = "\\0{UID}a";', None), ("Files/cs/A.cs", f'var a = "\\x0{UID}";', None),
+            *((path, form.format(UID), None) for path in ("Files/cs/A.cs", "Schemas/UsrA/metadata.json") for form in ('"{}a"', '"a{}"', '"0{}"', "{}0"))):
+        found = mentioned([(path, text)], Symbols({UID: "UsrBox"}, {}, {}), "UsrSelf")
+        assert found == ({"UsrBox": said} if said else {}), (path, text, found)
+    assert mentioned([("Files/cs/A.cs", f'// {UID}\nnew UsrBox();')], Symbols({UID: "UsrBox", "usrbox": "UsrBox"}, {"usrbox": ("UsrBox",)}, {}), "UsrSelf") == {"UsrBox": "type"}
+
+
+def test_a_raw_string_ends_with_its_own_number_of_quotes():
+    for text, declared in (('class A { string s = """\nclass UsrDead {}\n"""; }\nclass UsrReal {}', ["A", "UsrReal"]), ('var a = $$""""\n"""\nclass UsrDead {}\n"""";\nclass UsrReal {}', ["UsrReal"]),
+                           ('var a = @"""\nclass UsrDead {}\n""";\nclass UsrReal {}', ["UsrReal"]), ('var a = "";\nclass UsrReal {}\nvar b = "";', ["UsrReal"]), ('var a = "open /*\nclass UsrReal {}', ["UsrReal"])):
+        assert declared_type_names(text) == declared, text
+
+
+def test_the_label_of_a_region_is_no_literal():
+    for label in ('"""', '@"', 'C# 11 """ raw strings', '5" and "6', f'"{UID}"', "/* old", "it's"):
+        for text in (f"#region {label}\nclass UsrReal {{}}\n#endregion {label}\n", f"class A {{\n    # region {label}\n}}\nclass UsrReal {{}}\n"):
+            assert "UsrReal" in declared_type_names(text) and strings_in(text) == "", text
+    assert strings_in('var a = """\n#region "x"\n""";') == '"""\n#region "x"\n"""'  # inside a string it is a part of it
+    assert mentioned([("Files/cs/A.cs", f'#region "{UID}"\n#endregion\n')], Symbols({UID: "UsrBox"}, {}, {}), "UsrSelf")["UsrBox"] in ("literal", "text")
+
+
+def test_a_literal_that_does_not_close_is_read_once():
+    for text in ('"""\n' + '\\"' * 16_000 + '\n"""', 'var s = "' + '\\"' * 16_000, 'class A { string s = ' + '"' * 64_000 + 'a' + '"' * 63_999 + 'b' + '"' * 64_000 + '; }', *(unit * 16_000 for unit in ('@"', '@"""', '@"" ', '"""', '""" ', '"""" """', "/*", "/* ", "'", "'\\", '"\n', '"\\\n', '$"{"', '"\\', "using ", "; ", "\n"))):
+        for asked in (declared_type_names, strings_in, aliases_in):
+            began = perf_counter()
+            asked(text)
+            assert perf_counter() - began < 0.1, (asked.__name__, text[:12])
+    assert declared_type_names('class A { string s = """\n' + '\\"' * 9 + '\n"""; }\nclass UsrReal {}') == ["A", "UsrReal"]
 
 
 def test_surest_wins_within_one_file():

@@ -65,6 +65,9 @@ def test_the_lines_of_a_package():
     whole, view, rows = f"  object    {'UsrOrder':<36} {repr('Order'):<34} 2 columns", f"  ?         {'UsrView':<36} {'':<34} cannot read: broken", f"  data      {'Data/UsrRows':<36} {'':<34} cannot read: empty"
     for kind, expected in (("", [whole, view, rows]), ("error", [view, rows]), ("schema", [view]), ("object", [whole]), ("page", []), ("data", [])):
         assert package(entries, kind) == expected, kind
+    entries = {ORDER: {"kind": "object", "caption": "", "summary": "", "deps_error": "KeyError: 'a'", "unread": ["a.cs"]}, BINDING: {"rows": 1, "unread": ["a.json", "b.json"]}}
+    assert package(entries, "error") == [f"  object    {'UsrOrder':<36} {'':<34} its references: KeyError: 'a'", f"  data      {'Data/UsrRows':<36} {'':<34} not read: a.json, b.json"]
+    assert package(entries) == [f"  object    {'UsrOrder':<36} {repr(''):<34} "]
 
 
 def test_a_schema_and_a_script_of_one_name():
@@ -95,6 +98,14 @@ def test_a_search_says_what_it_could_not_read():
     assert whereabouts("UsrNone", Whereabouts([], [], [], {}), PLACES, 0, 0, default_call, incomplete=True) == ["UsrNone: not found in what could be read"]
 
 
+def test_an_item_that_is_shown_is_not_called_unreadable():
+    broken, half, lists = {BINDING: "data"}, {VIEW: "sql"}, "package('/ws/packages/UsrFar', kind='error')"
+    for skipped, line in ((half, f"partial: 1 items not read whole (UsrFar/UsrView) - 1 items not read whole ({lists} lists them)"),
+                          (broken | half, f"partial: skipped 1 unreadable items (UsrPkg/Data/UsrRows), 1 items not read whole (UsrFar/UsrView) - 1 items unreadable, 1 items not read whole (package('C:/ws/packages/UsrPkg', kind='error'), {lists} lists them)")):
+        for said in (whereabouts("UsrNone", Whereabouts([], [], [], skipped, half), PLACES, 0, 0, default_call), lookups(Lookups([], [], skipped, half), PLACES, 0, 0, default_call)):
+            assert said[-1] == line, said
+
+
 def test_typed_refs_and_lookups_words():
     entry = {"kind": "object", "summary": "2 columns", "caption": "Order", "files": {},
              "refs": ["UsrA", "UsrB", "UsrC", "UsrD"], "reasons": {"UsrA": "uid", "UsrB": "literal", "UsrC": "type", "UsrD": "text"}}
@@ -110,6 +121,12 @@ def test_typed_refs_and_lookups_words():
     lk = lookups(Lookups([Lookup(ObjectFact(ORDER, "BaseLookup", "Order", ""), False, [], "1", [], 3, 12),
                           Lookup(ObjectFact(NodeId("UsrPkg", "Schemas", "UsrKind"), "BaseLookup", "Kind", ""), False, [], "0", [], 2, 0)], [], {}), PLACES, 0, 0, default_call)
     assert lk[1].endswith("bindings: none  used by 3, mentioned by 12") and lk[2].endswith("bindings: none  used by 2") and "mentioned by" not in lk[2], lk
+    one = Lookup(ObjectFact(ORDER, "BaseLookup", "Order", ""), False, [], "", [], 0, 0)
+    lost = "not found in what could be read"
+    for skipped, given, said, users in (({}, {}, "none", "0"), ({VIEW: "sql"}, {}, "none", "0 in what could be read"), ({BINDING: "data"}, {}, lost, "0 in what could be read"),
+                                        ({}, {"unseen": True}, lost, "0 in what could be read"), ({}, {"unread": True}, "none", "0 in what could be read")):
+        assert lookups(Lookups([one], [], skipped), PLACES, 0, 0, default_call, **given)[1].endswith(f"  bindings: {said}  used by {users}"), (skipped, given)
+    assert lookups(Lookups([Lookup(one.fact, False, [], "", [], 3, 12)], [], {VIEW: "sql"}), PLACES, 0, 0, default_call)[1].endswith("  used by 3, mentioned by 12 in what could be read")
     try:
         whereabouts("UsrOrder", Whereabouts([Found(ORDER, entry | {"refs": ["UsrA"], "reasons": {}}, [], [], [])], [], [], {}), PLACES, 0, 0, default_call)
         raise AssertionError("missing reason must raise KeyError")

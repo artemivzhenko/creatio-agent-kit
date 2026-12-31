@@ -31,13 +31,14 @@ TYPE = re.compile(r"\b(?:class|interface|struct|enum|record)\s+(\w+)")
 TEXT_COLUMN = "8b3f29bb-ea14-4ce5-a5c5-293a929b6ba2"
 CP1251 = " (cp1251)"
 CASE = "a name in another case"  # `crt_ep` compares names by one rule; the current tree does it in some places, and in SQL for Latin letters only
+LOOKUP = "the bindings and the users of a lookup"  # `crt_ep` shows the bindings of every package, and says of both when something could not be read
 BROKEN_BASE = "a layer over an object whose file is broken"  # an error, as after a rebuild; the current tree keeps what it said before
 BOTH = "{} is both a schema and an SQL script. Bindings, dependents and users are found by name, so both show the same ones."
 REASONS = frozenset({"uid", "metadata", "type", "literal", "text"})
 _REASON_WORD = r"(?:uid|metadata|type|literal|text)"
 _REF_REASON = re.compile(rf" \({_REASON_WORD}\)$")
 _USER_REASON = re.compile(rf", {_REASON_WORD}\)$")
-_LOOKUP_USERS = re.compile(r"  used by (\d+), mentioned by (\d+)$")
+_LOOKUP_USERS = re.compile(r"  used by (\d+), mentioned by (\d+)(?=$| in what could be read$)")
 _UID_NOT_FOUND = re.compile(r"(?<=[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}) \(not found\)")
 CHANGING = {  # what differs without a meaning -> what stands there on both sides; each is counted, and the counts are compared as well
     "store": (re.compile(r"\b(?:index|crt-ep)\.sqlite\b"), "<store>"), "log": (re.compile(r"\b(?:crt-ep-)?errors\.log\b(?!:)"), "<log>"),
@@ -58,6 +59,24 @@ class Current:
         from creatio_schemas.describe import index
         self.index, self.environment = index, environment
         self.named = Counter()  # {a difference on purpose: how many}
+        self._lookups = index.lookups
+        index.lookups = self.lookups
+
+    def lookups(self, path, limit: int = 40, offset: int = 0) -> str:
+        """With the bindings its own `find` has, which are those of every package; and it says none only when it could read every binding, a number of users alone only when it could read every item."""
+        said, whole = self._lookups(path, limit, offset).split("\n"), [line for line in self._lookups(path, 0).split("\n") if "  bindings: " in line]
+        read = self.index.Indexed(path)
+        objects = read.rows("select package, name from nodes where {pkgs} and kind = 'object' order by name")
+        broken = read.rows("select package from nodes where {pkgs} and kind = 'data' and json_extract(entry, '$.error') is not null")
+        partial = " in what could be read" if read.rows("select package from nodes where {pkgs} and coalesce(json_extract(entry, '$.error'), json_extract(entry, '$.deps_error')) is not null") else ""
+        folders = iter(objects)
+        places = [next(folder for folder, name in folders if name == line.split()[0]) for line in whole]  # both in one order
+        shown = [at for at, line in enumerate(said) if "  bindings: " in line]
+        for at, place in zip(shown, places[offset:]):
+            found = ", ".join(f"Data/{name} ({count} rows{'' if package == place else f', {package}'})" for package, name, count in read.bindings(said[at].split()[0]))
+            old, said[at] = said[at], re.sub(r"(?<=  bindings: ).*(?=  used by \d+$)", lambda _: found or ("not found in what could be read" if broken else "none"), said[at]) + partial
+            self.named.update([LOOKUP] if old != said[at] else [])
+        return "\n".join(said)
 
     def expected(self, rows: list[dict], mended: str, refused: dict[str, str]) -> list[dict]:
         """The rows of a state as they should be: a mended file has no label any more, and a file in UTF-16 is an error and not cp1251."""
@@ -125,7 +144,7 @@ class Current:
 class New:
     """`crt_ep`, with the current tree behind the bridge (`types = {}`, matching the current tree; source-schema classes have their own case)."""
 
-    STORE, FORMAT = "crt-ep.sqlite", "13"
+    STORE, FORMAT = "crt-ep.sqlite", "14"
 
     def __init__(self):
         sys.modules["orjson"] = None
@@ -686,13 +705,13 @@ def two_passes(tree) -> dict:
 
 CHANGES = {"the label of a mended file": 1, "the label of a mended file, in an answer": 3, BROKEN_BASE: 1}
 CASES = [
-    index_case("index of the fixtures, twelve changes", partial(after_each_change, partial(fixture_workspace, WS)), {**CHANGES, CASE: 11}),
-    index_case("index of broken files", broken, {}),
+    index_case("index of the fixtures, twelve changes", partial(after_each_change, partial(fixture_workspace, WS)), {**CHANGES, CASE: 11, LOOKUP: 39}),
+    index_case("index of broken files", broken, {LOOKUP: 6}),
     index_case("index of the shapes of a real disk", of_a_real_disk, {CASE: 2}),
     index_case("index beside a descriptor without a UId", with_a_nameless_one, {"a descriptor without a UId ends the refresh": 1, CASE: 2}),
     index_case("index of files in UTF-16", utf_16, {"UTF-16 is not cp1251": 2, "UTF-16 is an error": 2}),
     index_case("index with a project", with_a_project, {}),
-    index_case("index of an object and a script of one name", with_one_name, {"a row of a script beside the object of its name": 10, "an answer about both": 3, "a lookup the script uses as well": 2}),
+    index_case("index of an object and a script of one name", with_one_name, {"a row of a script beside the object of its name": 10, "an answer about both": 3, "a lookup the script uses as well": 2, LOOKUP: 12}),
     index_case("index of a name in other spellings", with_other_spellings, {CASE: 5}),
     index_case("index of object metadata null and list", null_object_metadata, {"object metadata null or [] is an error": 2}),
     index_case("site and installation of the index", two_passes, {}),
@@ -724,7 +743,7 @@ def source_schema_classes() -> bytes:
 
 
 if TRAINING.is_dir():
-    CASES.append(index_case("index of the training ground, twelve changes", partial(after_each_change, training), {**CHANGES, CASE: 2}))
+    CASES.append(index_case("index of the training ground, twelve changes", partial(after_each_change, training), {**CHANGES, CASE: 2, LOOKUP: 1}))
     CASES.append(Case("classes of a source schema on the training ground", lambda: b"ok", source_schema_classes, bridged=True))
 else:
     print("skipped the index of the training ground: needs the training ground")

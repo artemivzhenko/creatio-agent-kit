@@ -90,6 +90,11 @@ def with_unread(said: MadeFrom, reading: Reading) -> MadeFrom:
     return {**said, "files": said.get("files", {}) | dict.fromkeys(reading.unread, UNREAD)} if reading.unread else said
 
 
+def not_read(given: list[Inputs], reading: Reading) -> list[str]:
+    """What did not open for an item, so that it may refer to more than it says. A file that came after the look is none of these: it was read."""
+    return sorted(reading.unread.union(*(inputs.failed for inputs in given), *(filter(reading.look.is_hidden, inputs.absent) for inputs in given)))
+
+
 def behind(node: NodeId, said: MadeFrom, now: Now) -> Iterator[str]:
     """What is another now, in words; the first one is enough to know."""
     for path, answer in said.get("files", {}).items():

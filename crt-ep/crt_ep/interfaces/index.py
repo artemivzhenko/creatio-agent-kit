@@ -47,7 +47,7 @@ def lookups(path: Path | str, limit: int = DEFAULT_LIMIT, offset: int = 0, call:
     """Every lookup of the workspace with package, caption, own columns, data bindings and how many items refer to it."""
     text.page([], call, limit, offset=offset)
     with refreshed(path) as (parts, done, places):
-        return _answer("lookups", done, text.lookups(queries.lookups(done.store, parts.kinds, [state.head for state in done.states]), places, limit, offset, call), cut)
+        return _answer("lookups", done, text.lookups(queries.lookups(done.store, parts.kinds, [state.head for state in done.states]), places, limit, offset, call, unseen=bool(done.unseen), unread=bool(done.unread)), cut)
 
 
 def find_text(path: Path | str, pattern: str, kind: str = "", context: int = 0, limit: int = DEFAULT_LIMIT, call: Call = default_call, cut: Cut = uncut) -> str:
@@ -59,7 +59,7 @@ def find_text(path: Path | str, pattern: str, kind: str = "", context: int = 0, 
 
 
 def package_lines(path: Path | str, kind: str = "", call: Call = default_call, cut: Cut = uncut) -> str:
-    """One line per item of every package under `path`: kind, name, caption, summary. `kind="error"` lists only the unreadable ones."""
+    """One line per item of every package under `path`: kind, name, caption, summary. `kind="error"` lists only those of which something could not be read."""
     with refreshed(path) as (parts, done, places):
         return _answer("package", done, [line for package in places for line in text.package(done.store.entries(package), kind)], cut)
 

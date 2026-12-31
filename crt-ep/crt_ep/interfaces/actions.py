@@ -11,6 +11,7 @@ from crt_ep.application.knowledge.queries import KnowledgeBase
 from crt_ep.infrastructure.knowledge.folder import Folder, default_root
 from crt_ep.interfaces.text import DEFAULT_LIMIT, Call, Cut
 from crt_ep.interfaces.text import knowledge as text
+from crt_ep.shared.errors import QueryError, RefusedSave, UnreadableFile
 
 
 @dataclass(frozen=True)
@@ -69,7 +70,7 @@ def _index() -> list[Action]:
                "every lookup object of a workspace or package: parent chain, own columns, data bindings and users",
                lookups),
         Action("package", "describe", "package", "bridged",
-               "one line per schema of a package or workspace: kind, name, caption, summary; `kind='error'` lists the unreadable ones",
+               "one line per schema of a package or workspace: kind, name, caption, summary; `kind='error'` lists those of which something could not be read",
                package),
     ]
 
@@ -104,6 +105,8 @@ def run(action: Action, arguments: dict, call: Call, cut: Cut) -> tuple[str, boo
         return f"error: {action.name} needs {missing[0]}", True
     try:
         answer = action.answer(call, cut, **given)
+    except (UnreadableFile, RefusedSave, QueryError) as error:  # they say in their own words what is wrong
+        return f"error: {error}", True
     except Exception as error:  # whatever stops one call must not stop the next
         return f"error: {type(error).__name__}: {error}", True
     return answer, answer.startswith("error: ")

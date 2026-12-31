@@ -24,6 +24,7 @@ import time
 from collections import Counter
 from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path
+from types import SimpleNamespace
 
 from run import TREES
 
@@ -55,18 +56,26 @@ def index_of(tree: str, db: Path):
 
 # ---------- the shadow run ----------
 
-def _type_decl() -> re.Pattern:
-    """The declaration pattern of `crt_ep` loaded without putting `crt_ep` on the current side's import path."""
-    spec = spec_from_file_location("_type_places", TREES["new"] / "crt_ep/domain/csharp/type_places.py")
-    mod = module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod._TYPE_DECL
+def _rules_of(module: str):
+    """A module of rules of `crt_ep`, which imports nothing of it, loaded without putting `crt_ep` on the current side's import path."""
+    spec = spec_from_file_location(f"_{Path(module).stem}", TREES["new"] / "crt_ep/domain" / module)
+    sys.modules[spec.name] = found = module_from_spec(spec)
+    spec.loader.exec_module(found)
+    return found
+
+
+def read_alike() -> None:
+    """The current tree finds the types a C# text declares, and what a text names, by the rules of `crt_ep`: so a class or a longer run of digits in a comment does not
+    split the shadow run."""
+    index = sys.modules["creatio_schemas.describe.index"]
+    index.TYPE_NAME_RE = SimpleNamespace(findall=_rules_of("csharp/type_places.py").declared_type_names)
+    index.TOKEN_RE = _rules_of("schema/references.py").TOKEN_RE
 
 
 def built(tree: str, workspace: str, db: str) -> dict:
     refresh, started = index_of(tree, Path(db)), time.perf_counter()
-    if tree == "current":  # both sides read C# declarations by the same line rule so comment mentions (`// class that`) do not split the shadow run
-        sys.modules["creatio_schemas.describe.index"].TYPE_NAME_RE = _type_decl()
+    if tree == "current":
+        read_alike()
     refresh(workspace)
     seconds, started = time.perf_counter() - started, time.perf_counter()
     refresh(workspace)

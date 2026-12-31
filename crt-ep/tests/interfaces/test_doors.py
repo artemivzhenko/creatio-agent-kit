@@ -20,6 +20,7 @@ from crt_ep.application.knowledge import queries
 from crt_ep.interfaces import actions
 from crt_ep.interfaces.cli import __main__ as cli
 from crt_ep.interfaces.text import knowledge as text
+from crt_ep.shared.errors import QueryError, RefusedSave, UnreadableFile
 
 HAS_MCP = find_spec("mcp") and find_spec("mcp.server") and find_spec("mcp.server.mcpserver")
 if HAS_MCP:
@@ -235,6 +236,17 @@ def test_an_error_has_the_same_words_and_the_next_call_works():
     assert tool("recipe", {"action": "get"}) == ("error: get needs recipe_id", True)
     answer, failed = tool("recipe", {"action": "unknown"})
     assert failed and "Input should be 'search', 'get'" in answer, answer
+
+
+def test_an_error_of_the_kit_is_said_in_its_own_words():
+    def failing(error):
+        def fail(call, cut):
+            raise error
+        return fail
+
+    for error, words in ((QueryError("not a regex"), "not a regex"), (UnreadableFile("a.json", "not JSON"), "a.json: not JSON"), (RefusedSave("a.json", "changed"), "a.json: changed; nothing was written"), (KeyError("a"), "KeyError: 'a'"),
+                         (ValueError("b"), "ValueError: b")):
+        assert actions.run(actions.Action("a", "", "", "", "", failing(error)), {}, None, None) == (f"error: {words}", True)
 
 
 def test_wrong_usage_of_the_command_line():

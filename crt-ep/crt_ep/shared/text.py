@@ -28,6 +28,7 @@ def _blank(s: str) -> str:
 def mask(text: str) -> str:
     """Comments and string, char, template and regex literal contents replaced by spaces (offsets and newlines kept),
     so braces and quotes in them do not count."""
+    # shortcut: raw strings (three quotes, C# 11) are not known, so a name in one counts as code; a reader of C# knows them (block 3)
     out, i, n = [], 0, len(text)
     prev = ""  # the last character of code seen, for telling a regex literal from a division
     while i < n:
@@ -83,6 +84,15 @@ def mask(text: str) -> str:
                 prev = ch
             i += 1
     return "".join(out)
+
+
+def is_text(value) -> bool:
+    """One that a file and a store take. JSON can say half of a surrogate pair, which is no text in UTF-8."""
+    try:
+        value.encode()
+    except (AttributeError, UnicodeEncodeError):
+        return False
+    return True
 
 
 def digest(said) -> str:

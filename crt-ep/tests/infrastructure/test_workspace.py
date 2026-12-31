@@ -197,6 +197,7 @@ def test_the_settings_of_a_project():
     with tempfile.TemporaryDirectory() as temp:
         root, file = Path(temp), Path(temp) / "project.json"
         assert usable_settings(root) == {} and installation_of({}, root) is None and culture_of({}) is None
+        assert culture_of({"culture": "uk-UA"}) == "uk-UA" and culture_of({"culture": "\ud800"}) is None  # half of a surrogate pair is no text, and no store takes it
         for raw in (b"{", b"[]", b"\x98", '{"culture": "uk-UA"}'.encode("utf-16")):
             file.write_bytes(raw)
             assert usable_settings(root) == {}, raw

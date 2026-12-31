@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from crt_ep.shared.errors import UnreadableFile
+from crt_ep.shared.text import is_text
 
 from .formats import JSON
 from .store import read_part
@@ -34,7 +35,7 @@ def usable_settings(folder: Path) -> dict:
 def culture_of(settings: dict) -> str | None:
     """The tie-break of the primary culture."""
     value = settings.get("culture")
-    return value if isinstance(value, str) and value else None
+    return value if is_text(value) and value else None
 
 
 def installation_of(settings: dict, folder: Path) -> Path | None:

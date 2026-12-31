@@ -132,7 +132,7 @@ def test_what_a_text_mentions():
     found = Symbols({"usrorder": "UsrOrder", "usrstatus": "UsrStatus", "usrbox": "Files/cs/UsrBox.cs", OWN.lower(): "UsrFar"},
                     {"usrorder": ("UsrOrder",), "usrstatus": ("UsrStatus",), "usrbox": ("UsrBox",)}, {})
     # each of the five reasons on a minimal text
-    assert mentioned([("Files/cs/A.cs", f"'{OWN}'")], found, "UsrSelf") == {"UsrFar": "uid"}
+    assert mentioned([("Files/cs/A.cs", f'"{OWN}"')], found, "UsrSelf") == {"UsrFar": "uid"}
     assert mentioned([("Schemas/A/a.sql", "select UsrOrder")], found, "UsrSelf", deps=["usrorder"]) == {"UsrOrder": "metadata"}
     assert mentioned([("Files/cs/A.cs", "var b = new UsrBox();")], found, "UsrSelf") == {"Files/cs/UsrBox.cs": "type"}
     assert mentioned([("Files/cs/A.cs", 'var s = "UsrBox";')], found, "UsrSelf") == {"Files/cs/UsrBox.cs": "literal"}
@@ -148,7 +148,7 @@ def test_what_a_text_mentions():
     assert mentioned([("Files/cs/A.cs", "UsrOrder o;"), ("Schemas/A/a.json", OWN)], with_own, "UsrSelf", deps=["UsrOrder"]) == {"UsrOrder": "uid"}
     # case matters for C# type positions, and an item never mentions itself
     assert mentioned([("Files/cs/A.cs", "var b = new usrbox();")], found, "UsrSelf") == {"Files/cs/UsrBox.cs": "text"}
-    assert mentioned([("Files/cs/A.cs", f"x = USRORDER.UsrStatus; '{OWN}' UsrOrder;"), ("SqlScripts/B/B.sql", "UsrOrder UsrOrders")], found, "UsrStatus") == {"UsrFar": "uid", "UsrOrder": "text"}
+    assert mentioned([("Files/cs/A.cs", f'x = USRORDER.UsrStatus; "{OWN}" UsrOrder;'), ("SqlScripts/B/B.sql", "UsrOrder UsrOrders")], found, "UsrStatus") == {"UsrFar": "uid", "UsrOrder": "text"}
     assert mentioned([], found, "") == {} and mentioned([("Files/cs/A.cs", "UsrOrder")], Symbols({"usrorder": "usrorder"}, {"usrorder": ("usrorder",)}, {}), "UsrOrder") == {}
 
 
@@ -176,6 +176,19 @@ def test_t12_review_cases():
     rule_entry = built(NodeId("UsrPkg", "Schemas", "UsrRule"), Files({"Schemas/UsrRule/metadata.json": files.texts["Schemas/UsrRule/metadata.json"]}),
                        Readers(Item("rules", "", "1 rule", None, "AddonSchemaManager", "u3", (), name="UsrRule")), found.names)
     assert rule_entry["reasons"] == {"UsrTargetObj": "literal"}
+
+
+def test_what_the_store_has_no_row_for_is_an_error():
+    """What a reader took from a file and the store keeps in a column as it is; and a file that did not open is said by its item."""
+    big, half = 10**30, "\ud800"
+    for what, item in {
+            "the caption is no text: [1]": Item("page", [1]), "the parent is no text: {'a': 1}": Item("page", parent={"a": 1}), f"the name of one of the parameters is no text: {big}": Item("page", captions={"parameters": {big: "x"}}),
+            "the caption of one of the elements is no text: [1]": Item("page", captions={"elements": ["UsrA", {"name": "UsrB", "caption": [1]}]}),
+            "it says half of a surrogate pair, which is no text: '\\ud800'": Item("page", summary=half)}.items():
+        assert built(ORDER, Files({"Schemas/UsrOrder/a.js": "UsrStatus"}), Readers(item), {"usrstatus": "UsrStatus"}) == {
+            "kind": "page", "caption": "", "summary": "", "parent": None, "error": what, "files": {"Schemas/UsrOrder/a.js": [1, 1]}, "refs": ["UsrStatus"], "reasons": {"UsrStatus": "text"}}, what
+    entry = made(CODE, Files({"Files/x.cs": PermissionError("closed")}), Readers(Item("csharp", 5)))
+    assert entry["unread"] == ["packages/UsrPkg/Files/x.cs"] and entry["caption"] == 5 and "error" not in entry
 
 
 # ---------- a schema ----------

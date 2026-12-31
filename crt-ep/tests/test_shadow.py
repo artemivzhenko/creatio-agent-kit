@@ -50,13 +50,15 @@ def test_the_shapes_of_a_real_disk():
 
 
 def test_a_comment_with_class_does_not_split_the_shadow_run():
-    """The current side uses `crt_ep`'s line-anchored declaration pattern, so `// class that` in a plain file stays equal."""
+    """The current side finds declarations and UIds by the rules of `crt_ep`, so what a comment says in a plain file stays equal."""
     with tempfile.TemporaryDirectory() as temp:
         ws = small_workspace(Path(temp) / "UsrSecret")
         cs = ws / "packages/objects_UsrPkg/Files/cs"
         cs.mkdir(parents=True, exist_ok=True)
         (cs / "UsrComment.cs").write_text("// the class that holds values\npublic class UsrComment { }\n", encoding="utf-8")
-        (cs / "UsrUsesThat.cs").write_text("// that value is checked\npublic class UsrUsesThat { }\n", encoding="utf-8")
+        uid = json.loads((ws / "packages/objects_UsrPkg/Schemas/UsrOrder/descriptor.json").read_text(encoding="utf-8-sig"))["Descriptor"]["UId"]
+        (cs / "UsrUsesThat.cs").write_text(f"// that value is checked\n// {uid}0\npublic class UsrUsesThat {{ UsrGhost ghost; }}\n", encoding="utf-8")
+        (cs / "UsrGuide.cs").write_text("/*\npublic class UsrGhost { }\n*/\n", encoding="utf-8")
         code, out = run(ws)
         assert code == 0 and "equal: 1 of 1" in out and out.count("differ: 0") == len(TABLES), out
 

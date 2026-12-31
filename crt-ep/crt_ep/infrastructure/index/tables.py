@@ -44,7 +44,7 @@ from crt_ep.domain.schema.identity import NodeId, key_of
 from crt_ep.domain.schema.names import folded
 from crt_ep.domain.schema.references import surest
 
-STORE_FORMAT = "13"  # a new table, column, entry key or head key bumps it, a change of `folded`, or of what an entry means while `INDEX_FORMAT` is that of the current tree: every package is made anew
+STORE_FORMAT = "14"  # a new table, column, entry key or head key bumps it, a change of `folded`, or of what an entry means while `INDEX_FORMAT` is that of the current tree: every package is made anew
 # Another format drops the tables of the packages, which the disk gives back, and every index. The tables of the passes keep their rows and their shape: a
 # change of one is a step of its own.
 OF_ITEMS = ("nodes", "files", "edges", "refs", "captions")
@@ -108,7 +108,7 @@ def rows_of(culture: str, entries: dict[NodeId, Entry]):
         item, kind = columns_of(node), kind_of(node, e)
         parent = e.get("schema") if kind == "data" else e.get("parent")  # a binding builds on its object
         nodes.append((*item, kind, e.get("uid"), e.get("caption"), e.get("summary"), parent, json.dumps({key: value for key, value in e.items() if key != "made_from"}, ensure_ascii=False),
-                      json.dumps(e["made_from"], ensure_ascii=False) if "made_from" in e else None))
+                      json.dumps(e["made_from"]) if "made_from" in e else None))
         refs += _ref_rows(item, kind, parent, e)
         files += [(*item, rel, st[0], st[1]) for rel, st in (e.get("files") or {}).items()]
         edges += [(*item, d.get("kind"), d.get("name"), d.get("uid"), d.get("via"), d.get("ref"),
@@ -121,8 +121,8 @@ def rows_of(culture: str, entries: dict[NodeId, Entry]):
             values = e.get(group)
             if isinstance(values, dict):
                 captions += [(*item, ckind, key, culture, text if isinstance(text, str) else "") for key, text in values.items()]
-            elif isinstance(values, list):  # a page's elements: [{"name", "caption"}]
-                captions += [(*item, ckind, el["name"], culture, el.get("caption") or "") for el in values if isinstance(el, dict)]
+            elif group == "elements":  # of a page: [{"name", "caption"}]; the columns of a binding are a list of names without a caption
+                captions += [(*item, ckind, el["name"], culture, el.get("caption") or "") for el in values or () if isinstance(el, dict)]
         if kind == "data":
             captions += [(*item, "lookup", str(k.get("value")), culture, k.get("caption") or "") for k in e.get("keys") or [] if isinstance(k, dict)]
     return nodes, files, edges, captions, refs

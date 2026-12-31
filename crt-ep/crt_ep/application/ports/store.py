@@ -33,6 +33,7 @@ class Entry(TypedDict, total=False):
     reasons: dict[str, str]
     deps: list[dict]
     deps_error: str
+    unread: list[str]  # the files that did not open for it
     columns: dict[str, str | None] | list[str]  # the captions of an object; the names of a binding
     elements: list[dict]
     parameters: dict[str, str | None]
@@ -179,6 +180,10 @@ class Facts(Protocol):
 
     def unreadable(self) -> dict[NodeId, str]:
         """Item -> its kind."""
+        ...
+
+    def half_read(self) -> dict[NodeId, str]:
+        """Item -> its kind, of the readable ones whose references may be more than they say: the edges could not be taken, or a file did not open."""
         ...
 
     def files_of(self, kind: str = "") -> list[ItemFiles]: ...

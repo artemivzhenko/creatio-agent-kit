@@ -5,6 +5,10 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S72-T16: the index of `crt-ep` no longer answers wrongly, or with "nothing" as a fact, in nine cases. A caption, a name or a parent that is no text makes its item unreadable and stops no other; a `culture` of `project.json` that is none counts as not given. An
+  item with a file that did not open, or whose references could not be taken, makes `find` and `lookups` partial, is named there as `not read whole`, is listed by `package` with `kind='error'`, and stands in the log. `lookups` shows the bindings of every package, does not say `none`
+  while a binding cannot be read, and says `used by 3 in what could be read` while anything could not. A class in a block comment or in a string is none; `nameof(X)` and a name that the file gives an alias are uncertain; a UId is no part of a longer run of hex
+  digits, and one in a comment of a C# file is uncertain. An error of the kit is said in its own words, without the name of a class. The store has format 14: every package is built once more. Restart a server that ran before the update.
 - S72-T12B: the index of `crt-ep` finds the C# classes that a source code schema declares under other names than its own, in their exact spelling; whoever uses one refers to the schema. A declaration is read at the head of a line only, so a word of a comment
   (`// the class that ...`) is no class any more. `find` says `(not found)` behind the UId of a target that is gone. The store has format 13: every package is built once more.
 - S72-T11: the answers of the index of `crt-ep` are held against a list of dependencies that was written from the files alone (`tests/index/expected`, `test_index_semantic.py`). Of 149 sure ones in two made-up workspaces 118 are found as sure and 10 as uncertain, 21 are

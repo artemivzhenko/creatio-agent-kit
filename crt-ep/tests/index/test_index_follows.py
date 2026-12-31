@@ -278,6 +278,43 @@ def test_a_type_that_arrives_is_found_in_every_package():
         put(base / "Schemas/UsrLogic/UsrLogic.cs", "class UsrLogic { }\nclass UsrSourceNew { }\n")
         call(ws)
         assert [entry(ws, "Files/cs/UsrReader.cs", name)["refs"] for name in ("UsrBase", "UsrNext")] == [["Files/cs/UsrMade.cs", "UsrLogic"]] * 2
+        put(base / "Schemas/UsrLogic/UsrLogic.cs", "class UsrLogic { }\n")  # the class moves to another schema: the same names, of another item
+        put(base / "Schemas/UsrMoved/descriptor.json", json.dumps({"Descriptor": {"UId": W.uid("source:UsrMoved"), "Name": "UsrMoved", "ManagerName": "SourceCodeSchemaManager"}}))
+        put(base / "Schemas/UsrMoved/UsrMoved.cs", "class UsrMoved { }\n")
+        call(ws)
+        for one, two in (("UsrLogic", "UsrMoved"), ("UsrMoved", "UsrLogic")):
+            put(base / f"Schemas/{one}/{one}.cs", f"class {one} {{ }}\nclass UsrSourceNew {{ }}\n")
+            put(base / f"Schemas/{two}/{two}.cs", f"class {two} {{ }}\n")
+            call(ws)
+            assert [entry(ws, "Files/cs/UsrReader.cs", name)["refs"] for name in ("UsrBase", "UsrNext")] == [["Files/cs/UsrMade.cs", one]] * 2, one
+        is_as_new(ws)
+
+
+def test_a_culture_of_the_project_that_is_no_text_is_none():
+    """Where no resource says one, that of the project stands in the head."""
+    with two_packages() as (ws, base, other):
+        put(base / "Files/cs/UsrReader.cs", READER)
+        put(ws / "project.json", '{"culture": "\\ud800"}')
+        call(ws)
+        assert head(ws, "UsrBase")["culture"] == "en-US"
+        is_as_new(ws)
+
+
+def test_an_item_the_store_has_no_row_for_is_matched_as_it_is_built():
+    """Its error stays, and what its text names arrives, and goes: each time as in a new store."""
+    with two_packages() as (ws, base, other):
+        for name, body, given in (("UsrOther", "-- UsrOrder", {"DependsOn": [{"UId": "\ud800", "Name": "UsrFar"}]}), ("UsrTable", 'select * from "UsrOrder"', {"DBEngineType": "\ud800"})):
+            put(base / f"SqlScripts/{name}/{name}.sql", body)
+            put(base / f"SqlScripts/{name}/descriptor.json", json.dumps({"SqlScript": {"UId": W.uid(name), "Name": name, "DBEngineType": 2, "InstallType": 1} | given}))
+        call(ws)
+        assert entry(ws, "UsrOther")["error"] and entry(ws, "UsrTable")["error"] and entry(ws, "UsrOther")["refs"] == []
+        W.create_object(other, "UsrOrder", "Order")
+        call(ws)
+        assert [entry(ws, name)["refs"] for name in ("UsrOther", "UsrTable")] == [["UsrOrder"]] * 2 and "no text" in entry(ws, "UsrOther")["error"]
+        is_as_new(ws)
+        W.delete_schema(other, "UsrOrder")
+        call(ws)
+        assert entry(ws, "UsrOther")["refs"] == [] and "no text" in entry(ws, "UsrOther")["error"]
         is_as_new(ws)
 
 

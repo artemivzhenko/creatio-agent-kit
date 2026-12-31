@@ -12,9 +12,9 @@ from crt_ep.application.ports.kinds import Inputs, Readers
 from crt_ep.application.ports.store import Entry, Resources
 from crt_ep.domain.schema.identity import NodeId
 from crt_ep.domain.schema.references import UNCONFIRMED_EDGE_VIAS, SchemaEdge
-from crt_ep.shared.text import digest
+from crt_ep.shared.text import digest, is_text
 
-from .inputs import Now, Reading, made_from, with_unread
+from .inputs import Now, Reading, made_from, not_read, with_unread
 from .symbols import Symbols, mentioned
 
 _SEARCHED = re.compile(r".*[^/]\.(?:json|cs|js|sql|less|css)", re.I | re.S)  # resource XML is captions, not references
@@ -43,14 +43,41 @@ def matched_again(files: WorkspaceFiles, around: Around, node: NodeId, entry: En
     reading = Reading(files, around.now.look)
     texts = _texts(reading, node, filter(_SEARCHED.fullmatch, entry["files"]))
     reasons = _mentioned(texts, around, node.name, entry.get("deps") or ())
-    return {**entry, "refs": list(reasons), "reasons": reasons, "made_from": with_unread(entry["made_from"], reading)}
+    return _lacking({**entry, "refs": list(reasons), "reasons": reasons, "made_from": with_unread(entry["made_from"], reading)}, [], reading)
 
 
 def build(files: WorkspaceFiles, around: Around, node: NodeId, culture: str, platform: str) -> Entry:
     """An item that cannot be read is an entry with its error; it never stops the build. `made_from` says what it was made from."""
     reading, inputs = Reading(files, around.now.look), []
     entry = (_binding if node.collection == "Data" else _schema)(reading, around, node, culture, platform, inputs)
-    return entry | {"made_from": made_from(node, entry["files"], inputs, reading)}
+    entry["made_from"] = made_from(node, entry["files"], inputs, reading)
+    if why := _no_text(entry):
+        empty = {} if node.collection == "Data" else {"kind": entry["kind"], "caption": "", "summary": "", "parent": None}
+        # the way it is matched later, without its edges: else it would say another thing after a name arrives than a new store does
+        entry = matched_again(files, around, node, {**empty, "error": why, "files": entry["files"], "refs": [], "reasons": {}, "made_from": entry["made_from"]})
+    return _lacking(entry, inputs, reading)
+
+
+def _lacking(entry: Entry, inputs: list[Inputs], reading: Reading) -> Entry:
+    """The entry, with the files that did not open for it when there are any."""
+    return {**entry, "unread": paths} if (paths := not_read(inputs, reading)) else entry
+
+
+def _no_text(entry: Entry) -> str:
+    """Why the store has no row for an entry, or "". A file can say a list, a number of any size or half of a surrogate pair where a caption or a name is meant;
+    the store keeps these as they are, and refuses the whole package for one."""
+    said = [(what, entry.get(what)) for what in ("caption", "summary", "parent", "uid", "schema")]
+    said += [(f"{what} of one of the {group}", one.get(what)) for group, whats in (("elements", ("name", "caption")), ("keys", ("caption",)))
+             for one in entry.get(group) or () if isinstance(one, dict) for what in whats]
+    said += [(f"name of one of the {group}", name) for group in ("columns", "elements", "parameters", "rules") if isinstance(entry.get(group), dict) for name in entry[group]]
+    for what, value in said:
+        if not (value is None or isinstance(value, str) or isinstance(value, (int, float)) and abs(value) < 2**63):
+            return f"the {what} is no text: {value!r:.80}"
+    try:
+        json.dumps(entry, ensure_ascii=False).encode()
+    except UnicodeEncodeError as error:
+        return f"it says half of a surrogate pair, which is no text: {error.object[error.start]!r}"
+    return ""
 
 
 def _strings(look: Look, package: str) -> list[str]:
@@ -190,6 +217,8 @@ def _json(reading: Reading, node: NodeId, path: str):
 def _rows(reading: Reading, readers: Readers, node: NodeId, culture: str, platform: str, inputs: list[Inputs]) -> Entry:
     descriptor = _json(reading, node, f"Data/{node.name}/descriptor.json")["Descriptor"]
     columns = descriptor.get("Columns", [])
+    if odd := [c["ColumnName"] for c in columns if not is_text(c["ColumnName"])]:
+        raise ValueError(f"Data/{node.name}/descriptor.json: the name of a column is no text: {odd[0]!r:.80}")
     by_uid = {str(c.get("ColumnUId", "")).lower(): c.get("ColumnName") for c in columns}
     key_name = next((candidate for candidate in ("Code", "Name") if any(c.get("ColumnName") == candidate for c in columns)), None)
     key_columns = [c["ColumnName"] for c in columns if c.get("IsKey")]

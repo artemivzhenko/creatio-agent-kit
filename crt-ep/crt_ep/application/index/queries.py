@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from crt_ep.application.ports.files import WorkspaceFiles
 from crt_ep.application.ports.kinds import Kinds
@@ -30,7 +30,8 @@ class Whereabouts:
     found: list[Found]
     without_descriptor: list[str]  # folders
     on_sites: list[SiteHit]
-    skipped: dict[NodeId, str]
+    skipped: dict[NodeId, str]  # those of which something could not be read
+    half_read: dict[NodeId, str] = field(default_factory=dict)  # those of them that are shown all the same
 
 
 def find_schema(facts: Facts, files: WorkspaceFiles, name: str) -> Whereabouts:
@@ -42,7 +43,8 @@ def find_schema(facts: Facts, files: WorkspaceFiles, name: str) -> Whereabouts:
             continue
         broken = "error" in entry
         found.append(Found(node, entry, *(([], [], []) if broken else (facts.bindings(node), facts.dependents(node), facts.referrers(node)))))
-    return Whereabouts(found, files.without_descriptor(name), facts.on_sites(name), facts.unreadable())
+    half = facts.half_read()
+    return Whereabouts(found, files.without_descriptor(name), facts.on_sites(name), facts.unreadable() | half, half)
 
 
 # ---------- the lookups ----------
@@ -62,7 +64,8 @@ class Lookup:
 class Lookups:
     found: list[Lookup]
     undecided: list[tuple[ObjectFact, str | None]]  # and its parent, which is outside the workspace and the stock list
-    skipped: dict[NodeId, str]
+    skipped: dict[NodeId, str]  # as above
+    half_read: dict[NodeId, str] = field(default_factory=dict)
 
 
 def lookups(facts: Facts, kinds: Kinds, heads: Iterable[Head]) -> Lookups:
@@ -72,9 +75,9 @@ def lookups(facts: Facts, kinds: Kinds, heads: Iterable[Head]) -> Lookups:
     objects = facts.objects()
     parents = {folded(fact.node.name): fact.parent for fact in objects}
     users = facts.referrer_counts()
-    bindings: dict[tuple[str, str], list[Binding]] = {}
+    bindings: dict[str, list[Binding]] = {}
     for binding in facts.bindings():
-        bindings.setdefault((binding.node.package, folded(binding.schema or "")), []).append(binding)  # one can name no object
+        bindings.setdefault(folded(binding.schema or ""), []).append(binding)  # one can name no object
 
     def is_lookup(name: str, seen: frozenset = frozenset()) -> bool | None:
         """None when the chain leaves the workspace into an object the stock list does not know."""
@@ -100,8 +103,9 @@ def lookups(facts: Facts, kinds: Kinds, heads: Iterable[Head]) -> Lookups:
         own = re.search(r"\((\d+) own\)", fact.summary)  # two facts read back out of words, until the object says them itself (stage 2)
         confirmed, uncertain = users.get(key, (0, 0))
         found.append(Lookup(fact, "replacing" in fact.summary, list(chain.values()), own.group(1) if own else "",
-                            bindings.get((fact.node.package, key), []), confirmed, uncertain))
-    return Lookups(found, undecided, facts.unreadable())
+                            bindings.get(key, []), confirmed, uncertain))
+    half = facts.half_read()
+    return Lookups(found, undecided, facts.unreadable() | half, half)
 
 
 # ---------- a text in the files ----------

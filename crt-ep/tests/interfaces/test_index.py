@@ -1115,7 +1115,7 @@ def test_object_null_or_list_metadata_and_malformed_descriptors():
 def test_store_format_10_rebuilds_null_metadata_object():
     with workspace(UsrPkg=OBJECTS) as ws:
         package, db = ws / "packages/UsrPkg", ws / ".creatio-index" / store.STORE_NAME
-        assert store.STORE_FORMAT == "13"
+        assert store.STORE_FORMAT == "14"
         write(package / "Schemas/UsrOrder/metadata.json", "null")
         index_workspace(ws)
         assert "expected a JSON object" in stored(package).entries["UsrOrder"]["error"]
@@ -1124,13 +1124,13 @@ def test_store_format_10_rebuilds_null_metadata_object():
             ws,
             "pragma user_version = 10",
             "update meta set value = '10' where key = 'format'",
-            "update packages set unreadable = 0, head = replace(head, '\"store\": \"13\"', '\"store\": \"10\"')",
+            "update packages set unreadable = 0, head = replace(head, '\"store\": \"14\"', '\"store\": \"10\"')",
             "update nodes set summary = '6 columns (0 own), parent BaseEntity', parent = 'BaseEntity', "
             "entry = json_remove(entry, '$.error') where name = 'UsrOrder'",
         )
         assert find_schema(ws, "UsrOrder").startswith("UsrOrder  cannot read, in UsrPkg: ")
         assert "expected a JSON object" in stored(package).entries["UsrOrder"]["error"]
-        assert rows(ws, "pragma user_version")[0] == [(13,)]
+        assert rows(ws, "pragma user_version")[0] == [(14,)]
 
 
 def test_matched_again_gives_the_same_reasons_as_a_build_over_all_fixtures():
@@ -1208,6 +1208,146 @@ def test_source_schema_class_used_by_another_item():
         assert "  mentioned by, uncertain: UsrJsonExact (object, literal)" in logic_out and "UsrJsonLower" not in logic_out, logic_out
         caller_out = find_schema(ws, "Files/cs/UsrCaller.cs", 0)
         assert "  refers to: UsrLogic (type)" in caller_out, caller_out
+
+
+# ---------- wrong or silent (checkpoint D) ----------
+
+def closed_at(name, reading):
+    """The file opens until its reading of this number, for this call alone."""
+    real, seen = Workspace.text, []
+
+    def text(self, package, path):
+        seen.extend([path] if path.endswith(name) else [])
+        if path.endswith(name) and len(seen) == reading:
+            raise PermissionError(path)
+        return real(self, package, path)
+    return patch.object(Workspace, "text", text)
+
+
+def test_a_value_that_is_no_text_costs_its_item_and_no_other():
+    """M8, and every other value that goes into a column as it is said."""
+    half, ordinary = "\ud800", {"Schema": {"Name": "UsrOrderStatus"}, "Columns": [{"ColumnName": "Name", "ColumnUId": "1", "IsKey": True}]}
+    odd = ([1], {"a": 1}, 10**30, half)
+    with workspace(UsrPkg=PAGES) as ws:
+        package = ws / "packages/UsrPkg"
+
+        def bound(columns, caption):
+            bind(package, "UsrOdd", ordinary | columns, data=json.dumps({"PackageData": [{"Row": [{"ColumnName": "Name", "Value": caption}]}]}))
+
+        def named(field, value, name="UsrOddPage"):
+            says = {"UId": "5d2a1c3e-0000-4000-8000-000000000055", "Name": name, "ManagerName": "EntitySchemaManager" if field == "Parent" else "SourceCodeSchemaManager", "Caption": "Odd", "Parent": {"UId": "", "Name": "UsrBase"}}
+            write(package / "Schemas/UsrOddPage/descriptor.json", json.dumps({"Descriptor": says | {field: value}}))
+            write(package / "Schemas/UsrOddPage/UsrOddPage.cs", "class UsrOddPage { UsrOrder order; }")
+            write(package / "Schemas/UsrOddPage/metadata.json", '{"MetaData": {"Schema": {}}}')
+
+        cases = [(f"caption {value!r}", bound, ({}, value), "Data/UsrOdd") for value in odd]
+        cases += [("name of an object", bound, ({"Schema": {"Name": half}}, "x"), "Data/UsrOdd"), ("name of a column", bound, ({"Columns": [{"ColumnName": half}]}, "x"), "Data/UsrOdd")]
+        cases += [(f"{field} {value!r}", named, (field, {"UId": "", "Name": value} if field == "Parent" else value), "UsrOddPage") for field in ("Caption", "Parent") for value in odd]
+        cases += [(f"half a {field}", named, (field, half), "UsrOddPage") for field in ("UId", "Name", "ManagerName")]
+        for what, make, given, item in cases:
+            make(*given)
+            said, entry = find_schema(ws, "UsrOrder"), stored(package).entries[item]
+            assert "partial: skipped 1 unreadable items (UsrPkg/" + item in said and said.startswith("UsrOrder  object in UsrPkg"), (what, said)
+            assert entry["error"] and (half in given or "no text: " in entry["error"] or "Name" in entry["error"]), (what, entry)
+            shutil.rmtree(package / item if item.startswith("Data/") else package / "Schemas" / item)
+        for name in ({}, {"name": []}, {"name": 2**70}, {"name": "UsrA", "caption": [1]}, [], 2**70, half):  # a descriptor without rows: no row is read that would stop at the name first
+            bind(package, "UsrOdd", {"Columns": [{"ColumnName": name}]})
+            said, entry = find_schema(ws, "UsrOrder"), stored(package).entries["Data/UsrOdd"]
+            assert "partial: skipped 1 unreadable items (UsrPkg/Data/UsrOdd" in said and entry["error"].startswith("ValueError: Data/UsrOdd/descriptor.json: the name of a column is no text: "), (name, entry)
+        shutil.rmtree(package / "Data/UsrOdd")
+        bound({}, 5)  # a key that is a number is shown as one
+        assert "partial" not in find_schema(ws, "UsrOrder") and stored(package).entries["Data/UsrOdd"]["keys"] == [{"value": 5, "caption": 5}]
+
+
+def test_an_answer_says_whose_file_did_not_open():
+    """M4: when the item is made, and when its texts are only matched again."""
+    with workspace(UsrPkg=PAGES) as ws:
+        package, item = ws / "packages/UsrPkg", "Files/cs/UsrUse.cs"
+        write(package / item, "class UsrUse { UsrOrder value; UsrLater later; }")
+        found, lost = f"  used by: {item} (csharp, type)", f"partial: 1 items not read whole (UsrPkg/{item})"
+        with closed_at("UsrUse.cs", 2):  # the first is for the table of the names
+            said = find_schema(ws, "UsrOrder")
+        assert item not in said.split("  used by: ")[1].split("partial")[0] and "nothing" not in said and lost in said, said
+        said = find_schema(ws, "UsrOrder")
+        assert item in said.split("  used by: ")[1] and "partial" not in said, said
+        write(package / "Files/cs/UsrLater.cs", "class UsrLater { }")
+        with closed_at("UsrUse.cs", 2):
+            said = find_schema(ws, "UsrLater")
+        assert "  used by: not found in what could be read" in said and lost in said, said
+        with closed_at("UsrUse.cs", 2):
+            write(package / "Files/cs/UsrLater.cs", "class UsrLater { } class UsrMore { }\nclass UsrMost { }")
+            assert f"  csharp    {item:<36} {'':<34} not read: packages/UsrPkg/{item}" in package_lines(ws, "error")
+        assert found in find_schema(ws, "UsrLater") and package_lines(ws, "error") == ""
+
+
+def test_what_did_not_open_qualifies_the_users_of_a_lookup_and_is_in_the_log():
+    """For its text, or for the table of the names."""
+    with workspace(UsrPkg=PAGES) as ws:
+        item, log = "Files/cs/UsrUse.cs", ws / ".creatio-index" / store.LOG_NAME
+        write(ws / "packages/UsrPkg" / item, "class UsrUse { UsrOrderStatus value; }")
+        with closed_at("UsrUse.cs", 2):
+            said = index_workspace(ws)
+        assert f"    not read whole (1): {item} - not read: packages/UsrPkg/{item}; errors.log: " in said and log.read_text(encoding="utf-8").endswith(f"\tUsrPkg\tunread\t{item}\tpackages/UsrPkg/{item}\n"), said
+        for number in (2, 1):
+            write(ws / "packages/UsrPkg" / item, "class UsrUse { UsrOrderStatus value; }" + "\n" * number)
+            with closed_at("UsrUse.cs", number):
+                said = lookups(ws)
+            assert re.search(r"  bindings: none  used by \d+ in what could be read$", said, re.M), (number, said)
+        assert " in what could be read" not in lookups(ws)
+
+
+def test_edges_that_could_not_be_taken_are_missing_in_an_answer():
+    """M9: what a schema is used by, how often a lookup is, and the list of errors. The text of the item is read all the same."""
+    with workspace(UsrPkg=PAGES) as ws:
+        package = ws / "packages/UsrPkg"
+        script = {"UId": "5d2a1c3e-0000-4000-8000-000000000066", "Name": "UsrOther", "DBEngineType": 2, "InstallType": 1}
+        write(package / "SqlScripts/UsrOther/UsrOther.sql", 'select * from "UsrOrderStatus"')
+        write(package / "SqlScripts/UsrOther/descriptor.json", json.dumps({"SqlScript": script | {"DependsOn": [None]}}))
+        lost = "partial: 1 items not read whole (UsrPkg/UsrOther) - 1 items not read whole ("
+        assert lost in find_schema(ws, "UsrOrderStatus") and lost in lookups(ws)
+        listed = package_lines(ws, "error")
+        assert listed.startswith(f"  sql       {'UsrOther':<36} {'':<34} its references: ") and "\n" not in listed, listed
+        assert re.search(r"^    not read whole \(1\): UsrOther - its references: .+; errors\.log: ", index_workspace(ws, rebuild=True), re.M)
+        write(package / "SqlScripts/UsrBad/descriptor.json", "{")
+        assert re.search(r"^    unreadable \(1\): UsrBad - .+; not read whole \(1\): UsrOther - its references: .+; errors\.log: ", index_workspace(ws), re.M)
+        shutil.rmtree(package / "SqlScripts/UsrBad")
+        assert find_text(ws, "UsrNowhere") == "no line matches /UsrNowhere/ in UsrPkg"
+        write(package / "SqlScripts/UsrOther/descriptor.json", json.dumps({"SqlScript": script | {"DependsOn": []}}))
+        assert "partial" not in find_schema(ws, "UsrOrderStatus") + lookups(ws) and package_lines(ws, "error") == "" and "UsrOther (sql, metadata)" in find_schema(ws, "UsrOrderStatus")
+
+
+def test_the_bindings_of_a_lookup_are_those_of_every_package():
+    """M6."""
+    with workspace(UsrPkg=PAGES, UsrOther=SCRIPTS) as ws:
+        says, data = {"Schema": {"Name": "UsrOrderStatus"}, "Columns": []}, json.dumps({"PackageData": [{"Row": []}, {"Row": []}]})
+        bind(ws / "packages/UsrOther", "UsrRows", says, data=data)
+        assert "  bindings: Data/UsrRows (2 rows, UsrOther)  used by" in lookups(ws)
+        bind(ws / "packages/UsrPkg", "UsrOwn", says, data=data)
+        assert "  bindings: Data/UsrRows (2 rows, UsrOther), Data/UsrOwn (2 rows)  used by" in lookups(ws)
+        bind(ws / "packages/UsrPkg", "UsrOwn", says, data="{")
+        assert "  bindings: Data/UsrRows (2 rows, UsrOther)  used by" in lookups(ws) and "partial: skipped 1 unreadable items (UsrPkg/Data/UsrOwn)" in lookups(ws)
+        shutil.rmtree(ws / "packages/UsrOther/Data/UsrRows")
+        assert "  bindings: not found in what could be read  used by" in lookups(ws)
+        shutil.rmtree(ws / "packages/UsrPkg/Data/UsrOwn")
+        assert "  bindings: none  used by" in lookups(ws)
+
+
+def test_a_class_in_a_comment_and_a_uid_in_one():
+    """M1 and M3, in a file and in a source code schema."""
+    with workspace(UsrPkg=PAGES) as ws:
+        package, uid = ws / "packages/UsrPkg", next(schema.uid for schema in schemas_of(ws) if schema.name == "UsrOrder")
+        write(package / "Files/cs/UsrGuide.cs", "/*\npublic class UsrGhost {}\n*/\n")
+        write(package / "Schemas/UsrLogic/descriptor.json", '{"Descriptor": {"UId": "5d2a1c3e-0000-4000-8000-000000000077", "Name": "UsrLogic", "ManagerName": "SourceCodeSchemaManager"}}')
+        write(package / "Schemas/UsrLogic/UsrLogic.cs", "/*\npublic class UsrSpirit {}\n*/\nclass UsrReal { }\n")
+        write(package / "Files/cs/UsrLabel.cs", '#region """\nclass UsrLive {}\n#endregion\n')
+        write(package / "Files/cs/UsrUse.cs", "class UsrUse { UsrGhost value; UsrSpirit other; UsrLive live; }")
+        assert "  used by: Files/cs/UsrUse.cs (csharp, type)" in find_schema(ws, "Files/cs/UsrLabel.cs")
+        for name in ("Files/cs/UsrGuide.cs", "UsrLogic"):
+            assert "  used by: nothing in the workspace" in find_schema(ws, name), name
+        for text, line in ((f"// {uid}a", ""), (f"// a{uid}", ""), (f"// {uid}", "  mentioned by, uncertain: "), (f'class UsrOne {{ string id = "{uid}"; }}', "  used by: ")):
+            write(package / "Files/cs/UsrLong.cs", text)
+            said = [where for where in find_schema(ws, "UsrOrder", 0).splitlines() if "UsrLong.cs" in where]
+            assert (len(said) == 1 and said[0].startswith(line)) if line else not said, (text, said)
 
 
 if __name__ == "__main__":
