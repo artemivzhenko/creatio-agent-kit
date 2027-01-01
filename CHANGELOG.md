@@ -5,6 +5,7 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S77: `arch-check` and `arch-split` take the root of a workspace as well as its `packages` folder. Before, the root gave `nothing to split`, as if the workspace were in order.
 - S72-T09: the store of the index of `crt-ep` has the number of its format in the name of its file, `crt-ep-15.sqlite`, and nowhere else: programs of two formats no longer share a file and rebuild it for each other. A new format is a workspace without a store, so every package is built, and
   what a pass brought (`index` with a site or an installation) has to be asked for once more. The older `crt-ep.sqlite` is not used any more and can be deleted, as the whole folder can. The number of the extractors and the copy in each package are gone. Packages that went are deleted with
   one statement a table. Who depends on an item is listed in one order, by item and then by edge, whatever the rows are in; so is what a site has beyond the workspace. JSON that nests too deep counts as a broken file, in settings and descriptors as well. `prefixes` in `project.json` that is

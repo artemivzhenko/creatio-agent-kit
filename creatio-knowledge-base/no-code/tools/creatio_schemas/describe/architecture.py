@@ -110,6 +110,11 @@ def _descriptor(pkg: Path) -> dict:
     return Descriptor(pkg / "descriptor.json").data
 
 
+def _packages(path: Path) -> Path:
+    """The folder of the packages, when the root of the workspace is given: there is no package in the root, and the answer would be "nothing"."""
+    return path / "packages" if (path / "packages").is_dir() else path
+
+
 def _folders(workspace: Path) -> dict[str, Path]:
     return {p.name: p for p in sorted(workspace.iterdir()) if (p / "descriptor.json").is_file()}
 
@@ -568,7 +573,7 @@ def arch_report(workspace: Path | str, config: Path | str | Config, baseline: bo
     """{"status", "configHash", "violations", "grandfathered", "counts", "kept", "lines"}: the level-1 findings, `levels`,
     `cycle`, the config's rules; a violation `arch-baseline.json` (beside the config) lists is grandfathered - counted, not
     listed, not blocking. `baseline`: the budgets and the baseline file written first."""
-    workspace = Path(workspace)
+    workspace = _packages(Path(workspace))
     cfg = config if isinstance(config, Config) else Config.load(config)
     folders = _folders(workspace)
     facts = _Facts(workspace, folders)
@@ -736,7 +741,7 @@ def arch_split(workspace: Path | str, config: Path | str | Config, schemas: list
     inherited column; captions moved; a layer left with nothing of its own deleted). Prints the plan; writes with `apply`.
     Exit 1 (nothing written) on a stop: a cycle through a lookup, a config package missing, a definition that is in another
     domain while its layers are processed first."""
-    workspace = Path(workspace)
+    workspace = _packages(Path(workspace))
     cfg = config if isinstance(config, Config) else Config.load(config)
     folders = _folders(workspace)
     found, keeps = _findings(workspace, cfg, folders)

@@ -71,6 +71,17 @@ def test_check_lists_definitions_and_new_columns_in_the_domains_only():
             assert "level" in str(e)
 
 
+def test_the_root_of_the_workspace_is_its_packages():
+    """The root holds no package itself: the answer was "nothing to split"."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "ws"
+        packages = workspace(root)
+        for ask in (arch_check, arch_split):
+            assert ask(root, Config(CONFIG)) == ask(packages, Config(CONFIG)) and "missing" not in ask(root, Config(CONFIG))[0], ask
+        text, code = arch_split(root, Config(CONFIG), apply=True)
+        assert code == 0 and text.endswith("split 2 finding(s) into UsrModel") and (packages / "UsrModel/descriptor.json").is_file(), text
+
+
 def test_split_moves_the_definition_and_the_columns_and_keeps_the_effective_object():
     with tempfile.TemporaryDirectory() as tmp:
         ws = workspace(Path(tmp))
