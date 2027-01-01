@@ -316,7 +316,7 @@ green. An optimisation without a clear gain is dropped.
 - **One honest exception.** Until stage 2 the index reads schemas through the bridge. A tool that does is marked `bridged` in the server's overview, and the test allows it by name. The list is empty at the end of stage 2.
 - **Nobody connects it until the owner says it is solid.** Until then it runs in tests and in shadow runs beside the old one. So there are never two servers with the same tools in front of an agent.
 - **Solid** means: every tool a project needs is there; its answers equal the old server's, or the difference is a named fix; no tool is `bridged`; one real task is done from start to end on a test site; the owner has read the report.
-- Tools that only read come first. Tools that write come with a whole kind of schema, never half of one.
+- Tools that only read come first. Tools that write come with a whole kind of schema, never half of one. One exception, by the owner (2027-01-01): the merge may fold objects, pages and rules before the other commands of their kind are here. It keeps lines and makes none, and a check of its own compares before and after.
 
 Then the owner connects the new server and disconnects the old one. That is the switch, and going back is the same step in the other direction.
 

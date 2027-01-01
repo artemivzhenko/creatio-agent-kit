@@ -15,8 +15,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from crt_ep.application.ports.site import SiteColumn, SiteSchema
-from crt_ep.application.ports.store import Binding, Dependent, ItemFiles, ObjectFact, Referrer
-from crt_ep.domain.schema.identity import NodeId
+from crt_ep.application.ports.store import ALL, REFERENCES, Binding, Dependent, ItemFact, ItemFiles, Mention, ObjectFact, Referrer
+from crt_ep.domain.schema.identity import NodeId, Reference
+from crt_ep.domain.schema.layers import Layer
 from crt_ep.domain.schema.references import SchemaEdge
 from crt_ep.infrastructure.index import store, tables
 from crt_ep.infrastructure.index.store import SqliteStore
@@ -451,6 +452,48 @@ def test_the_facts():
             assert found.half_read() == {}
             found.save("UsrPkg", HEAD, ENTRIES | {ORDER: ENTRIES[ORDER] | {"deps_error": "x"}, STATES: ENTRIES[STATES] | {"unread": ["x"]}, BROKEN: ENTRIES[BROKEN] | {"unread": ["x"]}})
             assert found.half_read() == {ORDER: "object", STATES: "data"} and found.unreadable() == {BROKEN: "?"}
+
+
+def test_everything_in_one_question():
+    """The packages, every item with its layer and what is missing of it, every edge and every mention: four statements, however many there are, and of one state."""
+    head = HEAD | {"uid": "p1", "depends_on_uids": ["p0"]}
+    reasons = {"UsrStatus": "metadata", "UsrSure": "uid", "UsrPerhaps": "literal"}
+    own = ENTRIES[ORDER] | {"identity": ["u1", "UsrItem"], "layer": ["u1", "EntitySchemaManager", None], "refs": list(reasons), "reasons": reasons}
+    over = {**SQL, "kind": "object", "identity": ["u2", "UsrOrder"], "layer": ["u2", "EntitySchemaManager", "u1"], "deps_error": "x", "refs": ["UsrStatus"], "reasons": {"UsrStatus": "uid"}}
+    far = NodeId("UsrFar", "Schemas", "UsrOrder")
+    with tempfile.TemporaryDirectory() as temp:
+        path, counts = stored(temp, head, ENTRIES | {ORDER: own, SCRIPT: SQL | {"identity": ["u3", "UsrOrder"], "unread": ["a.sql"]}}), []
+        with opened(path) as made:
+            made.save("UsrFar", HEAD | {"package": "UsrOther", "uid": "", "depends_on_uids": [""]}, {far: over})
+            made.save("UsrHidden", HEAD | {"uid": "p9", "depends_on_uids": [""]}, {NodeId("UsrHidden", "Schemas", "UsrX"): own})
+        for number in range(2):
+            with opened(path, "UsrPkg", "UsrFar") as found:
+                found.head("UsrPkg")
+                found.con.set_trace_callback(lambda statement: counts[-1].append(statement))
+                counts.append([])
+                with found.reading():
+                    said = found.inventory()
+                    if not number:  # another one saves meanwhile
+                        with opened(path) as other:
+                            other.save("UsrNext", head, {NodeId("UsrNext", "Schemas", f"Usr{at}"): own | {"files": {}} for at in range(50)})
+                            other.save("UsrFar", HEAD | {"package": "UsrOther", "uid": "", "depends_on_uids": [""]}, {far: over} | {NodeId("UsrFar", "Files", f"{at}.cs"): SQL | {"kind": "csharp", "files": {f"{at}.cs": [1, 1]}} for at in range(50)})
+                        assert found.inventory() == said
+            if not number:
+                first = said
+        assert [sum(statement.startswith("select") for statement in one) for one in counts] == [8, 4]
+        assert {folder: (package.uid, package.name, package.version, package.depends_on) for folder, package in first.packages.items()} == {
+            "UsrPkg": ("p1", "UsrPkg", "1.0", (Reference("p0", "UsrBase"),)), "UsrFar": ("", "UsrOther", "1.0", (Reference("", "UsrBase"),))}
+        assert first.items == [ItemFact(BROKEN, "?", "", "", None, ALL), ItemFact(ORDER, "object", "u1", "UsrItem", Layer(ORDER, "u1", "EntitySchemaManager", None), ""), ItemFact(SCRIPT, "sql", "u3", "UsrOrder", None, REFERENCES), ItemFact(STATES, "data", "", "", None, ""),
+                               ItemFact(far, "object", "u2", "UsrOrder", Layer(far, "u2", "EntitySchemaManager", "u1"), REFERENCES)]
+        lookup, table = SchemaEdge("object", "UsrStatus", "u2", "lookup", "uid", ("UsrState",)), SchemaEdge("object", "UsrStatus", "u2", "table", "text")
+        assert first.edges == [Dependent(ORDER, "object", lookup), Dependent(SCRIPT, "sql", table), Dependent(far, "object", table)]
+        assert first.mentions == [Mention(ORDER, "UsrPerhaps", "literal"), Mention(ORDER, "UsrStatus", "metadata"), Mention(ORDER, "UsrSure", "uid"), Mention(SCRIPT, "UsrStatus", "text"), Mention(STATES, "UsrStatus", "metadata"), Mention(far, "UsrStatus", "uid")] and first.withheld == ()
+        assert len(said.items) == len(first.items) + 50 and SqliteStore(Path(temp) / "none.sqlite", ("UsrPkg",)).inventory() == ({}, [], [], [], ("UsrPkg",))
+        with opened(path) as made:
+            made.save("UsrFar", HEAD | {"unseen": "closed"}, {far: over})
+        with opened(path, "UsrPkg", "UsrFar", "UsrNone") as found:  # the rows of an earlier call are none of today
+            said = found.inventory()
+            assert said == first._replace(packages={"UsrPkg": first.packages["UsrPkg"]}, items=first.items[:-1], edges=first.edges[:-1], mentions=first.mentions[:-1], withheld=("UsrFar", "UsrNone"))
 
 
 def test_an_answer_has_one_order_whatever_that_of_the_rows():

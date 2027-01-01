@@ -5,6 +5,8 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S78-T01: the first piece of the merge in `crt-ep`, without a command yet. `domain/schema/layers.py` puts the layers of a schema in order: the own copy, then a package after what it reaches. Two that nothing orders stay a group without an order; no name and no depth decides. The index keeps of every schema what it replaces,
+  also when the rest of it cannot be read, and gives all items, layers, edges and mentions in one question (`Facts.inventory`). It is built once more (format 17).
 - S77-T04: `merge`, `merge-package` and `arch-split` stop where they lost something without a word. The result is made in a draft, the effective state of every touched schema is compared before and after, and only then it is written; otherwise `stopped: <Schema> would change: ...`. New stops: a section of code that could not be read whole, a file without a step,
   two bindings that install differently, a new cycle or a missing dependency, a method whose return value would change, a merge that was cut off (a marker file; go back in git). `upper` and `lower` on an element keep what only one layer sets. A handler with a quote in a regular expression is read; before, all handlers of such a page were lost. What the check does not see is in `describe/README.md`.
   The index of `crt-ep` is built once more (format 16).

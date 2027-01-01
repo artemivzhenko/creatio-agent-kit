@@ -111,11 +111,16 @@ def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None,
         return Refreshed(states, store, unseen=said, unread=unread)
     other = other or spare()
     try:
-        for state in states:
-            other.save(state.package, state.head, state.entries)
+        for state in filter(_is_known, states):
+            other.save(state.package, state.head | {"unseen": said.get(state.package, "")}, state.entries)
     finally:
         store.close()
     return Refreshed(states, other, stale, said, unread)
+
+
+def _is_known(state: State) -> bool:
+    """Not without a head: the store of this call says then, as any does, that it does not have the package."""
+    return bool(state.head)
 
 
 def _said(error: Exception) -> str:
@@ -184,7 +189,7 @@ def _update(parts: Parts, state: State, around: Around, registry: str, platform:
                              matched_again(files, around, node, before[node]) if node in todo.match else before[node])
         now = parts.now()
         head = {"registry": registry, "package": described.name, "version": described.version, "platform": platform,
-                "depends_on": [needed.name for needed in described.depends_on], "descriptor": descriptor, "culture": culture, "cultures": dict(sorted(counts.items())), "strings": "" if reading.unread else strings,
+                "depends_on": [needed.name for needed in described.depends_on], "uid": described.uid, "depends_on_uids": [needed.uid for needed in described.depends_on], "descriptor": descriptor, "culture": culture, "cultures": dict(sorted(counts.items())), "strings": "" if reading.unread else strings,
                 "built": now.strftime("%Y-%m-%dT%H:%M:%S"), "seconds": round((now - began).total_seconds(), 2)}
     unsettled = {f"{path} could not be read": "" for path in reading.unread}
     unsettled |= {what: f" ({key_of(node)})" for node in entries for what in behind(node, entries[node]["made_from"], around.now)}

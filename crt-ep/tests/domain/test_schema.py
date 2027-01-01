@@ -94,6 +94,16 @@ def test_a_parent_that_says_half_of_itself():
         assert (found.parent, logical_uid(found)) == (expected, logical), parent
 
 
+def test_a_manager_and_a_replacement_in_no_words_we_know():
+    """A manager that is no text is none. `ExtendParent` that is no truth value leaves it open; a missing one and null say no."""
+    says = {"UId": LAYER, "Name": "UsrOrder", "ManagerName": "M", "Parent": {"UId": BASE}}
+    for bad in (["M"], 7, {}, True):
+        assert identity_of(says | {"ManagerName": bad}).manager is None, bad
+    for value, expected in ((True, True), (False, False), (None, False), ("false", None), ("true", None), (1, None), (0, None), ([], None)):
+        assert identity_of(says | {"ExtendParent": value}).replacing is expected, value
+    assert identity_of(says).replacing is False and logical_uid(identity_of(says | {"ExtendParent": "false"})) == LAYER
+
+
 def test_a_descriptor_that_says_nobody():
     says = {"UId": BASE, "Name": "UsrOrder"}
     for key in says:

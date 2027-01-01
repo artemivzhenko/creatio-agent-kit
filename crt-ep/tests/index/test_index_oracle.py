@@ -112,7 +112,7 @@ def check_store_consistency(snap: dict, side: str, *, packages: set[str] | None 
         head = json.loads(raw_head)
         # Check scalar columns (value + exact type) and JSON columns (exact projected value + absent-vs-null type check).
         for col, cval, hval in (
-            ("uid", uid, head.get("uid")),
+            ("uid", uid, None),  # the head has it, and nobody asks the column
             ("version", version, head.get("version")),
             ("culture", culture, head.get("culture")),
         ):

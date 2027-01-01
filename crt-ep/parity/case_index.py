@@ -313,6 +313,7 @@ def tables(tree, names=TABLES) -> list[dict]:
                 assert (head.pop("store", None), head.pop("format", None)) == (("4", 9) if isinstance(tree, Current) else (None, None)), head  # `crt_ep` has one number, and it is that of the file
                 head.pop("touched", None)
                 assert isinstance(tree, Current) or all(head.pop(mine) for mine in ("names", "seen", "save", "strings", "descriptor")), head
+                assert isinstance(tree, Current) or len(head.pop("depends_on_uids")) == len(head["depends_on"]) and isinstance(head.pop("uid"), str), head
                 row["head"] = json.dumps(head, ensure_ascii=False)
             rows.append(row)
     connection.close()
@@ -323,7 +324,9 @@ def tables(tree, names=TABLES) -> list[dict]:
                 assert json.loads(row.pop("made_from")) is not None, row
                 entry = json.loads(row["entry"])
                 assert {path.split("/")[0] for path in entry["files"]} - {"Resources"} == {row["collection"]}, row
-                reasons = entry.pop("reasons")
+                reasons, layer, identity = entry.pop("reasons"), entry.pop("layer", None), entry.pop("identity", None)
+                assert not layer or row["collection"] == "Schemas" and len(layer) == 3 and layer[0] == identity[0], row
+                assert not identity or row["collection"] in ("Schemas", "SqlScripts") and entry.get("uid", identity[0]) in (identity[0], None), row
                 assert list(reasons) == entry["refs"] and set(reasons.values()) <= REASONS, (row, reasons)
                 row["entry"] = json.dumps(entry, ensure_ascii=False)
             if row["table"] != "packages":

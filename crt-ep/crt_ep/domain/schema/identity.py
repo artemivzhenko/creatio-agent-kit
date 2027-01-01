@@ -48,7 +48,7 @@ class Identity:
     name: str
     manager: str | None = None
     parent: Reference | None = None
-    replacing: bool = False
+    replacing: bool | None = False  # None: it does not say it in words we know
 
 
 def logical_uid(schema: Identity) -> str:

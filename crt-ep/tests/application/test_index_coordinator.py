@@ -198,7 +198,7 @@ def test_the_first_time_everything_is_built_and_saved_once():
     assert entry(world, READS)["refs"] == ["UsrOrder"] and world.seen() == [True] * 3
     head = world.store.head("B")
     assert all(isinstance(head.pop(digest), str) for digest in ("names", "strings", "seen")) and len({head["names"] for head, _ in world.store.rows.values()}) == 1
-    assert head == {"registry": "object|csharp", "package": "B", "version": "1.0", "platform": "", "depends_on": ["CrtBase"], "descriptor": [1, 1], "culture": "en-US",
+    assert head == {"registry": "object|csharp", "package": "B", "version": "1.0", "platform": "", "depends_on": ["CrtBase"], "uid": "", "depends_on_uids": [""], "descriptor": [1, 1], "culture": "en-US",
                     "cultures": {"en-US": 1, "uk-UA": 1}, "built": "2026-01-01T00:00:04", "seconds": 1.0, "save": 2}
     assert [state.changes for state in done.states] == [Changes(added=tuple(items)) for items in world.disk.values()]
     assert all("made_from" in entry for _, entries in world.store.rows.values() for entry in entries.values())
@@ -376,7 +376,8 @@ def test_a_file_that_did_not_open_leaves_every_package_open():
         done = refresh(Parts(files, world.kinds, world.store, world.now))
         assert [package for package, (head, _) in world.store.rows.items() if not head["seen"]] == who and "error" not in entry(world, helper), closed
         said = f"packages/A/{closed}"
-        assert (done.unread, [state.unsettled for state in done.states]) == (((), [(f"{said} could not be read",), ()]) if closed == strings else ((said,), [(), ()])) and not done.stale and not done.unseen
+        behind = {helper.name: (), strings: (f"{said} could not be read",)}.get(closed, (f"{said} did not open or is another one now (UsrOrder)",))  # whose schema it is, the item itself cannot say
+        assert (done.unread, [state.unsettled for state in done.states]) == (() if closed == strings else (said,), [behind, ()]) and not done.stale and not done.unseen, (closed, done.states)
         world.refresh()
         assert entry(world, reader)["refs"] == [helper.name] and world.store.head("A")["cultures"] == {"en-US": 1, "uk-UA": 1} and world.seen() == [True] * 2, closed
 

@@ -12,14 +12,17 @@ import sqlite3
 import tempfile
 import time
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 
 from crt_ep.application.ports.files import OWN_FOLDER, Stats
 from crt_ep.application.ports.site import SiteColumn, SiteSchema
-from crt_ep.application.ports.store import Binding, Dependent, Entry, Head, ItemFiles, MadeFrom, ObjectFact, Referrer, SiteHit, Statistics
-from crt_ep.domain.schema.identity import NodeId, key_of
+from crt_ep.application.ports.store import ALL, REFERENCES, Binding, Dependent, Entry, Head, Inventory, ItemFact, ItemFiles, MadeFrom, Mention, ObjectFact, Referrer, SiteHit, Statistics
+from crt_ep.domain.package.model import Package
+from crt_ep.domain.schema.identity import NodeId, Reference, key_of
+from crt_ep.domain.schema.layers import Layer
 from crt_ep.domain.schema.names import folded
 from crt_ep.domain.schema.references import CONFIRMED, REASONS, SchemaEdge
 
@@ -33,6 +36,14 @@ LOG_NAME = "crt-ep-errors.log"
 WAIT = 5  # seconds for another process
 NODE = "n.package, n.collection, n.name"  # what `node_of` takes
 ITEM = "n.package = {0}.package and n.collection = {0}.collection and n.name = {0}.node"  # the item a row of another table belongs to
+
+
+EDGES_IN_ORDER = "order by n.kind = 'data', n.name, n.collection, e.via, e.ref, e.to_kind, e.to_name, e.to_uid, e.detail"
+
+
+def _dependent(row: tuple, node_of: Callable[[str, str, str], NodeId] = node_of) -> Dependent:
+    *node, kind, to_kind, name, uid, via, ref, detail = row
+    return Dependent(node_of(*node), kind, SchemaEdge(to_kind, name, uid, via, ref or "uid", tuple(json.loads(detail)) if detail else ()))
 
 
 def has_fts5() -> bool:
@@ -271,9 +282,8 @@ class SqliteStore:
     def dependents(self, of: NodeId) -> list[Dependent]:
         found = self._ranked(f"select {NODE}, n.kind, e.to_kind, e.to_name, e.to_uid, e.via, e.ref, e.detail from edges e "
                              f"join nodes n on {ITEM.format('e')} where e.{{pkgs}} and e.to_key = :n "
-                             "order by n.kind = 'data', n.name, n.collection, e.via, e.ref, e.to_kind, e.to_name, e.to_uid, e.detail", n=folded(key_of(of)))
-        return [Dependent(node_of(*node), kind, SchemaEdge(to_kind, name, uid, via, ref or "uid", tuple(json.loads(detail)) if detail else ()))
-                for *node, kind, to_kind, name, uid, via, ref, detail in found]
+                             f"{EDGES_IN_ORDER}", n=folded(key_of(of)))
+        return [_dependent(row) for row in found]
 
     def referrers(self, of: NodeId) -> list[Referrer]:
         rank = " ".join(f"when '{reason}' then {at}" for at, reason in enumerate(REASONS))
@@ -304,6 +314,23 @@ class SqliteStore:
     def on_sites(self, name: str) -> list[SiteHit]:
         found = self._ask("select env, at, name, uid, kind, package, caption from site_schemas where folded(name) = :n order by env, package, name, uid, kind, caption, at", n=folded(name))
         return [SiteHit(environment, at, SiteSchema(*schema)) for environment, at, *schema in found]
+
+    def inventory(self) -> Inventory:
+        heads = {folder: json.loads(head) for folder, head in self._ranked("select package, head from (select name as package, head from packages) where {pkgs}")}
+        heads = {folder: head for folder, head in heads.items() if not head.get("unseen")}
+
+        def given(sql: str) -> list[tuple]:
+            return [row for row in self._ranked(sql) if row[0] in heads]
+
+        items = given(f"select {NODE}, n.kind, coalesce(json_extract(n.entry, '$.identity[0]'), ''), coalesce(json_extract(n.entry, '$.identity[1]'), ''), json_extract(n.entry, '$.layer'), case when json_extract(n.entry, '$.error') is not null then '{ALL}' "
+                             f"when coalesce(json_extract(n.entry, '$.deps_error'), json_extract(n.entry, '$.unread')) is not null then '{REFERENCES}' else '' end "
+                             "from nodes n where n.{pkgs} order by n.kind = 'data', n.name, n.collection")
+        edges = given(f"select {NODE}, n.kind, e.to_kind, e.to_name, e.to_uid, e.via, e.ref, e.detail from edges e join nodes n on {ITEM.format('e')} where e.{{pkgs}} {EDGES_IN_ORDER}")
+        mentions = given("select r.package, r.collection, r.node, r.to_name, r.reason from refs r where r.{pkgs} order by r.collection = 'Data', r.node, r.collection, r.to_name")
+        node = lru_cache(maxsize=None)(node_of)  # an item stands in many rows; it is made once for this answer
+        return Inventory({folder: Package.of(head["uid"], head["package"], head["version"], map(Reference, head["depends_on_uids"], head["depends_on"])) for folder, head in heads.items()},
+                         [ItemFact(node(*place), kind, uid, name, Layer(node(*place), *json.loads(layer)) if layer else None, missing) for *place, kind, uid, name, layer, missing in items],
+                         [_dependent(row, node) for row in edges], [Mention(node(*place), name, reason) for *place, name, reason in mentions], tuple(folder for folder in self.rank if folder not in heads))
 
     # ---------- the command `index` ----------
 

@@ -129,12 +129,14 @@ def rows_of(db: Path) -> dict[str, Counter]:
                     assert row.pop("reason") in REASONS, row
                 if table == "nodes" and "entry" in row:
                     entry = json.loads(row["entry"])
+                    if [entry.pop(mine) for mine in ("identity", "layer") if mine in entry]:
+                        row["entry"] = json.dumps(entry, ensure_ascii=False)
                     if "reasons" in entry:
                         reasons = entry.pop("reasons")
                         assert list(reasons) == entry.get("refs", []) and set(reasons.values()) <= REASONS, (row, reasons)
                         row["entry"] = json.dumps(entry, ensure_ascii=False)
                 if "head" in row:  # a culture without a key counts as none: the current tree reads a UTF-16 file as an empty one, the copy does not read it
-                    head = {key: value for key, value in json.loads(row["head"]).items() if key not in ("built", "seconds", "format", "store", "save", "strings", "names", "seen", "descriptor")}
+                    head = {key: value for key, value in json.loads(row["head"]).items() if key not in ("built", "seconds", "format", "store", "save", "strings", "names", "seen", "descriptor", "uid", "depends_on_uids")}
                     head["cultures"], cultures = ({culture: keys for culture, keys in counts.items() if keys} for counts in (head["cultures"], json.loads(row["cultures"])))
                     row |= {"head": json.dumps(head), "cultures": json.dumps(cultures)}
                 found[table][json.dumps(row, sort_keys=True)] += 1

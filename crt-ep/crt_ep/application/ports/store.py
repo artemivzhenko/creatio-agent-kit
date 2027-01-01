@@ -9,7 +9,9 @@ from typing import NamedTuple, Protocol, TypedDict
 
 from crt_ep.application.ports.files import Stats
 from crt_ep.application.ports.site import SiteColumn, SiteSchema
+from crt_ep.domain.package.model import Package
 from crt_ep.domain.schema.identity import NodeId
+from crt_ep.domain.schema.layers import Layer
 from crt_ep.domain.schema.references import SchemaEdge
 
 
@@ -41,6 +43,8 @@ class Entry(TypedDict, total=False):
     captions_error: str
     manager: str | None
     uid: str | None
+    identity: list[str]  # of a schema and a script: its UId in lower case ("": none) and its name, as its descriptor says them
+    layer: list[str | None]  # of a schema: the fields of `Layer` behind its node
     resources: Resources
     error: str
     made_from: MadeFrom  # it has a column of its own and is no part of an answer
@@ -62,7 +66,10 @@ class Head(TypedDict, total=False):
     package: str
     version: str | None
     depends_on: list[str]
+    uid: str
+    depends_on_uids: list[str]  # of the same packages in the same order
     descriptor: list[int]  # its size and time in the look
+    unseen: str  # only in the store of one call: why it could not be looked at, or "". What is here is then of an earlier call. Only `inventory` asks for it and leaves the package out: a plan may not be made of it. The other questions answer from it, and their answer begins with `Refreshed.unseen`
     # how it was built
     registry: str
     platform: str
@@ -154,8 +161,36 @@ class SiteHit(NamedTuple):
     schema: SiteSchema
 
 
+ALL, REFERENCES = "all", "its references"  # what is missing of an item
+
+
+class ItemFact(NamedTuple):
+    node: NodeId
+    kind: str
+    uid: str  # of a schema and a script, in lower case: what an edge names. "": it does not say, or nobody knows in this call
+    name: str  # of the same, as the descriptor says it: what a schema is mentioned by. A script and a C# file are mentioned by the name of the node
+    layer: Layer | None  # of a schema; None when it does not say whose it is or nobody knows in this call, and for every other item
+    missing: str  # "", or one of the two above
+
+
+class Mention(NamedTuple):
+    """One item refers to another one by name; `is_confirmed` says whether the reason is a sure one."""
+    node: NodeId
+    name: str
+    reason: str
+
+
+class Inventory(NamedTuple):
+    """All there is, for who asks about everything at once."""
+    packages: dict[str, Package]  # by their folders, with what the index knows of a descriptor: who it is and what it needs
+    items: list[ItemFact]
+    edges: list[Dependent]
+    mentions: list[Mention]
+    withheld: tuple[str, ...]  # packages that were asked for and cannot be given: not looked at in this call, or not in the store. Nothing above is of them
+
+
 class Facts(Protocol):
-    """For the questions: rows of the packages of the call, in their order. An edge and a reference name their target and not its package, so every
+    """For the questions: rows of the packages of the call, in their order. A question about one name has its own method, and takes its rows by an index; one about everything is `inventory`: what it has to say more is a key of `Entry` and a field of its rows, no second method and no fifth list. An edge and a reference name their target and not its package, so every
     copy of a schema has the same dependents."""
 
     def named(self, name: str) -> list[tuple[NodeId, Entry]]:
@@ -187,6 +222,10 @@ class Facts(Protocol):
     def files_of(self, kind: str = "") -> list[ItemFiles]: ...
 
     def on_sites(self, name: str) -> list[SiteHit]: ...
+
+    def inventory(self) -> Inventory:
+        """A fixed number of statements. Asked inside `reading` it is of one state, with whatever else is asked there."""
+        ...
 
 
 class WholeStore(Store, Facts, Protocol):

@@ -23,7 +23,9 @@ def identity_of(descriptor: dict) -> Identity:
         raise ValueError(f"no text in one of {', '.join(REQUIRED)}")
     said = descriptor.get("Parent") or {}
     parent = Reference(*(value if isinstance(value, str) else "" for value in (said.get("UId"), said.get("Name"))))
-    return Identity(descriptor["UId"], descriptor["Name"], descriptor.get("ManagerName"), parent if parent.uid or parent.name else None, bool(descriptor.get("ExtendParent")))
+    manager, extends = descriptor.get("ManagerName"), descriptor.get("ExtendParent")
+    return Identity(descriptor["UId"], descriptor["Name"], manager if isinstance(manager, str) else None, parent if parent.uid or parent.name else None,
+                    extends if isinstance(extends, bool) else False if extends is None else None)
 
 
 @dataclass
@@ -51,7 +53,7 @@ class Schema:
         return self.identity.parent
 
     @property
-    def replacing(self) -> bool:
+    def replacing(self) -> bool | None:
         return self.identity.replacing
 
     @property

@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from crt_ep.domain.schema.identity import Reference
+from crt_ep.shared.text import is_text
 
 
 @dataclass
 class Package:
     descriptor: dict
 
+    @classmethod
+    def of(cls, uid: str, name: str, version: str | None, needs: Iterable[Reference]) -> Package:
+        """What is known of it, without the rest of its descriptor."""
+        return cls({"UId": uid, "Name": name, "PackageVersion": version, "DependsOn": [{"UId": needed.uid, "Name": needed.name} for needed in needs]})
+
     @property
     def uid(self) -> str:
-        return self.descriptor["UId"]
+        """"" when it says none, or what is no text: nobody then."""
+        said = self.descriptor.get("UId")
+        return said if is_text(said) else ""
 
     @property
     def name(self) -> str:

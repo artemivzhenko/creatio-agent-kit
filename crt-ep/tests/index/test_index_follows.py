@@ -33,6 +33,9 @@ from creatio_schemas.entity.catalog import stock  # noqa: E402
 
 from crt_ep.application.index import coordinator  # noqa: E402
 from crt_ep.application.ports.site import SiteSchema  # noqa: E402
+from crt_ep.application.ports.store import REFERENCES  # noqa: E402
+from crt_ep.domain.package.dependencies import reach as reach_of  # noqa: E402
+from crt_ep.domain.schema.identity import NodeId  # noqa: E402
 from crt_ep.infrastructure.files import workspace as disk  # noqa: E402
 from crt_ep.infrastructure.files.workspace import Workspace  # noqa: E402
 from crt_ep.infrastructure.index import store  # noqa: E402
@@ -900,6 +903,133 @@ def standing_in(folder: Path) -> Iterator[None]:
         yield
     finally:
         os.chdir(before)
+
+
+def test_the_layers_of_every_schema_are_in_the_store():
+    """Of an item that cannot be read as well, for its descriptor says whose it is. One that says nobody has none: those the look says so of, and one without a manager."""
+    with two_packages() as (ws, base, other):
+        W.set_pkg_descriptor(other, DependsOn=[{"UId": W.uid("pkg:UsrBase"), "Name": "UsrOldName"}])
+        W.create_object(base, "UsrOrder", "Order")
+        W.create_object(other, "UsrOrder", "Order")
+        W.create_object(other, "UsrBroken", "Broken")
+        path, origin = other / "Schemas/UsrOrder/descriptor.json", W.uid("schema:UsrBase:UsrOrder")
+        says = json.loads(W.read_text_raw(path))
+        says["Descriptor"] |= {"ExtendParent": True, "Parent": {"UId": origin.upper(), "Name": "UsrOrder"}}
+        put(path, json.dumps(says))
+        put(other / "Schemas/UsrBroken/metadata.json", "{")
+        put(other / "Schemas/UsrBare/note.js", "x")
+        put(other / "Schemas/UsrNobody/descriptor.json", "{")
+        put(other / "Schemas/UsrLost/descriptor.json", '{"Descriptor": {"UId": "u", "Name": "UsrLost"}}')
+
+        def layers() -> dict:
+            with door.refreshed(ws) as (parts, done, _):
+                said, look = done.store.inventory(), parts.files.look()
+                nobody = parts.files.schemas(look)[2]
+                assert {look.path(one.node.package, f"Schemas/{one.node.name}/descriptor.json") for one in said.items if one.node.collection == "Schemas" and not one.layer} == nobody | {"packages/UsrNext/Schemas/UsrLost/descriptor.json"}
+                assert reach_of(said.packages) == {"UsrBase": set(), "UsrNext": {"UsrBase"}}
+                return {one.node.name if one.node.package == "UsrNext" else "own": one.layer and one.layer[1:] for one in said.items}
+
+        manager, own = "EntitySchemaManager", lambda name: W.uid(f"schema:UsrNext:{name}")
+        expected = {"own": (origin, manager, None), "UsrOrder": (own("UsrOrder"), manager, origin), "UsrBroken": (own("UsrBroken"), manager, None), "UsrBare": None, "UsrNobody": None, "UsrLost": None}
+        assert layers() == expected
+        del says["Descriptor"]["ExtendParent"]
+        put(path, json.dumps(says))
+        assert layers() == expected | {"UsrOrder": (own("UsrOrder"), manager, None)}
+        is_as_new(ws)
+
+
+def inventory(ws: Path):
+    with door.refreshed(ws) as (_, done, _):
+        return done.store.inventory()
+
+
+def test_an_item_that_says_whose_it_is_in_no_words_we_know_has_no_layer():
+    """A manager that is no text, `ExtendParent` that is no truth value: nothing is made of them, and who it is stands."""
+    for key, value in (("ManagerName", ["EntitySchemaManager"]), ("ExtendParent", "false")):
+        with two_packages() as (ws, base, _):
+            uid = W.create_object(base, "UsrOrder", "Order")
+            path = base / "Schemas/UsrOrder/descriptor.json"
+            says = json.loads(W.read_text_raw(path))
+            says["Descriptor"][key] = value
+            put(path, json.dumps(says))
+            [item] = inventory(ws).items
+            assert (item.layer, item.uid, item.name) == (None, uid, "UsrOrder"), key
+
+
+def test_a_package_that_cannot_be_given_is_named():
+    """Its descriptor is none on the first call, or is none now: what was known of it is no fact of today. Or another process forgot it before the question."""
+    for is_known in (False, True):
+        with two_packages() as (ws, base, other):
+            W.create_object(base, "UsrOrder", "Order")
+            put(other / "Files/cs/UsrFar.cs", "class UsrFar { UsrOrder o; }")
+            whole = W.read_text_raw(base / "descriptor.json")
+            if is_known:
+                assert inventory(ws).withheld == ()
+            put(base / "descriptor.json", "{")
+            said = inventory(ws)
+            assert said.withheld == ("UsrBase",) and list(said.packages) == ["UsrNext"] and {item.node.package for item in said.items} == {"UsrNext"} and said.edges == [] and len(said.mentions) == 1
+            put(base / "descriptor.json", whole)
+            said = inventory(ws)
+            assert said.withheld == () and list(said.packages) == ["UsrBase", "UsrNext"] and len(said.items) == 2
+            is_as_new(ws)
+    with two_packages() as (ws, base, other):
+        W.create_object(base, "UsrOrder", "Order")
+        call(ws)
+        with before(coordinator, "_forget_gone", lambda: SqliteStore(reach.store_path(ws), ()).forget({"UsrBase"})):
+            said = inventory(ws)
+        assert said.withheld == ("UsrBase",) and list(said.packages) == ["UsrNext"] and said.items == []
+        call(ws)
+        put(other / "descriptor.json", "{")  # and both in one call
+        with before(coordinator, "_forget_gone", lambda: SqliteStore(reach.store_path(ws), ()).forget({"UsrBase"})):
+            assert inventory(ws) == ({}, [], [], [], ("UsrBase", "UsrNext"))
+
+
+def test_a_layer_is_of_the_descriptor_its_item_was_made_from():
+    """It changes after the look, after the schemas were read, or when the item is made: no layer in this call, and the item is behind. The next one has it."""
+    for owner, name in ((Workspace, "schemas"), (coordinator, "symbols"), (coordinator, "build"), (kinds.CurrentReaders, "build_item")):
+        for is_known in (False, True):
+            with two_packages() as (ws, base, other):
+                origin = W.create_object(base, "UsrOrder", "Order")
+                W.create_object(other, "UsrOrder", "Order")
+                path = other / "Schemas/UsrOrder/descriptor.json"
+                if is_known:
+                    call(ws)
+                    put(path, W.read_text_raw(path) + " ")
+                says = json.loads(W.read_text_raw(path))
+                says["Descriptor"] |= {"UId": W.uid("another"), "ExtendParent": True, "Parent": {"UId": origin, "Name": "UsrOrder"}}
+                with before(owner, name, lambda: put(path, json.dumps(says))):
+                    first = {item.node.package: item for item in inventory(ws).items}
+                assert first["UsrBase"].layer and not first["UsrNext"].layer and first["UsrNext"].missing == REFERENCES, (name, first)
+                second = {item.node.package: item for item in inventory(ws).items}["UsrNext"]
+                assert second.layer[1:] == (second.uid, "EntitySchemaManager", origin) and second.uid == W.uid("another") and not second.missing
+                is_as_new(ws)
+
+
+def test_two_suppliers_of_one_name_are_told_apart():
+    """Two scripts that exchange their UIds: the edge says which one is needed. And a schema says its name, which its folder need not have."""
+    with two_packages() as (ws, base, other):
+        mine, theirs = W.create_sql(base, "UsrDo", "select 1"), W.create_sql(other, "UsrDo", "select 1")
+        W.create_sql(other, "UsrAfter", "select 2", [("UsrDo", mine)])
+        uid = W.create_object(base, "UsrItem", "Item")
+        (base / "Schemas/UsrItem").rename(base / "Schemas/UsrOrder")
+        put(other / "Files/cs/UsrReader.cs", "class UsrReader { UsrItem value; }")
+
+        def supplier() -> list[str]:
+            said = inventory(ws)
+            [edge] = [edge.edge for edge in said.edges if edge.node.name == "UsrAfter"]
+            assert [item.node for item in said.items if item.name in [one.name for one in said.mentions if one.node.name == "Files/cs/UsrReader.cs"]] == [NodeId("UsrBase", "Schemas", "UsrOrder")]
+            assert {item.node.name: (item.uid, item.name) for item in said.items if item.node.collection != "SqlScripts"} == {"UsrOrder": (uid, "UsrItem"), "Files/cs/UsrReader.cs": ("", "")}
+            return [item.node.package for item in said.items if item.uid == edge.to_uid and item.name == "UsrDo"]
+
+        assert supplier() == ["UsrBase"]
+        for package, now in ((base, theirs), (other, mine)):
+            path = package / "SqlScripts/UsrDo/descriptor.json"
+            edit(path, mine if now == theirs else theirs, now)
+        assert supplier() == ["UsrNext"]
+        for package in (base, other):
+            edit(package / "SqlScripts/UsrDo/descriptor.json", '"Name": "UsrDo"', '"Title": "UsrDo"')
+        assert [(item.node.package, item.uid, item.name) for item in inventory(ws).items if item.node.name == "UsrDo"] == [("UsrBase", theirs, ""), ("UsrNext", mine, "")]  # each of the two is kept by itself
+        is_as_new(ws)
 
 
 def test_a_store_in_what_is_looked_at_is_refused():

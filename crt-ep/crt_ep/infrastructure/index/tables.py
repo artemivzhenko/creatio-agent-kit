@@ -45,7 +45,7 @@ from crt_ep.domain.schema.references import surest
 
 # One number for the shape of the store and for what stands in it; it is in the name of the file (`STORE_NAME`) and nowhere else. A new table, column, index, entry key or head
 # key raises it, a change of `folded`, and of what an entry says: of the extractors as well. A new number is a workspace without a store: every package is made, and the passes are asked for again.
-STORE_FORMAT = "16"
+STORE_FORMAT = "17"
 OF_ITEMS = ("nodes", "files", "edges", "refs", "captions")
 OF_PACKAGES = ("packages", *OF_ITEMS)
 OF_PASSES = ("platform_captions", "site_columns", "site_schemas")

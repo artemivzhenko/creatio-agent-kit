@@ -11,6 +11,7 @@ from crt_ep.application.ports.files import Look, Stats, Text, WorkspaceFiles
 from crt_ep.application.ports.kinds import Inputs, Readers
 from crt_ep.application.ports.store import Entry, Resources
 from crt_ep.domain.schema.identity import NodeId
+from crt_ep.domain.schema.layers import layer_of
 from crt_ep.domain.schema.references import UNCONFIRMED_EDGE_VIAS, SchemaEdge
 from crt_ep.shared.text import digest, is_text
 
@@ -47,16 +48,32 @@ def matched_again(files: WorkspaceFiles, around: Around, node: NodeId, entry: En
     return _lacking({**entry, "refs": list(reasons), "reasons": reasons, "made_from": with_unread(entry["made_from"], reading)}, [], reading)
 
 
+def _whose(reading: Reading, around: Around, node: NodeId, inputs: list[Inputs]) -> Entry:
+    """Of a schema whose descriptor says it, also when nothing else of it can be read. The schemas are read before the items: when the descriptor is another one now, or was
+    closed for one of the two, the item says nobody, and is made again."""
+    if node.collection != "Schemas":
+        return {}
+    place = f"{node.package}/Schemas/{node.name}"
+    path = reading.look.path(place, "descriptor.json")
+    reading.unread |= around.unread & {path}
+    schema = around.now.schemas.get(place)
+    if not schema or path in not_read(inputs, reading):
+        return {}
+    layer = layer_of(node, schema)
+    return {"identity": [schema.uid.lower(), schema.name]} | ({"layer": list(layer[1:])} if layer else {})
+
+
 def build(files: WorkspaceFiles, around: Around, node: NodeId, culture: str, platform: str) -> Entry:
     """An item that cannot be read is an entry with its error; it never stops the build. `made_from` says what it was made from."""
     reading, inputs = Reading(files, around.now.look), []
     entry = (_binding if node.collection == "Data" else _schema)(reading, around, node, culture, platform, inputs)
     reading.hold(node.package, entry["files"], inputs)
+    entry |= _whose(reading, around, node, inputs)
     entry["made_from"] = made_from(node, entry["files"], inputs, reading)
     if why := _no_text(entry):
         empty = {} if node.collection == "Data" else {"kind": entry["kind"], "caption": "", "summary": "", "parent": None}
         # the way it is matched later, without its edges: else it would say another thing after a name arrives than a new store does
-        entry = matched_again(files, around, node, {**empty, "error": why, "files": entry["files"], "refs": [], "reasons": {}, "made_from": entry["made_from"]})
+        entry = matched_again(files, around, node, {**empty, **{key: entry[key] for key in ("identity", "layer") if key in entry}, "error": why, "files": entry["files"], "refs": [], "reasons": {}, "made_from": entry["made_from"]})
     return _lacking(entry, inputs, reading)
 
 
@@ -125,6 +142,8 @@ def _schema(reading: Reading, around: Around, node: NodeId, culture: str, platfo
     item, asked = around.readers.build_item(node, stats, culture, platform)
     inputs.append(asked)
     entry |= {"kind": item.kind, "caption": item.caption, "summary": item.summary, "parent": item.parent}
+    if node.collection == "SqlScripts":
+        entry["identity"] = [item.uid or "", item.name or ""]
     if item.summary.startswith("unreadable: "):  # a reader that answers instead of raising
         entry["error"] = item.summary[len("unreadable: "):]
     if not item.error and any(text.cp1251 for text in texts.values()):
