@@ -25,6 +25,12 @@ def merge_bindings(parent: DataBinding, child: DataBinding) -> tuple[str, str, s
         raise ValueError(f"{pair}: different schema or key columns")
     if pdesc.get("InstallType") != cdesc.get("InstallType"):
         raise ValueError(f"{pair}: different InstallType")
+    pcols = {c["ColumnUId"].lower(): c for c in pdesc.get("Columns") or []}
+    ccols = {c["ColumnUId"].lower(): c for c in cdesc.get("Columns") or []}
+    diff_force = sorted(pcols[u]["ColumnName"] for u in pcols.keys() & ccols.keys()
+                        if bool(pcols[u].get("IsForceUpdate")) != bool(ccols[u].get("IsForceUpdate")))
+    if diff_force:
+        raise ValueError(f"{pair}: different IsForceUpdate on {', '.join(diff_force)}")
     filters = [(b.dir / "filter.json").read_bytes() if (b.dir / "filter.json").exists() else b""
                for b in (parent, child)]
     if filters[0] != filters[1]:
@@ -44,7 +50,7 @@ def merge_bindings(parent: DataBinding, child: DataBinding) -> tuple[str, str, s
     before, after = indexed(parent.data), indexed(child.data)
     keys = list(dict.fromkeys((*before, *after)))
     shared = before.keys() & after.keys()
-    changed_rows, changed_columns = set(), set()
+    changed_rows, changed_columns, unforced_conflicts = set(), set(), set()
     columns = {c["ColumnUId"].lower(): c for d in (pdesc, cdesc) for c in d["Columns"]}
 
     def combine(left: dict, right: dict) -> list[dict]:
@@ -53,18 +59,24 @@ def merge_bindings(parent: DataBinding, child: DataBinding) -> tuple[str, str, s
             old, new = left.get(key, {}), right.get(key, {})
             for uid in old.keys() & new.keys():
                 if old[uid]["Value"] != new[uid]["Value"]:
+                    if not columns[uid].get("IsForceUpdate"):
+                        unforced_conflicts.add(columns[uid]["ColumnName"])
                     changed_rows.add(key)
                     changed_columns.add(columns[uid]["ColumnName"])
             rows.append({"Row": list((old | new).values())})
         return rows
 
     rows = combine(before, after)
-    parent.data = JsonFile.new(parent.data.path, {"PackageData": []})
-    parent.data.obj["PackageData"] = rows
+    localized_by_culture: dict[str, list[dict]] = {}
     for culture in sorted(parent.loc.keys() | child.loc.keys()):
         left = indexed(parent.loc[culture]) if culture in parent.loc else {}
         right = indexed(child.loc[culture]) if culture in child.loc else {}
-        localized_rows = combine(left, right)
+        localized_by_culture[culture] = combine(left, right)
+    if unforced_conflicts:
+        raise ValueError(f"{pair}: shared rows differ in unforced columns {', '.join(sorted(unforced_conflicts))}")
+    parent.data = JsonFile.new(parent.data.path, {"PackageData": []})
+    parent.data.obj["PackageData"] = rows
+    for culture, localized_rows in localized_by_culture.items():
         path = parent.dir / "Localization" / f"data.{culture}.json"
         parent.loc[culture] = JsonFile.new(path, {"PackageData": []})
         for key, row in zip(keys, localized_rows):

@@ -2090,6 +2090,43 @@ def test_call_module_writes_the_deps_the_handler_and_the_module_stub():
         shutil.rmtree(form.parent, ignore_errors=True)
 
 
+def test_fold_method_refuses_discarded_return_value_and_unbraced_callparent():
+    """S77-T04 (M5): lower returning a value into an upper that discards callParent's result must not inline."""
+    from creatio_schemas.page.fold import fold_method
+
+    lo_ret = "usrCheck: function() {\n\treturn 1;\n}"
+    up_discard = "usrCheck: function() {\n\tthis.callParent(arguments);\n}"
+    merged, why = fold_method(lo_ret, up_discard)
+    assert merged is None and "returns a value" in why, (merged, why)
+
+    up_return = "usrCheck: function() {\n\treturn this.callParent(arguments);\n}"
+    merged_ok, why_ok = fold_method(lo_ret, up_return)
+    assert merged_ok is not None and not why_ok and "return 1;" in merged_ok, (merged_ok, why_ok)
+
+    lo_bare = "usrCheck: function() {\n\tif (!this.get('Id')) { return; }\n\tthis.doWork();\n}"
+    merged_bare, why_bare = fold_method(lo_bare, up_discard)
+    assert merged_bare is not None and not why_bare, (merged_bare, why_bare)
+
+    up_unbraced = "usrCheck: function() {\n\tif (this.ready) this.callParent(arguments);\n}"
+    merged_u, why_u = fold_method("usrCheck: function() {\n\tthis.a();\n\tthis.b();\n}", up_unbraced)
+    assert merged_u is None and "standalone" in why_u, (merged_u, why_u)
+
+    # Finding 10: never inject `return` into a lower body that has no return
+    lo_noret = "usrCheck: function() {\n\tthis.callParent(arguments);\n}"
+    merged_nr, why_nr = fold_method(lo_noret, up_return)
+    assert merged_nr is None and "has no return" in why_nr, (merged_nr, why_nr)
+
+    # Finding 15: known_base=True deletes an element inserted and then removed within ops instead of leaving a tombstone
+    from creatio_schemas.page.fold import fold_with_order
+    ops = [
+        {"operation": "insert", "name": "UsrA", "parentName": "Main", "propertyName": "items", "index": 0, "values": {"type": "crt.Input"}},
+        {"operation": "remove", "name": "UsrA"},
+    ]
+    folded_unknown, _ = fold_with_order(ops, known_base=False)
+    folded_known, _ = fold_with_order(ops, known_base=True)
+    assert folded_unknown == {"UsrA": {"removed": True}} and folded_known == {}, (folded_unknown, folded_known)
+
+
 def jscheck_ok(source: str) -> bool:
     import subprocess
     node = shutil.which("node")

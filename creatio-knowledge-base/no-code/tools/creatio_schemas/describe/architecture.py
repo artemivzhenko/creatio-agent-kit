@@ -20,6 +20,7 @@ import hashlib
 import json
 import re
 import shutil
+import tempfile
 import time
 from fnmatch import fnmatchcase
 from functools import cached_property
@@ -28,10 +29,15 @@ from typing import NamedTuple
 
 from ..diff import SchemaDiff
 from ..entity.schema import COLUMNS, EntitySchema, ordered_column
-from ..files import new_uid, read_text, write_text
+from ..files import CRLF, new_uid, read_text, write_text
+from ..integrity import (
+    BOILERPLATE_RESOURCE_KEYS, check_candidate_graph, check_in_progress, clear_marker,
+    sync_package_deletes, sync_package_writes, verify_merge, write_marker,
+)
 from ..resources import Resources
 from ..schema import Descriptor
-from ..workspace import Package, Workspace
+from ..workspace import Package, Workspace, parse_diff
+from .merge import _rewrite_ownership
 
 OBJECT = "EntitySchemaManager"
 PACKAGE_UID = "MetaData.Schema.B6"
@@ -574,6 +580,8 @@ def arch_report(workspace: Path | str, config: Path | str | Config, baseline: bo
     `cycle`, the config's rules; a violation `arch-baseline.json` (beside the config) lists is grandfathered - counted, not
     listed, not blocking. `baseline`: the budgets and the baseline file written first."""
     workspace = _packages(Path(workspace))
+    if in_progress := check_in_progress(workspace):
+        return f"stopped: {in_progress} - nothing written", 1
     cfg = config if isinstance(config, Config) else Config.load(config)
     folders = _folders(workspace)
     facts = _Facts(workspace, folders)
@@ -702,14 +710,54 @@ def _clone_layer(src: EntitySchema, dst_pkg: Path) -> EntitySchema:
 
 def _move_definition(folders: dict[str, Path], name: str, src_pkg: str, dst_pkg: str) -> None:
     src, dst = folders[src_pkg], folders[dst_pkg]
+    (dst / "Schemas").mkdir(exist_ok=True)
     shutil.move(str(src / "Schemas" / name), str(dst / "Schemas" / name))
     res = src / "Resources" / f"{name}.Entity"
     if res.is_dir():
         (dst / "Resources").mkdir(exist_ok=True)
         shutil.move(str(res), str(dst / "Resources" / f"{name}.Entity"))
     old, new = _descriptor(src)["UId"], _descriptor(dst)["UId"]
-    text, bom = read_text(dst / "Schemas" / name / "metadata.json")
-    write_text(dst / "Schemas" / name / "metadata.json", re.sub(re.escape(old), new, text, flags=re.I), bom)
+    meta_path = dst / "Schemas" / name / "metadata.json"
+    text, bom = read_text(meta_path)
+    renames = {old.lower(): new}
+    pkg_keys = {"A5", "B6"}
+    if text.lstrip().startswith("{"):
+        rewritten = _rewrite_ownership("", text, renames, pkg_keys)
+    else:
+        nl = CRLF if CRLF in text else "\n"
+        out = []
+        for op, path, val in parse_diff(text):
+            val = _rewrite_ownership(path, val, renames, pkg_keys)
+            out.append(f"{op} {path}" + (f" {val}" if val else ""))
+        rewritten = nl.join(out) + (nl if text.endswith(("\n", "\r\n")) else "")
+    write_text(meta_path, rewritten, bom)
+
+
+def _has_residual_resources(layer: EntitySchema) -> int:
+    """Count non-boilerplate resource keys left in `layer.resources` across all cultures (A2, M14)."""
+    count = 0
+    for items in layer.resources.cultures.values():
+        for key in items:
+            if key in BOILERPLATE_RESOURCE_KEYS:
+                continue
+            count += 1
+    return count
+
+
+def _has_extra_files(layer: EntitySchema) -> bool:
+    """True when `layer.dir` or its resource folder holds any non-empty code or extra file (B2 / Finding 3)."""
+    known = {"descriptor.json", "metadata.json", "properties.json", f"{layer.name}.cs"}
+    for p in layer.dir.iterdir():
+        if p.name not in known:
+            return True
+    cs_file = layer.dir / f"{layer.name}.cs"
+    if cs_file.is_file() and cs_file.read_bytes().strip():
+        return True
+    if layer.resources.folder.is_dir():
+        for p in layer.resources.folder.iterdir():
+            if not (p.is_file() and p.name.startswith("resource.") and p.name.endswith(".xml")):
+                return True
+    return False
 
 
 def _noise(op: str, path: str) -> bool:
@@ -742,6 +790,8 @@ def arch_split(workspace: Path | str, config: Path | str | Config, schemas: list
     Exit 1 (nothing written) on a stop: a cycle through a lookup, a config package missing, a definition that is in another
     domain while its layers are processed first."""
     workspace = _packages(Path(workspace))
+    if in_progress := check_in_progress(workspace):
+        return f"stopped: {in_progress} - nothing written", 1
     cfg = config if isinstance(config, Config) else Config.load(config)
     folders = _folders(workspace)
     found, keeps = _findings(workspace, cfg, folders)
@@ -791,67 +841,131 @@ def arch_split(workspace: Path | str, config: Path | str | Config, schemas: list
     for pkg in losing:
         if cfg.level1 not in reach.get(pkg, set()):
             gains[pkg].add(cfg.level1)
-    for pkg, names in gains.items():
-        if names:
-            lines.append(f"depends {pkg}: gains {', '.join(sorted(names))}")
+    graph_notes: list[str] = []
+    if not stops:
+        moved_owners = {
+            _descriptor(folders[pkg] / "Schemas" / name).get("UId", "").lower(): cfg.level1
+            for kind, name, pkg, _ in found if kind == "object"
+        }
+        moved_items = [
+            (name, OBJECT, folders[pkg] / "Schemas" / name, cfg.level1)
+            for kind, name, pkg, _ in found if kind == "object"
+        ]
+        graph_stops, graph_notes = check_candidate_graph(
+            folders,
+            added_deps=gains,
+            extra_pkgs={cfg.level1},
+            moved_items=moved_items,
+            moved_owners=moved_owners,
+        )
+        stops.extend(graph_stops)
+    for pkg, dep_names in gains.items():
+        if dep_names:
+            lines.append(f"depends {pkg}: gains {', '.join(sorted(dep_names))}")
     if level1 is None:
         lines.append(f"create  {cfg.level1} (a plain package)")
-    lines += keeps
+    lines += keeps + graph_notes
     if stops:
         return "\n".join(lines + [f"stop    {s}" for s in stops] + [f"stopped: {len(stops)} - nothing written"]), 1
-    if not apply:
-        return "\n".join(lines + [f"would split {len(found)} finding(s) into {cfg.level1} (dry run; --apply writes)"]), 0
 
-    written = []
-    if level1 is None:
-        level1 = workspace / cfg.level1
-        for sub in ("Schemas", "Resources", "Data", "SqlScripts"):
-            (level1 / sub).mkdir(parents=True)
-        maintainer = _descriptor(folders[found[0][2]]).get("Maintainer", "")
-        desc = Descriptor.new(level1 / "descriptor.json", {"UId": new_uid(), "Name": cfg.level1, "Maintainer": maintainer, "DependsOn": []})
-        write_text(desc.path, desc.text, True)
-        folders = _folders(workspace)
-        written.append(f"created {cfg.level1}")
-    for pkg, names in gains.items():
-        for n in sorted(names):
-            entry = _entry(folders, n)
-            if entry and _add_depends(folders, pkg, entry):
-                written.append(f"{pkg}: DependsOn + {n}")
-    for kind, name, pkg, cols in found:
-        if kind == "object":
-            _move_definition(folders, name, pkg, cfg.level1)
-            written.append(f"moved {name}: {pkg} -> {cfg.level1} (uid kept)")
-            continue
-        layer = EntitySchema(folders[pkg], name)
-        if (level1 / "Schemas" / name).is_dir():
-            target = EntitySchema(level1, name)
-        else:
-            target = _clone_layer(layer, level1)
-            written.append(f"{cfg.level1}: replacing layer of {name} created")
-        for col in list(layer.own_columns()):
-            c = dict(col)
-            rest = {k: c.pop(k) for k in (REQUIRED, DEFAULT) if k in c}
-            for key in ("A3", "A4"):
-                if str(c.get(key, "")).lower() == layer.uid.lower():
-                    c[key] = target.uid
-            target.delta.add_item(COLUMNS, ordered_column(c))
-            layer.delta.remove_item(COLUMNS, col["UId"])
-            for key, value in rest.items():
-                layer.delta.put("+", f'{COLUMNS}.["{col["UId"]}"].{key}', value)
-            prefix = f"Columns.{col['A2']}."
-            for culture, items in layer.resources.cultures.items():
-                for key, value in list(items.items()):
-                    if key.startswith(prefix):
-                        target.resources.set(key, value, [culture])
-            layer.resources.remove(lambda k, p=prefix: k.startswith(p))
-            written.append(f"{name}.{col['A2']}: {pkg} -> {cfg.level1}" + (f" ({', '.join('required' if k == REQUIRED else 'default' for k in rest)} stay)" if rest else ""))
-        target.save()
-        if all(_noise(op, path) for op, path, _, _ in layer.delta.lines):
-            shutil.rmtree(layer.dir)
-            if layer.resources.folder.is_dir():
-                shutil.rmtree(layer.resources.folder)
-            written.append(f"{name} layer of {pkg}: nothing of its own left, deleted")
-        else:
-            layer.save()
-            written.append(f"{name} layer of {pkg}: kept ({sum(not _noise(op, path) for op, path, _, _ in layer.delta.lines)} line(s) of its own)")
+    # Stage the split in a temporary copy and verify effective state before/after on both dry run and apply (S77-T04).
+    touched_pkgs = losing | {pkg for pkg, dep_names in gains.items() if dep_names} | ({cfg.level1} if level1 is not None else set())
+    touched_schemas = list(dict.fromkeys(name for _, name, _, _ in found))
+    with tempfile.TemporaryDirectory() as stage_tmp:
+        stage_ws = Path(stage_tmp) / "packages"
+        stage_ws.mkdir(parents=True)
+        stage_folders = dict(folders)
+        for pkg_name in sorted(touched_pkgs):
+            if pkg_name in folders:
+                shutil.copytree(folders[pkg_name], stage_ws / pkg_name)
+                stage_folders[pkg_name] = stage_ws / pkg_name
+        stage_level1 = stage_folders.get(cfg.level1)
+
+        written = []
+        if stage_level1 is None:
+            stage_level1 = stage_ws / cfg.level1
+            for sub in ("Schemas", "Resources", "Data", "SqlScripts"):
+                (stage_level1 / sub).mkdir(parents=True)
+            maintainer = _descriptor(stage_folders[found[0][2]]).get("Maintainer", "")
+            desc = Descriptor.new(stage_level1 / "descriptor.json", {"UId": new_uid(), "Name": cfg.level1, "Maintainer": maintainer, "DependsOn": []})
+            write_text(desc.path, desc.text, True)
+            stage_folders[cfg.level1] = stage_level1
+            written.append(f"created {cfg.level1}")
+        for pkg, dep_names in gains.items():
+            for n in sorted(dep_names):
+                entry = _entry(stage_folders, n)
+                if entry and _add_depends(stage_folders, pkg, entry):
+                    written.append(f"{pkg}: DependsOn + {n}")
+        for kind, name, pkg, cols in found:
+            if kind == "object":
+                _move_definition(stage_folders, name, pkg, cfg.level1)
+                written.append(f"moved {name}: {pkg} -> {cfg.level1} (uid kept)")
+                continue
+            layer = EntitySchema(stage_folders[pkg], name)
+            if (stage_level1 / "Schemas" / name).is_dir():
+                target = EntitySchema(stage_level1, name)
+            else:
+                target = _clone_layer(layer, stage_level1)
+                written.append(f"{cfg.level1}: replacing layer of {name} created")
+            for col in list(layer.own_columns()):
+                c = dict(col)
+                rest = {k: c.pop(k) for k in (REQUIRED, DEFAULT) if k in c}
+                for key in ("A3", "A4"):
+                    if str(c.get(key, "")).lower() == layer.uid.lower():
+                        c[key] = target.uid
+                target.delta.add_item(COLUMNS, ordered_column(c))
+                layer.delta.remove_item(COLUMNS, col["UId"])
+                for key, value in rest.items():
+                    layer.delta.put("+", f'{COLUMNS}.["{col["UId"]}"].{key}', value)
+                prefix = f"Columns.{col['A2']}."
+                for culture, items in layer.resources.cultures.items():
+                    for key, value in list(items.items()):
+                        if key.startswith(prefix):
+                            target.resources.set(key, value, [culture])
+                layer.resources.remove(lambda k, p=prefix: k.startswith(p))
+                written.append(f"{name}.{col['A2']}: {pkg} -> {cfg.level1}" + (f" ({', '.join('required' if k == REQUIRED else 'default' for k in rest)} stay)" if rest else ""))
+            target.save()
+            own_lines = sum(not _noise(op, path) for op, path, _, _ in layer.delta.lines)
+            own_res = _has_residual_resources(layer)
+            extra_files = _has_extra_files(layer)
+            if own_lines == 0 and own_res == 0 and not extra_files:
+                shutil.rmtree(layer.dir)
+                if layer.resources.folder.is_dir():
+                    shutil.rmtree(layer.resources.folder)
+                written.append(f"{name} layer of {pkg}: nothing of its own left, deleted")
+            else:
+                layer.save()
+                why = []
+                if own_lines:
+                    why.append(f"{own_lines} line(s)")
+                if own_res:
+                    why.append(f"{own_res} resource key(s)")
+                if extra_files:
+                    why.append("extra file(s)")
+                written.append(f"{name} layer of {pkg}: kept ({', '.join(why)} of its own)")
+
+        source_pkgs = {name: {pkg for _, sname, pkg, _ in found if sname == name} for name in touched_schemas}
+        bases_root = workspace.parent if workspace.name == "packages" else workspace
+        view_notes: list[str] = []
+        mismatch = verify_merge(
+            folders, stage_folders, [(name, OBJECT) for name in touched_schemas],
+            source_pkgs=source_pkgs,
+            target_pkg=cfg.level1,
+            bases_root=bases_root,
+            notes=view_notes,
+        )
+        if mismatch is not None:
+            bad_schema, diffs = mismatch
+            return "\n".join(lines + [f"stopped: {bad_schema} would change: {'; '.join(diffs[:3])} - nothing written"]), 1
+        lines.extend(view_notes)
+        if not apply:
+            return "\n".join(lines + [f"would split {len(found)} finding(s) into {cfg.level1} (dry run; --apply writes)"]), 0
+
+        all_pub = [cfg.level1] + sorted(touched_pkgs - {cfg.level1})
+        marker = write_marker(workspace, f"arch-split -> {cfg.level1}", all_pub)
+        for pkg_name in all_pub:
+            sync_package_writes(stage_ws / pkg_name, workspace / pkg_name)
+        for pkg_name in all_pub:
+            sync_package_deletes(stage_ws / pkg_name, workspace / pkg_name)
+        clear_marker(marker)
     return "\n".join(lines + written + [f"split {len(found)} finding(s) into {cfg.level1}"]), 0

@@ -2426,6 +2426,29 @@ def test_merge_package_pairs_bindings_and_preflights_stops():
         fixtures = TOOLS / "data" / "tests" / "fixtures"
         for name in ("UsrParent", "UsrChild"):
             shutil.copytree(fixtures / name / "Data", pk / name / "Data")
+        parent_b = DataBinding(pk / "UsrParent", "UsrStatus")
+        child = DataBinding(pk / "UsrChild", "UsrShipment")
+        # M1: differing IsForceUpdate on shared columns stops the binding merge
+        text, code = merge_package(root, "UsrChild", "UsrParent", apply=True)
+        assert code == 1 and "UsrShipment -> UsrStatus: different IsForceUpdate on Description, SysEntitySchemaUId" in text, text
+        pcols = {c["ColumnName"]: c["IsForceUpdate"] for c in parent_b.descriptor.data["Columns"]}
+        ccols = child.descriptor.data["Columns"]
+        for c in ccols:
+            if c["ColumnName"] in pcols:
+                c["IsForceUpdate"] = pcols[c["ColumnName"]]
+        child.descriptor.set("Columns", ccols)
+        write_text(child.descriptor.path, child.descriptor.text, True)
+        # Finding 12: equal IsForceUpdate=False on Description with differing shared-row values still stops
+        text, code = merge_package(root, "UsrChild", "UsrParent", apply=True)
+        assert code == 1 and "UsrShipment -> UsrStatus: shared rows differ in unforced columns Description" in text, text
+        for bpkg, bname in ((pk / "UsrParent", "UsrStatus"), (pk / "UsrChild", "UsrShipment")):
+            b = DataBinding(bpkg, bname)
+            cols = b.descriptor.data["Columns"]
+            for c in cols:
+                if c["ColumnName"] == "Description":
+                    c["IsForceUpdate"] = True
+            b.descriptor.set("Columns", cols)
+            write_text(b.descriptor.path, b.descriptor.text, True)
         child = DataBinding(pk / "UsrChild", "UsrShipment")
         original = child.descriptor.path.read_bytes()
         def files():
@@ -5063,9 +5086,9 @@ def test_merge_package_move_checks_and_decisions():
             "body form unknown to the fold", "[client:UsrOrderPage:unknown-body]",
             "moved scripts run again on install - make it idempotent or delete it after the first install (T07)",
             "lint: mark the script Backward compatible", "[sql:UsrStatus:reruns-on-install]",
+            "move    files   Files/UsrProduct.bin",
         ):
             assert expected in text, text
-        assert "UsrProduct.bin" not in text, text
 
         collision = write(parent / "Files/UsrOrder.txt", "UsrInvoice")
         text, code = plan(apply=True)
@@ -6387,6 +6410,7 @@ def test_merge_package_folds_rules_into_the_definition_and_checks_fold_order_by_
             assert f"note    order   {name}: UsrSynthDomainA folds after the target, disjoint - fine" in lines, text
         assert (f"note    order   {page}: UsrSynthDomainA fold between the target and the moved layers and touch nothing "
                 "the moved layers touch - order-independent") in lines, text
+        assert f"note    views   {addon}: UsrSynthDomainA loses items folded down into UsrSynthBase" in lines, text
         assert f"layer   rules   {addon} -> UsrSynthBase   (2 layers: UsrSynthDomainB, UsrSynthBase)   merge" in lines, text
         text, code = merge_package(work, "UsrSynthDomainB", "UsrSynthBase", apply=True)
         assert code == 0 and "UsrSynthDomainB: empty" in text, text
@@ -6867,6 +6891,752 @@ def test_impact_counts_extractor_errors_and_keeps_affects_parseable():
             text, code = impact(pkg, ["UsrMissing"])
         assert code == 0 and "affects: (none)" in text.splitlines()
         _partial_tail(text, "UsrOrder")
+
+
+def test_merge_stops_instead_of_losing_m1_to_m13():
+    """S77-T04: each of the review's silent-loss cases (M1-M6, M8-M13) stops with nothing written or keeps what was there."""
+    import json
+    import shutil
+    import tempfile
+    from creatio_schemas.data import DataBinding
+    from creatio_schemas.describe.merge import merge_schema
+    from creatio_schemas.describe.package_merge import merge_package
+    from creatio_schemas.entity.schema import EntitySchema
+    from creatio_schemas.files import CRLF, dump_json, write_text
+    from creatio_schemas.page.schema import PageSchema
+
+    def make_pkg(ws: Path, name: str, uid: str, deps: list[tuple[str, str]]) -> Path:
+        pkg = ws / "packages" / name
+        (pkg / "Schemas").mkdir(parents=True, exist_ok=True)
+        desc = {"Descriptor": {
+            "UId": uid, "Name": name, "PackageVersion": "7.8.0", "Maintainer": "Customer",
+            "DependsOn": [{"UId": du, "PackageVersion": "7.8.0", "Name": dn} for dn, du in deps],
+            "ModifiedOnUtc": "/Date(1700000000000)/",
+        }}
+        (pkg / "descriptor.json").write_text(json.dumps(desc, indent=2), encoding="utf-8")
+        return pkg
+
+    def snap(ws: Path) -> dict[Path, bytes]:
+        return {p.relative_to(ws): p.read_bytes() for p in sorted(ws.rglob("*")) if p.is_file()}
+
+    def write_client(pkg: Path, name: str, uid: str, puid: str, body: str) -> None:
+        sdir = pkg / "Schemas" / name
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "descriptor.json").write_text(json.dumps({"Descriptor": {
+            "UId": uid, "Name": name, "ExtendParent": True,
+            "Parent": {"UId": "5d2a1c3e-0000-4000-8000-0000000000ff", "Name": name},
+            "ManagerName": "ClientUnitSchemaManager",
+        }}), encoding="utf-8")
+        (sdir / "metadata.json").write_bytes((f'= MetaData.Schema.UId "{uid}"\r\n= MetaData.Schema.B6 "{puid}"\r\n').encode())
+        (sdir / f"{name}.js").write_bytes(body.encode("utf-8"))
+
+    u_b, u_m, u_c, u_t = (f"5d2a1c3e-0000-4000-8000-00000000000{n}" for n in range(1, 5))
+
+    # M1: differing IsForceUpdate on a shared column (even on disjoint rows) stops with binding-merge
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        EntitySchema.create(base, "UsrStatus", "Status", parent="BaseLookup").save()
+        b1 = DataBinding.create(base, "UsrStatus", "UsrStatus", ["Id"], [{"Id": "5d2a1c3e-0000-4000-8000-000000000011", "Name": "Open"}])
+        cols = b1.descriptor.data["Columns"]
+        for c in cols:
+            if c["ColumnName"] == "Name":
+                c["IsForceUpdate"] = True
+        b1.descriptor.set("Columns", cols)
+        write_text(b1.descriptor.path, b1.descriptor.text, True)
+        DataBinding.create(child, "UsrStatus", "UsrStatus", ["Id"], [{"Id": "5d2a1c3e-0000-4000-8000-000000000012", "Name": "Closed"}])
+        before = snap(ws)
+        text, code = merge_package(ws, "UsrChild", "UsrBase", apply=True)
+        assert code == 1 and "different IsForceUpdate on Name" in text and "binding-merge" in text, text
+        assert snap(ws) == before
+
+    # M2: identity rewrites change A5/B6 only, never E12.FB2 holding the same package UId literal
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        for pkg, uid, puid, extra in (
+            (base, "5d2a1c3e-0000-4000-8000-000000000011", u_b, []),
+            (child, "5d2a1c3e-0000-4000-8000-000000000012", u_c, [
+                "+ MetaData.Schema.D2 " + dump_json({
+                    "UId": "5d2a1c3e-0000-4000-8000-000000000021", "A2": "UsrCode",
+                    "A3": "5d2a1c3e-0000-4000-8000-000000000012", "A4": "5d2a1c3e-0000-4000-8000-000000000012",
+                    "A5": u_c, "S2": SHORT_TEXT, "E12": {"FB1": 1, "FB2": u_c},
+                })
+            ]),
+        ):
+            sdir = pkg / "Schemas" / "Contact"
+            sdir.mkdir(parents=True)
+            (sdir / "descriptor.json").write_text(json.dumps({"Descriptor": {
+                "UId": uid, "Name": "Contact", "ExtendParent": True,
+                "Parent": {"UId": "16be3651-8fe2-4159-8dd0-a803d4683dd3", "Name": "Contact"},
+                "ManagerName": "EntitySchemaManager",
+            }}), encoding="utf-8")
+            (sdir / "metadata.json").write_bytes((CRLF.join([f'= MetaData.Schema.UId "{uid}"', f'= MetaData.Schema.B6 "{puid}"', *extra]) + CRLF).encode())
+        text, code = merge_schema(ws, "Contact", direction="down", apply=True)
+        assert code == 0, text
+        meta = (base / "Schemas" / "Contact" / "metadata.json").read_text(encoding="utf-8")
+        assert f'"A5": "{u_b}"' in meta and f'"FB2": "{u_c}"' in meta, meta
+
+    # M3: Freedom move that changes non-grid sibling order stops on dry run and apply
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        v_base = [
+            {"operation": "insert", "name": "UsrA", "values": {"type": "crt.Input"}, "parentName": "Main", "propertyName": "items", "index": 0},
+            {"operation": "insert", "name": "UsrB", "values": {"type": "crt.Input"}, "parentName": "Main", "propertyName": "items", "index": 0},
+        ]
+        v_child = [{"operation": "move", "name": "UsrA", "parentName": "Main", "propertyName": "items", "index": 0}]
+        write_client(base, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     FREEDOM_BODY.format(deps="[]", args="", view=json.dumps(v_base), vm="[]", handlers="", converters=""))
+        write_client(child, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     FREEDOM_BODY.format(deps="[]", args="", view=json.dumps(v_child), vm="[]", handlers="", converters=""))
+        before = snap(ws)
+        for apply in (False, True):
+            text, code = merge_package(ws, "UsrChild", "UsrBase", apply=apply)
+            assert code == 1 and "UsrPage_FormPage would change:" in text and "children Main.items" in text and "nothing written" in text, text
+            assert snap(ws) == before
+
+    # M4: Freedom page omitting optional handlers marker stops instead of silently dropping the child's handler
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        no_handlers = ('define("UsrPage_FormPage", /**SCHEMA_DEPS*/[]/**SCHEMA_DEPS*/, function/**SCHEMA_ARGS*/()/**SCHEMA_ARGS*/ {\n'
+                       '\treturn {\n\t\tviewConfigDiff: /**SCHEMA_VIEW_CONFIG_DIFF*/[]/**SCHEMA_VIEW_CONFIG_DIFF*/,\n'
+                       '\t\tviewModelConfigDiff: /**SCHEMA_VIEW_MODEL_CONFIG_DIFF*/[]/**SCHEMA_VIEW_MODEL_CONFIG_DIFF*/,\n'
+                       '\t\tmodelConfigDiff: /**SCHEMA_MODEL_CONFIG_DIFF*/[]/**SCHEMA_MODEL_CONFIG_DIFF*/\n\t};\n});\n')
+        handler = '{ request: "crt.HandleViewModelInitRequest", handler: async (request, next) => { return next?.handle(request); } }'
+        write_client(base, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b, no_handlers)
+        write_client(child, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers=handler, converters=""))
+        before = snap(ws)
+        text_s, code_s = merge_schema(ws, "UsrPage_FormPage", direction="down", apply=True)
+        assert code_s == 1 and "SCHEMA_HANDLERS" in text_s and "nothing written" in text_s, text_s
+        text, code = merge_package(ws, "UsrChild", "UsrBase", apply=True)
+        assert code == 1 and "page:UsrPage_FormPage:layer-merge" in text and "nothing written" in text, text
+        assert snap(ws) == before
+
+    # M5: Classic method where lower returns a value and upper discards callParent stops as a method conflict
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        write_client(base, "UsrOrderPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     CLASSIC_BODY.format(deps="", args="", attributes="", methods="\n\t\t\tusrCheck: function() {\n\t\t\t\treturn 1;\n\t\t\t}", diff=""))
+        write_client(child, "UsrOrderPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     CLASSIC_BODY.format(deps="", args="", attributes="", methods="\n\t\t\tusrCheck: function() {\n\t\t\t\tthis.callParent(arguments);\n\t\t\t}", diff=""))
+        before = snap(ws)
+        text, code = merge_schema(ws, "UsrOrderPage", direction="down", apply=True)
+        assert code == 1 and "conflict method usrCheck" in text and "returns a value" in text and "nothing written" in text, text
+        assert snap(ws) == before
+
+    # M6: combining partial rule order ~ BRS1 [1] with an appended rule 3 stops instead of promoting 3 over unlisted base rules
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        r1, r3 = "5d2a1c3e-0000-4000-8000-000000000101", "5d2a1c3e-0000-4000-8000-000000000103"
+        rname = "UsrOrder_FormPageBusinessRule"
+        for pkg, uid, puid, extra in (
+            (base, "5d2a1c3e-0000-4000-8000-000000000011", u_b, [f'~ MetaData.Schema.AD4.BRS1 ["{r1}"]']),
+            (child, "5d2a1c3e-0000-4000-8000-000000000012", u_c, [
+                "+ MetaData.Schema.AD4.BRS1 " + dump_json({"JI0": "Terrasoft.Core.BusinessRules.BusinessRule", "UId": r3, "BR1": [], "BR2": [], "BR3": "BusinessRule_3"})
+            ]),
+        ):
+            sdir = pkg / "Schemas" / rname
+            sdir.mkdir(parents=True)
+            (sdir / "descriptor.json").write_text(json.dumps({"Descriptor": {
+                "UId": uid, "Name": rname, "ExtendParent": True,
+                "Parent": {"UId": "5d2a1c3e-0000-4000-8000-0000000000ee", "Name": rname}, "ManagerName": "AddonSchemaManager",
+            }}), encoding="utf-8")
+            (sdir / "properties.json").write_text(json.dumps({"Properties": {
+                "AddonName": "BusinessRule", "CreatedInVersion": "8.2.3.1351",
+                "TargetSchemaManagerName": "ClientUnitSchemaManager", "TargetSchemaUId": "5d2a1c3e-0000-4000-8000-000000000010",
+            }}), encoding="utf-8")
+            lines = [f'= MetaData.Schema.UId "{uid}"', f'= MetaData.Schema.A5 "{puid}"', f'= MetaData.Schema.B6 "{puid}"',
+                     "+ MetaData.Schema.B7 true", '= MetaData.Schema.B8 "8.2.3.1351"',
+                     '= MetaData.Schema.AD5 "5d2a1c3e-0000-4000-8000-0000000000dd"', *extra]
+            (sdir / "metadata.json").write_bytes(CRLF.join(lines).encode())
+        before = snap(ws)
+        for apply in (False, True):
+            text, code = merge_schema(ws, rname, direction="down", apply=apply)
+            assert code == 1 and f"{rname} would change:" in text and "rules order" in text and "nothing written" in text, text
+            assert snap(ws) == before
+
+    # M8: moving a definition that looks up an object defined in an intermediate package stops naming the cycle
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        make_pkg(ws, "UsrBase", u_b, [])
+        mid = make_pkg(ws, "UsrMiddle", u_m, [("UsrBase", u_b)])
+        child = make_pkg(ws, "UsrChild", u_c, [("UsrMiddle", u_m)])
+        EntitySchema.create(mid, "UsrStatus", "Status", parent="BaseLookup").save()
+        order = EntitySchema.create(child, "UsrOrder", "Order")
+        order.add_column("UsrStatus", "Lookup", "Status", ref="UsrStatus")
+        order.save()
+        before = snap(ws)
+        text, code = merge_package(ws, "UsrChild", "UsrBase", apply=True)
+        assert code == 1 and "UsrOrder -> UsrStatus (in UsrMiddle)" in text and "cycle: UsrBase -> UsrMiddle -> UsrBase" in text, text
+        assert snap(ws) == before
+
+    # M9: an unpaired replacement moving across an intermediate layer stops (both package move and schema fold with UsrTop)
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        make_pkg(ws, "UsrBase", u_b, [])
+        mid = make_pkg(ws, "UsrMiddle", u_m, [("UsrBase", u_b)])
+        child = make_pkg(ws, "UsrChild", u_c, [("UsrMiddle", u_m)])
+        top = make_pkg(ws, "UsrTop", u_t, [("UsrChild", u_c)])
+        for pkg, uid, puid, cap in (
+            (mid, "5d2a1c3e-0000-4000-8000-000000000011", u_m, "UsrMiddle"),
+            (child, "5d2a1c3e-0000-4000-8000-000000000012", u_c, "UsrChild"),
+        ):
+            v = [{"operation": "merge", "name": "UsrBox", "values": {"caption": cap}}]
+            write_client(pkg, "UsrPage_FormPage", uid, puid, FREEDOM_BODY.format(deps="[]", args="", view=json.dumps(v), vm="[]", handlers="", converters=""))
+        before = snap(ws)
+        text, code = merge_package(ws, "UsrChild", "UsrBase", apply=True)
+        assert code == 1 and "UsrPage_FormPage would change:" in text and "element UsrBox" in text and "nothing written" in text, text
+        assert snap(ws) == before
+        # Schema fold with empty UsrTop selecting UsrChild + UsrTop down to empty UsrBase
+        write_client(top, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000013", u_t,
+                     FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers="", converters=""))
+        before = snap(ws)
+        text, code = merge_schema(ws, "UsrPage_FormPage", target="UsrBase", only={"UsrChild", "UsrTop"}, direction="down", apply=True)
+        assert code == 1 and "UsrPage_FormPage would change:" in text and "element UsrBox" in text and "nothing written" in text, text
+        assert snap(ws) == before
+
+    # M10: upper/lower preserves properties set by only one layer; skip inside a skipped schema reports unused decisions
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        v_base = [{"operation": "merge", "name": "UsrBox", "values": {"caption": "Base", "visible": True}},
+                  {"operation": "merge", "name": "UsrLabel", "values": {"caption": "LabelBase"}}]
+        v_child = [{"operation": "merge", "name": "UsrBox", "values": {"caption": "Child"}},
+                   {"operation": "merge", "name": "UsrLabel", "values": {"caption": "LabelChild"}}]
+        write_client(base, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     FREEDOM_BODY.format(deps="[]", args="", view=json.dumps(v_base), vm="[]", handlers="", converters=""))
+        write_client(child, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     FREEDOM_BODY.format(deps="[]", args="", view=json.dumps(v_child), vm="[]", handlers="", converters=""))
+        dec_skip = ws / "skip.json"
+        dec_skip.write_text(json.dumps([
+            {"id": "element:UsrPage_FormPage:UsrBox", "choice": "upper", "by": "Supervisor", "on": "2027-01-01", "why": "t"},
+            {"id": "element:UsrPage_FormPage:UsrLabel", "choice": "skip", "by": "Supervisor", "on": "2027-01-01", "why": "t"},
+        ]), encoding="utf-8")
+        text, code = merge_package(ws, "UsrChild", "UsrBase", apply=False, decisions=dec_skip)
+        assert code == 0 and "decisions not used: element:UsrPage_FormPage:UsrBox" in text, text
+        text2, code2 = merge_schema(ws, "UsrPage_FormPage", direction="down", decisions=dec_skip)
+        assert code2 == 0 and "decisions not used: element:UsrPage_FormPage:UsrBox" in text2, text2
+
+        dec_both = ws / "both.json"
+        dec_both.write_text(json.dumps([
+            {"id": "element:UsrPage_FormPage:UsrBox", "choice": "upper", "by": "Supervisor", "on": "2027-01-01", "why": "t"},
+            {"id": "element:UsrPage_FormPage:UsrLabel", "choice": "lower", "by": "Supervisor", "on": "2027-01-01", "why": "t"},
+        ]), encoding="utf-8")
+        text, code = merge_package(ws, "UsrChild", "UsrBase", apply=True, decisions=dec_both)
+        assert code == 0, text
+        by_name = {op["name"]: op["values"] for op in PageSchema(base, "UsrPage_FormPage").view_config_diff}
+        assert by_name["UsrBox"] == {"caption": "Child", "visible": True}, by_name
+        assert by_name["UsrLabel"] == {"caption": "LabelBase"}, by_name
+
+    # M11 / A1 / B1 / Finding 14: translation-only Resources without Schemas and empty Resources/ do NOT stop;
+    # an interrupted --apply leaves .creatio-merge-in-progress and blocks retries directing git restore.
+    with tempfile.TemporaryDirectory() as tmp:
+        from unittest.mock import patch
+        import creatio_schemas.describe.package_merge as pm_mod
+        from creatio_schemas.integrity import IN_PROGRESS_MARKER
+
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        EntitySchema.create(base, "UsrOrder", "Order").save()
+        (child / "Resources" / "UsrOrder.Entity").mkdir(parents=True)
+        (child / "Resources" / "UsrOrder.Entity" / "resource.de-DE.xml").write_text(
+            '<?xml version="1.0" encoding="utf-8"?><Resources Culture="de-DE"><Group Type="String"><Items>'
+            '<Item Name="Caption" Value="Bestellung" /></Items></Group></Resources>', encoding="utf-8")
+        (child / "Resources" / "EmptyDir").mkdir(parents=True)
+        # No Schemas/UsrOrder in child, only translation resources: must not be mistaken for an interrupted merge
+        assert "interrupted merge" not in merge_package(ws, "UsrChild", "UsrBase", apply=False)[0]
+        shutil.rmtree(child / "Resources")
+
+        # Fault-inject mid-apply during delete phase: writes finished, marker stays, retry refuses (no doubled handler)
+        handler = '{ request: "crt.HandleViewModelInitRequest", handler: async (r, n) => n?.handle(r) }'
+        write_client(base, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers="", converters=""))
+        write_client(child, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers=handler, converters=""))
+        with patch.object(pm_mod, "sync_package_deletes", side_effect=OSError("disk full")):
+            try:
+                merge_package(ws, "UsrChild", "UsrBase", apply=True)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("expected injected OSError")
+        assert (ws / IN_PROGRESS_MARKER).is_file()
+        assert len(PageSchema(base, "UsrPage_FormPage").handlers()) == 1
+        for retry_text, retry_code in (
+            merge_package(ws, "UsrChild", "UsrBase", apply=True),
+            merge_schema(ws, "UsrPage_FormPage", direction="down", apply=True),
+        ):
+            assert retry_code == 1 and "go back in git" in retry_text and IN_PROGRESS_MARKER in retry_text, retry_text
+        assert len(PageSchema(base, "UsrPage_FormPage").handlers()) == 1  # retry never doubled the handler
+
+    # M12: binary file moves byte for byte; an unhandled stray file stops and is named before deletion
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        (child / "Files").mkdir(parents=True)
+        (child / "Files" / "UsrAsset.bin").write_bytes(b"\x00\x01\xff")
+        stray = child / "UsrNotes.txt"
+        stray.write_text("stray", encoding="utf-8")
+        before = snap(ws)
+        text, code = merge_package(ws, "UsrChild", "UsrBase", apply=True)
+        assert code == 1 and "UsrNotes.txt" in text and "unhandled-file" in text, text
+        assert snap(ws) == before
+        stray.unlink()
+        text, code = merge_package(ws, "UsrChild", "UsrBase", apply=True)
+        assert code == 0 and (base / "Files" / "UsrAsset.bin").read_bytes() == b"\x00\x01\xff", text
+
+    # M13: Classic attributes and object `-` column edits across an intermediate layer stop
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base = make_pkg(ws, "UsrBase", u_b, [])
+        mid = make_pkg(ws, "UsrMiddle", u_m, [("UsrBase", u_b)])
+        child = make_pkg(ws, "UsrChild", u_c, [("UsrMiddle", u_m)])
+        for pkg, uid, puid, attr in (
+            (base, "5d2a1c3e-0000-4000-8000-000000000011", u_b, ""),
+            (mid, "5d2a1c3e-0000-4000-8000-000000000012", u_m, '"UsrCode": { value: "UsrMiddle" }'),
+            (child, "5d2a1c3e-0000-4000-8000-000000000013", u_c, '"UsrCode": { value: "UsrChild" }'),
+        ):
+            write_client(pkg, "UsrOrderPage", uid, puid, CLASSIC_BODY.format(deps="", args="", attributes=attr, methods="", diff=""))
+        col_uid = "5d2a1c3e-0000-4000-8000-000000000099"
+        for pkg, uid, puid, extra in (
+            (base, "5d2a1c3e-0000-4000-8000-000000000021", u_b, []),
+            (mid, "5d2a1c3e-0000-4000-8000-000000000022", u_m, [f'+ MetaData.Schema.D2.["{col_uid}"].E8 true']),
+            (child, "5d2a1c3e-0000-4000-8000-000000000023", u_c, [f'- MetaData.Schema.D2.["{col_uid}"].E8']),
+        ):
+            sdir = pkg / "Schemas" / "Contact"
+            sdir.mkdir(parents=True)
+            (sdir / "descriptor.json").write_text(json.dumps({"Descriptor": {
+                "UId": uid, "Name": "Contact", "ExtendParent": True,
+                "Parent": {"UId": "16be3651-8fe2-4159-8dd0-a803d4683dd3", "Name": "Contact"},
+                "ManagerName": "EntitySchemaManager",
+            }}), encoding="utf-8")
+            (sdir / "metadata.json").write_bytes((CRLF.join([f'= MetaData.Schema.UId "{uid}"', f'= MetaData.Schema.B6 "{puid}"', *extra]) + CRLF).encode())
+        before = snap(ws)
+        text, code = merge_package(ws, "UsrChild", "UsrBase", apply=True)
+        assert code == 1 and "order:UsrOrderPage:UsrMiddle" in text and "order:Contact:UsrMiddle" in text, text
+        assert snap(ws) == before
+
+
+def test_a_handler_with_a_quote_in_a_regular_expression_is_kept():
+    """Seen on a real page: the quote opened a string, no handler was read, and the merged page had `[]`; the comparison used the same reader and said "equal"."""
+    import json
+    import shutil
+    import tempfile
+    from creatio_schemas.describe.merge import merge_schema
+    from creatio_schemas.page.schema import PageSchema, unread_rest
+
+    handler = '{ request: "crt.SaveRecordRequest", handler: async (r, next) => { const t = a.replace(/[&<>"\']/g, "-").split(/[{]/); return next?.handle(r); } }'
+    body = lambda handlers: FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers=handlers, converters="")
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / "ws"
+        shutil.copytree(Path(__file__).parent / "fixtures" / "definition_merge", ws)
+        for package, handlers in (("UsrParent", ""), ("UsrChild", "// first; not the last\n" + handler)):
+            page = ws / "packages" / package / "Schemas" / "UsrOrder_FormPage"
+            (page / "UsrOrder_FormPage.js").write_text(body(handlers).replace("UsrPage_FormPage", "UsrOrder_FormPage"), encoding="utf-8")
+            descriptor = json.loads((page / "descriptor.json").read_text(encoding="utf-8-sig"))
+            descriptor["Descriptor"]["ExtendParent"] = True
+            (page / "descriptor.json").write_text(json.dumps(descriptor), encoding="utf-8")
+        text, code = merge_schema(str(ws), "UsrOrder_FormPage", apply=True, direction="down")
+        assert code == 0 and PageSchema(ws / "packages" / "UsrParent", "UsrOrder_FormPage").handlers() == [("crt.SaveRecordRequest", handler)], text
+    assert unread_rest("[ // a, b\n" + handler + " ]", [handler]) == "" and unread_rest("[" + handler + ", " + handler + "]", [handler])
+
+
+def test_a_section_that_is_not_read_whole_stops_the_merge():
+    from unittest.mock import patch
+    import creatio_schemas.page.schema as page_schema
+    import tempfile, shutil, json
+    from creatio_schemas.describe.merge import merge_schema
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / "ws"
+        shutil.copytree(Path(__file__).parent / "fixtures" / "definition_merge", ws)
+        for package in ("UsrParent", "UsrChild"):
+            page = ws / "packages" / package / "Schemas" / "UsrOrder_FormPage"
+            text = FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers='{ request: "crt.A", handler: h }' if package == "UsrChild" else "", converters="")
+            (page / "UsrOrder_FormPage.js").write_text(text.replace("UsrPage_FormPage", "UsrOrder_FormPage"), encoding="utf-8")
+            descriptor = json.loads((page / "descriptor.json").read_text(encoding="utf-8-sig"))
+            descriptor["Descriptor"]["ExtendParent"] = True
+            (page / "descriptor.json").write_text(json.dumps(descriptor), encoding="utf-8")
+        with patch.object(page_schema.PageSchema, "handlers", lambda self: []):  # a reader that loses its place
+            text, code = merge_schema(str(ws), "UsrOrder_FormPage", apply=True, direction="down")
+        assert code == 1 and "SCHEMA_HANDLERS could not be read whole" in text and (ws / "packages/UsrChild/Schemas/UsrOrder_FormPage").is_dir(), text
+
+
+def test_review_1_stops_and_false_stop_fixes():
+    """S77-T04 review 1: A1-A4 and B1-B7 (mathematician findings 1, 3, 4, 5, 6, 8, 9, 10, 11, 12, 14, 15)."""
+    import json
+    import shutil
+    import tempfile
+    from unittest.mock import patch
+    import creatio_schemas.describe.merge as m_mod
+    from creatio_schemas.data import DataBinding
+    from creatio_schemas.describe.merge import merge_schema
+    from creatio_schemas.describe.package_merge import merge_package
+    from creatio_schemas.entity.schema import EntitySchema
+    from creatio_schemas.files import CRLF, dump_json, write_text
+    from creatio_schemas.integrity import IN_PROGRESS_MARKER
+    from creatio_schemas.page.schema import PageSchema
+
+    def make_pkg(ws: Path, name: str, uid: str, deps: list[tuple[str, str]]) -> Path:
+        pkg = ws / "packages" / name
+        (pkg / "Schemas").mkdir(parents=True, exist_ok=True)
+        desc = {"Descriptor": {
+            "UId": uid, "Name": name, "PackageVersion": "7.8.0", "Maintainer": "Customer",
+            "DependsOn": [{"UId": du, "PackageVersion": "7.8.0", "Name": dn} for dn, du in deps],
+            "ModifiedOnUtc": "/Date(1700000000000)/",
+        }}
+        (pkg / "descriptor.json").write_text(json.dumps(desc, indent=2), encoding="utf-8")
+        return pkg
+
+    def write_client(pkg: Path, name: str, uid: str, puid: str, body: str, *, replacing: bool = True) -> None:
+        sdir = pkg / "Schemas" / name
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "descriptor.json").write_text(json.dumps({"Descriptor": {
+            "UId": uid, "Name": name, "ExtendParent": replacing,
+            "Parent": {"UId": "3b2e117f-8c6b-4ca5-80a2-7ebb497cddf9" if not replacing else "5d2a1c3e-0000-4000-8000-0000000000ff",
+                       "Name": "PageWithTabsFreedomTemplate" if not replacing else name},
+            "ManagerName": "ClientUnitSchemaManager",
+        }}), encoding="utf-8")
+        (sdir / "metadata.json").write_bytes((f'= MetaData.Schema.UId "{uid}"\r\n= MetaData.Schema.B6 "{puid}"\r\n').encode())
+        (sdir / f"{name}.js").write_bytes(body.encode("utf-8"))
+
+    def write_obj_layer(pkg: Path, name: str, uid: str, puid: str, extra: list[str]) -> Path:
+        sdir = pkg / "Schemas" / name
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "descriptor.json").write_text(json.dumps({"Descriptor": {
+            "UId": uid, "Name": name, "ExtendParent": True,
+            "Parent": {"UId": "16be3651-8fe2-4159-8dd0-a803d4683dd3", "Name": name},
+            "ManagerName": "EntitySchemaManager",
+        }}), encoding="utf-8")
+        (sdir / "metadata.json").write_bytes((CRLF.join([f'= MetaData.Schema.UId "{uid}"', f'= MetaData.Schema.B6 "{puid}"', *extra]) + CRLF).encode())
+        return sdir
+
+    u_r, u_b, u_m, u_c, u_p, u_x, u_y = (f"5d2a1c3e-0000-4000-8000-00000000000{n}" for n in range(1, 8))
+
+    # A2: localized EventsProcessSchema.Caption does not cause a false stop
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        write_obj_layer(base, "Contact", "5d2a1c3e-0000-4000-8000-000000000011", u_b, [])
+        write_obj_layer(child, "Contact", "5d2a1c3e-0000-4000-8000-000000000012", u_c, [])
+        for pkg, val in ((base, "Process A"), (child, "Process B")):
+            rdir = pkg / "Resources" / "Contact.Entity"
+            rdir.mkdir(parents=True)
+            (rdir / "resource.de-DE.xml").write_text(
+                f'<?xml version="1.0" encoding="utf-8"?><Resources Culture="de-DE"><Group Type="String"><Items>'
+                f'<Item Name="EventsProcessSchema.Caption" Value="{val}" /></Items></Group></Resources>', encoding="utf-8")
+        text, code = merge_schema(ws, "Contact", direction="down", apply=True)
+        assert code == 0, text
+
+    # A3 / Round 2 item 2: an untouched unreadable page below the folded layers is treated as an unknown base (merges cleanly
+    # when the layers above are equivalent, still stops on a real loss above), while an unreadable folded/above layer stops cleanly.
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        root_p = make_pkg(ws, "UsrRoot", u_r, [])
+        base = make_pkg(ws, "UsrBase", u_b, [("UsrRoot", u_r)])
+        child = make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        bad_own = FREEDOM_BODY.format(deps="[]", args="", view="[{operation: 'insert', name: 'UsrOld'}]", vm="[]", handlers="", converters="")
+        write_client(root_p, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000010", u_r, bad_own, replacing=False)
+        write_client(base, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers="", converters=""))
+        write_client(child, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers="", converters=""))
+        text_ok, code_ok = merge_schema(ws, "UsrPage_FormPage", direction="down", apply=False)
+        assert code_ok == 0, text_ok
+        # Real loss above the unreadable base still stops
+        v_base_m3 = [
+            {"operation": "insert", "name": "UsrA", "values": {"type": "crt.Input"}, "parentName": "Main", "propertyName": "items", "index": 0},
+            {"operation": "insert", "name": "UsrB", "values": {"type": "crt.Input"}, "parentName": "Main", "propertyName": "items", "index": 0},
+        ]
+        v_child_m3 = [{"operation": "move", "name": "UsrA", "parentName": "Main", "propertyName": "items", "index": 0}]
+        (base / "Schemas" / "UsrPage_FormPage" / "UsrPage_FormPage.js").write_bytes(
+            FREEDOM_BODY.format(deps="[]", args="", view=json.dumps(v_base_m3), vm="[]", handlers="", converters="").encode("utf-8"))
+        (child / "Schemas" / "UsrPage_FormPage" / "UsrPage_FormPage.js").write_bytes(
+            FREEDOM_BODY.format(deps="[]", args="", view=json.dumps(v_child_m3), vm="[]", handlers="", converters="").encode("utf-8"))
+        text_loss, code_loss = merge_schema(ws, "UsrPage_FormPage", direction="down", apply=False)
+        assert code_loss == 1 and "children Main.items" in text_loss, text_loss
+        # Unreadable layer ABOVE the folded layers stops cleanly without raising JSONDecodeError
+        (base / "Schemas" / "UsrPage_FormPage" / "UsrPage_FormPage.js").write_bytes(
+            FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers="", converters="").encode("utf-8"))
+        (child / "Schemas" / "UsrPage_FormPage" / "UsrPage_FormPage.js").write_bytes(
+            FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers="", converters="").encode("utf-8"))
+        above = make_pkg(ws, "UsrAbove", u_p, [("UsrChild", u_c)])
+        write_client(above, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000013", u_p, bad_own)
+        text_ab, code_ab = merge_schema(ws, "UsrPage_FormPage", only={"UsrBase", "UsrChild"}, direction="down", apply=False)
+        assert code_ab == 1 and "unreadable:" in text_ab and "UsrPage_FormPage.js" in text_ab and "JSONDecodeError" in text_ab, text_ab
+
+    # A4: direct lower '=' set + upper '-' remove on an inherited column property merges cleanly (not a false conflict)
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        col_uid = "5d2a1c3e-0000-4000-8000-000000000099"
+        write_obj_layer(base, "Contact", "5d2a1c3e-0000-4000-8000-000000000011", u_b, [f'= MetaData.Schema.D2.["{col_uid}"].E8 true'])
+        write_obj_layer(child, "Contact", "5d2a1c3e-0000-4000-8000-000000000012", u_c, [f'- MetaData.Schema.D2.["{col_uid}"].E8'])
+        text, code = merge_schema(ws, "Contact", direction="down", apply=True)
+        assert code == 0, text
+
+    # B1 in merge_schema: fault during live write leaves marker, does not delete source, and blocks retry
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        write_obj_layer(base, "Contact", "5d2a1c3e-0000-4000-8000-000000000011", u_b, [])
+        write_obj_layer(child, "Contact", "5d2a1c3e-0000-4000-8000-000000000012", u_c, [])
+        real_write = write_text
+        def fail_live(path, text, bom=False):
+            if Path(path).resolve().is_relative_to(ws.resolve()):
+                raise OSError("io fail")
+            return real_write(path, text, bom)
+        with patch("creatio_schemas.files.write_text", side_effect=fail_live):
+            try:
+                merge_schema(ws, "Contact", direction="down", apply=True)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("expected injected OSError")
+        assert (ws / IN_PROGRESS_MARKER).is_file() and (child / "Schemas" / "Contact").is_dir()
+        t_retry, c_retry = merge_schema(ws, "Contact", direction="down", apply=True)
+        assert c_retry == 1 and "go back in git" in t_retry and IN_PROGRESS_MARKER in t_retry, t_retry
+
+    # B2 (Finding 3): stray asset inside schema folder and non-empty differing .cs stop merge_package and merge_schema
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        write_client(base, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers="", converters=""))
+        write_client(child, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers="", converters=""))
+        (child / "Schemas" / "UsrPage_FormPage" / "UsrAsset.bin").write_bytes(b"\x01\x02")
+        t1, c1 = merge_package(ws, "UsrChild", "UsrBase", apply=True)
+        assert c1 == 1 and "UsrAsset.bin" in t1 and "unhandled file" in t1, t1
+        t2, c2 = merge_schema(ws, "UsrPage_FormPage", direction="down", apply=True)
+        assert c2 == 1 and "UsrAsset.bin" in t2 and "unhandled file" in t2, t2
+
+        b_dir = write_obj_layer(base, "Contact", "5d2a1c3e-0000-4000-8000-000000000021", u_b, [])
+        c_dir = write_obj_layer(child, "Contact", "5d2a1c3e-0000-4000-8000-000000000022", u_c, [])
+        (c_dir / "Contact.cs").write_text("public class Contact { public int X() => 1; }\n", encoding="utf-8")
+        t3, c3 = merge_schema(ws, "Contact", direction="down", apply=True)
+        assert c3 == 1 and "Contact.cs" in t3 and "unhandled file" in t3, t3
+        (c_dir / "Contact.cs").write_text("   \r\n", encoding="utf-8")
+        t4, c4 = merge_schema(ws, "Contact", direction="down", apply=False)
+        assert c4 == 0, t4
+
+    # B3 (Finding 4): retained peer losing a column on upward merge stops; gaining on downward fold produces one note line
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base = make_pkg(ws, "UsrBase", u_b, [])
+        child = make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        peer = make_pkg(ws, "UsrPeer", u_p, [("UsrBase", u_b)])
+        write_obj_layer(base, "Contact", "5d2a1c3e-0000-4000-8000-000000000011", u_b, [
+            "+ MetaData.Schema.D2 " + dump_json({"UId": "5d2a1c3e-0000-4000-8000-000000000101", "A2": "UsrCode", "S2": SHORT_TEXT})
+        ])
+        write_obj_layer(child, "Contact", "5d2a1c3e-0000-4000-8000-000000000012", u_c, [
+            "+ MetaData.Schema.D2 " + dump_json({"UId": "5d2a1c3e-0000-4000-8000-000000000102", "A2": "UsrNote", "S2": SHORT_TEXT})
+        ])
+        t_up, c_up = merge_schema(ws, "Contact", direction="up", apply=True)
+        assert c_up == 1 and "[UsrPeer] - column UsrCode" in t_up, t_up
+        t_dn, c_dn = merge_schema(ws, "Contact", direction="down", apply=False)
+        assert c_dn == 0 and "note    views   Contact: UsrPeer gains changes folded down into UsrBase" in t_dn, t_dn
+
+    # B4 (Findings 5 & 6): merge_schema down stops on SCHEMA_DEPS cycle; pre-existing unrelated cycle is noted, not stopped
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base = make_pkg(ws, "UsrBase", u_b, [])
+        mid = make_pkg(ws, "UsrMiddle", u_m, [("UsrBase", u_b)])
+        child = make_pkg(ws, "UsrChild", u_c, [("UsrMiddle", u_m)])
+        write_client(mid, "UsrHelper", "5d2a1c3e-0000-4000-8000-000000000030", u_m,
+                     'define("UsrHelper", [], function() { return {}; });\n', replacing=False)
+        write_client(base, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers="", converters=""))
+        write_client(child, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     FREEDOM_BODY.format(deps='["UsrHelper"]', args="helper", view="[]", vm="[]", handlers="", converters=""))
+        t5, c5 = merge_schema(ws, "UsrPage_FormPage", direction="down", apply=True)
+        assert c5 == 1 and "UsrPage_FormPage -> UsrHelper (in UsrMiddle)" in t5 and "cycle: UsrBase -> UsrMiddle -> UsrBase" in t5, t5
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        make_pkg(ws, "UsrCycA", u_x, [("UsrCycB", u_y)])
+        make_pkg(ws, "UsrCycB", u_y, [("UsrCycA", u_x)])
+        write_obj_layer(base, "Contact", "5d2a1c3e-0000-4000-8000-000000000011", u_b, [])
+        write_obj_layer(child, "Contact", "5d2a1c3e-0000-4000-8000-000000000012", u_c, [])
+        t6, c6 = merge_package(ws, "UsrChild", "UsrBase", apply=False)
+        assert c6 == 0 and "note    cycle   pre-existing dependency cycle:" in t6, t6
+
+    # B5 (Finding 8a): element decision on UsrC must NOT waive unrelated Main.items order change between UsrA and UsrB
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        v_base = [
+            {"operation": "insert", "name": "UsrA", "values": {"type": "crt.Input"}, "parentName": "Main", "propertyName": "items", "index": 0},
+            {"operation": "insert", "name": "UsrB", "values": {"type": "crt.Input"}, "parentName": "Main", "propertyName": "items", "index": 0},
+            {"operation": "merge", "name": "UsrC", "values": {"caption": "Base"}},
+        ]
+        v_child = [
+            {"operation": "move", "name": "UsrA", "parentName": "Main", "propertyName": "items", "index": 0},
+            {"operation": "merge", "name": "UsrC", "values": {"caption": "Child"}},
+        ]
+        write_client(base, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     FREEDOM_BODY.format(deps="[]", args="", view=json.dumps(v_base), vm="[]", handlers="", converters=""))
+        write_client(child, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     FREEDOM_BODY.format(deps="[]", args="", view=json.dumps(v_child), vm="[]", handlers="", converters=""))
+        dec = ws / "dec8a.json"
+        dec.write_text(json.dumps([
+            {"id": "element:UsrPage_FormPage:UsrC", "choice": "lower", "by": "Supervisor", "on": "2027-01-01", "why": "t"}
+        ]), encoding="utf-8")
+        t8a, c8a = merge_package(ws, "UsrChild", "UsrBase", decisions=dec, apply=True)
+        assert c8a == 1 and "children Main.items" in t8a, t8a
+
+    # B5 (Finding 8b): choosing lower with two upper merges on one element preserves intra-layer op order (visible=true)
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        v_base = [{"operation": "merge", "name": "UsrBox", "values": {"caption": "Base"}}]
+        v_child = [
+            {"operation": "merge", "name": "UsrBox", "values": {"caption": "Child", "visible": False}},
+            {"operation": "merge", "name": "UsrBox", "values": {"visible": True}},
+        ]
+        write_client(base, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     FREEDOM_BODY.format(deps="[]", args="", view=json.dumps(v_base), vm="[]", handlers="", converters=""))
+        write_client(child, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     FREEDOM_BODY.format(deps="[]", args="", view=json.dumps(v_child), vm="[]", handlers="", converters=""))
+        dec = ws / "dec8b.json"
+        dec.write_text(json.dumps([
+            {"id": "element:UsrPage_FormPage:UsrBox", "choice": "lower", "by": "Supervisor", "on": "2027-01-01", "why": "t"}
+        ]), encoding="utf-8")
+        t8b, c8b = merge_schema(ws, "UsrPage_FormPage", direction="down", decisions=dec, apply=True)
+        assert c8b == 0, t8b
+        merged_vals = PageSchema(base, "UsrPage_FormPage").view_config_diff[0]["values"]
+        assert merged_vals == {"caption": "Base", "visible": True}, merged_vals
+
+    # B5 (Finding 8c): Classic element decision lower must stop when upper's non-colliding property would be dropped
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        write_client(base, "UsrOrderPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     CLASSIC_BODY.format(deps="", args="", attributes="", methods="",
+                                         diff='{"operation": "merge", "name": "UsrBox", "values": {"caption": "A"}}'))
+        write_client(child, "UsrOrderPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     CLASSIC_BODY.format(deps="", args="", attributes="", methods="",
+                                         diff='{"operation": "merge", "name": "UsrBox", "values": {"caption": "B", "visible": false}}'))
+        dec = ws / "dec8c.json"
+        dec.write_text(json.dumps([
+            {"id": "element:UsrOrderPage:UsrBox", "choice": "lower", "by": "Supervisor", "on": "2027-01-01", "why": "t"}
+        ]), encoding="utf-8")
+        t8c, c8c = merge_schema(ws, "UsrOrderPage", direction="down", decisions=dec, apply=True)
+        assert c8c == 1 and "element UsrBox" in t8c and "nothing written" in t8c, t8c
+
+    # B5 (Finding 9): populated Freedom handlers without /**SCHEMA_HANDLERS*/ markers stops
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        unmarked = ('define("UsrPage_FormPage", /**SCHEMA_DEPS*/[]/**SCHEMA_DEPS*/, function/**SCHEMA_ARGS*/()/**SCHEMA_ARGS*/ {\n'
+                    '\treturn {\n\t\tviewConfigDiff: /**SCHEMA_VIEW_CONFIG_DIFF*/[]/**SCHEMA_VIEW_CONFIG_DIFF*/,\n'
+                    '\t\tviewModelConfigDiff: /**SCHEMA_VIEW_MODEL_CONFIG_DIFF*/[]/**SCHEMA_VIEW_MODEL_CONFIG_DIFF*/,\n'
+                    '\t\tmodelConfigDiff: /**SCHEMA_MODEL_CONFIG_DIFF*/[]/**SCHEMA_MODEL_CONFIG_DIFF*/,\n'
+                    '\t\thandlers: [{ request: "crt.SaveRecordRequest", handler: async (r, n) => n?.handle(r) }]\n\t};\n});\n')
+        write_client(base, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers="", converters=""))
+        write_client(child, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c, unmarked)
+        t9, c9 = merge_schema(ws, "UsrPage_FormPage", direction="down", apply=True)
+        assert c9 == 1 and "SCHEMA_HANDLERS" in t9 and "markers" in t9, t9
+
+    # B5 (Finding 10): Classic return this.callParent(arguments) over lower without return stops
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        write_client(base, "UsrOrderPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     CLASSIC_BODY.format(deps="", args="", attributes="",
+                                         methods="\n\t\t\tusrCheck: function() {\n\t\t\t\tthis.callParent(arguments);\n\t\t\t}", diff=""))
+        write_client(child, "UsrOrderPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     CLASSIC_BODY.format(deps="", args="", attributes="",
+                                         methods="\n\t\t\tusrCheck: function() {\n\t\t\t\treturn this.callParent(arguments);\n\t\t\t}", diff=""))
+        t10, c10 = merge_schema(ws, "UsrOrderPage", direction="down", apply=True)
+        assert c10 == 1 and "has no return" in t10 and "nothing written" in t10, t10
+
+    # B5 (Finding 11): Classic attributes with disjoint properties across layers stops instead of losing lower's property
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        write_client(base, "UsrOrderPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     CLASSIC_BODY.format(deps="", args="", attributes='"UsrCode": { value: 1 }', methods="", diff=""))
+        write_client(child, "UsrOrderPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     CLASSIC_BODY.format(deps="", args="", attributes='"UsrCode": { type: 1 }', methods="", diff=""))
+        t11, c11 = merge_schema(ws, "UsrOrderPage", direction="down", apply=True)
+        assert c11 == 1 and "attributes UsrCode.value" in t11 and "nothing written" in t11, t11
+
+    # B6 (Finding 12): shared binding row differing in an unforced column stops
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base, child = make_pkg(ws, "UsrBase", u_b, []), make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        EntitySchema.create(base, "UsrStatus", "Status", parent="BaseLookup").save()
+        rid = "5d2a1c3e-0000-4000-8000-000000000055"
+        DataBinding.create(base, "UsrStatus", "UsrStatus", ["Id"], [{"Id": rid, "Name": "Alpha"}])
+        DataBinding.create(child, "UsrStatus", "UsrStatus", ["Id"], [{"Id": rid, "Name": "Beta"}])
+        t12, c12 = merge_package(ws, "UsrChild", "UsrBase", apply=True)
+        assert c12 == 1 and "shared rows differ in unforced columns Name" in t12 and "binding-merge" in t12, t12
+
+    # B7 (Finding 15) + Round 2 item 1: own page -> Base inserts UsrA -> Child removes UsrA succeeds without peer;
+    # with a retained peer depending on UsrBase, a downward fold emits a `note    views ... loses` line (whole workspace is equal).
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        root_p = make_pkg(ws, "UsrRoot", u_r, [])
+        base = make_pkg(ws, "UsrBase", u_b, [("UsrRoot", u_r)])
+        child = make_pkg(ws, "UsrChild", u_c, [("UsrBase", u_b)])
+        write_client(root_p, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000010", u_r,
+                     FREEDOM_BODY.format(deps="[]", args="", view="[]", vm="[]", handlers="", converters=""), replacing=False)
+        v_ins = [{"operation": "insert", "name": "UsrA", "values": {"type": "crt.Input"}, "parentName": "Main", "propertyName": "items", "index": 0}]
+        v_rem = [{"operation": "remove", "name": "UsrA"}]
+        write_client(base, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000011", u_b,
+                     FREEDOM_BODY.format(deps="[]", args="", view=json.dumps(v_ins), vm="[]", handlers="", converters=""))
+        write_client(child, "UsrPage_FormPage", "5d2a1c3e-0000-4000-8000-000000000012", u_c,
+                     FREEDOM_BODY.format(deps="[]", args="", view=json.dumps(v_rem), vm="[]", handlers="", converters=""))
+        t15_ok, c15_ok = merge_package(ws, "UsrChild", "UsrBase", apply=False)
+        assert c15_ok == 0, t15_ok
+        # Adding a retained peer depending on UsrBase: downward fold records the peer's loss as a note (upward stays a stop, tested in B3)
+        make_pkg(ws, "UsrPeer", u_p, [("UsrBase", u_b)])
+        t15_note, c15_note = merge_package(ws, "UsrChild", "UsrBase", apply=True)
+        assert c15_note == 0 and "note    views   UsrPage_FormPage: UsrPeer loses items folded down into UsrBase" in t15_note, t15_note
+
+    # Round 2 item 3: a missing dependency already present on the same schema of the target package before the fold becomes a note, not a stop
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        base = make_pkg(ws, "UsrBase", u_b, [])
+        above = make_pkg(ws, "UsrAbove", u_m, [("UsrBase", u_b)])
+        child = make_pkg(ws, "UsrChild", u_c, [("UsrAbove", u_m)])
+        order_uid = "5d2a1c3e-0000-4000-8000-000000000080"
+        # UsrAbove defines UsrOrder while UsrBase (below UsrAbove) already has a replacing layer pointing at UsrOrder
+        own_dir = above / "Schemas" / "UsrOrder"
+        own_dir.mkdir(parents=True)
+        (own_dir / "descriptor.json").write_text(json.dumps({"Descriptor": {
+            "UId": order_uid, "Name": "UsrOrder", "ExtendParent": False,
+            "Parent": {"UId": "1bab9dcf-17d5-49f8-9536-8e0064f1dce0", "Name": "BaseEntity"},
+            "ManagerName": "EntitySchemaManager",
+        }}), encoding="utf-8")
+        (own_dir / "metadata.json").write_bytes((CRLF.join([
+            f'= MetaData.Schema.UId "{order_uid}"', f'= MetaData.Schema.B6 "{u_m}"', '= MetaData.Schema.A2 "UsrOrder"',
+        ]) + CRLF).encode())
+        for pkg, luid, puid, col_name, cuid in (
+            (base, "5d2a1c3e-0000-4000-8000-000000000081", u_b, "UsrA", "5d2a1c3e-0000-4000-8000-000000000181"),
+            (child, "5d2a1c3e-0000-4000-8000-000000000082", u_c, "UsrB", "5d2a1c3e-0000-4000-8000-000000000182"),
+        ):
+            sdir = pkg / "Schemas" / "UsrOrder"
+            sdir.mkdir(parents=True)
+            (sdir / "descriptor.json").write_text(json.dumps({"Descriptor": {
+                "UId": luid, "Name": "UsrOrder", "ExtendParent": True,
+                "Parent": {"UId": order_uid, "Name": "UsrOrder"},
+                "ManagerName": "EntitySchemaManager",
+            }}), encoding="utf-8")
+            (sdir / "metadata.json").write_bytes((CRLF.join([
+                f'= MetaData.Schema.UId "{luid}"', f'= MetaData.Schema.B6 "{puid}"',
+                "+ MetaData.Schema.D2 " + dump_json({"UId": cuid, "A2": col_name, "S2": SHORT_TEXT}),
+            ]) + CRLF).encode())
+        t_pre, c_pre = merge_schema(ws, "UsrOrder", direction="down", order="hierarchy", apply=False)
+        assert c_pre == 0 and "note    depends pre-existing missing dependency: UsrOrder -> UsrOrder (in UsrAbove): UsrBase cannot depend on UsrAbove" in t_pre, t_pre
 
 
 if __name__ == "__main__":

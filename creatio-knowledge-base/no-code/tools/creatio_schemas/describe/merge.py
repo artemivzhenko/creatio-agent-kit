@@ -238,7 +238,7 @@ def _contents(layer: Layer, schema: str) -> dict:
     item = open_item(layer.folder.parent.parent, schema)
     out = {"kind": kind_of(item), "columns": [], "elements": [], "methods": {}, "handlers": [], "nodes": [], "parameters": [], "stages": [],
            "rules": [], "rule_edits": {}, "rule_edited": [], "rule_removed": [], "rule_storage": None,
-           "column_edits": {}, "column_names": {}, "ops": []}
+           "column_edits": {}, "column_removals": {}, "column_names": {}, "ops": []}
     if isinstance(item, EntitySchema):
         out["columns"] = [(c.get("A2"), (c.get("UId") or "").lower(), c.get("S2"), item.ref_name(c["S4"]) if c.get("S4") else None)
                           for c in item.own_columns()]
@@ -249,6 +249,8 @@ def _contents(layer: Layer, schema: str) -> dict:
                 m = _COLUMN_EDIT_RE.match(path)
                 if m and op in ("=", "+"):
                     out["column_edits"][(m[1].lower(), m[2])] = (path, value.strip())
+                elif m and op == "-":
+                    out["column_removals"][(m[1].lower(), m[2])] = path
             try:  # the names of inherited columns come from the base cache; without one the UId stands in
                 out["column_names"] = {(c.get("UId") or "").lower(): c.get("A2") for c in item.columns()}
             except Exception:
@@ -550,6 +552,7 @@ def plan_schema(ctx: _Ctx, workspace: Path | str, schema: str, manager: str = ""
     at = {x.package: i for i, x in enumerate(full)}
     first, last = at[disk[0].package], at[disk[-1].package]
     end = len(full) if direction == "up" and target not in names else last
+    res["full_order"] = [x.package for x in full]
     res["between"] = [x.package for x in full[first:end] if x.replacing and (x.folder is None or x.package in left)]
     for x in layers:
         if not x.replacing and x not in disk:
@@ -814,6 +817,8 @@ def _classic_touches(body: str, schema: str, strings: set[str]) -> _PageTouches 
             touches.methods.add(m["name"])
     for sec in ("businessRules", "rules"):
         touches.elements.update(cs.entries(sec))
+    for sec in ("attributes", "messages", "details", "mixins", "modules"):
+        touches.whole.update(f"{sec}|{k}" for k in cs.entries(sec))
     return touches
 
 
@@ -905,7 +910,7 @@ def _layer_touches(c: dict) -> set[str]:
     out = set()
     for name, uid, *_ in c.get("columns", []):
         out |= {f"column {uid}", f"column {name}"}
-    for uid, _ in c.get("column_edits", {}):
+    for uid, _ in set(c.get("column_edits", ())) | set(c.get("column_removals", ())):
         out.add(f"column {uid}")
         if c.get("column_names", {}).get(uid):
             out.add(f"column {c['column_names'][uid]}")
@@ -1143,6 +1148,50 @@ def platform_drops(op: str, path: str) -> bool:
     return op == "+" and "EG1" in path and "C2" in path or op == "-" and "D20.FA" in path
 
 
+OWNERSHIP_KEYS = {"A3", "A4", "A5", "B6"}
+
+
+def _rewrite_ownership(path: str, value: str, renames: dict[str, str], keys: set[str] = OWNERSHIP_KEYS) -> str:
+    """Rewrite schema/package ownership fields (A3, A4, A5, B6) only, never a UId inside a data value (M2)."""
+    if not renames or not value:
+        return value
+    leaf = path.rsplit(".", 1)[-1]
+    if leaf in keys:
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return value
+        if isinstance(parsed, str) and parsed.lower() in renames:
+            return json.dumps(renames[parsed.lower()])
+        return value
+    if not value.lstrip().startswith(("{", "[")):
+        return value
+    try:
+        obj = json.loads(value)
+    except ValueError:
+        return value
+    changed = False
+
+    def walk(node):
+        nonlocal changed
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k in keys and isinstance(v, str) and v.lower() in renames:
+                    node[k] = renames[v.lower()]
+                    changed = True
+                else:
+                    walk(v)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(obj)
+    if not changed:
+        return value
+    from ..files import dump_json
+    return dump_json(obj)
+
+
 def merged_diff(layers: list[Layer], source: Layer, package_uid: str, renames: dict[str, str] | None = None, drops=platform_drops,
                 drop=()) -> str:
     """One diff from the layers' diffs in fold order (fact 2): the identity lines of `source` only, B6 = the target package,
@@ -1154,7 +1203,6 @@ def merged_diff(layers: list[Layer], source: Layer, package_uid: str, renames: d
     from ..workspace import parse_diff
 
     identity = IDENTITY if source.replacing else IDENTITY | DEFINITION_IDENTITY
-    swap = re.compile("|".join(map(re.escape, renames)), re.I) if renames else None
     out = []
     scalar_at: dict[str, int] = {}
     drop = {(p, path.lower()) for p, path in drop}
@@ -1166,8 +1214,8 @@ def merged_diff(layers: list[Layer], source: Layer, package_uid: str, renames: d
                 continue
             if path == PACKAGE_UID:
                 value = json.dumps(package_uid)
-            elif swap:
-                value = swap.sub(lambda m: renames[m.group(0).lower()], value)
+            elif renames:
+                value = _rewrite_ownership(path, value, renames)
             line = f"{op} {path}" + (f" {value}" if value else "")
             if op == "-":
                 scalar_at.pop(path, None)
@@ -1245,15 +1293,20 @@ def _object_files(order: list[Layer], source: Layer, schema: str, folder: Path, 
 def _merge(workspace: Path | str, schema: str, target: str | None, env, apply: bool, manager: str, kinds: set[str], build, suffix: str,
            stop_filter=None, only: set[str] | None = None, direction: str = "up", decide=None,
            choices: dict[str, str] | None = None, *, across_branches: bool = False,
-           order: str = "strict", site_layers: list[dict] | None = None) -> tuple[str, int]:
+           order: str = "strict", site_layers: list[dict] | None = None, _verify: bool = True) -> tuple[str, int]:
     """The shared run of a merge: the plan, the stops, `references`, the UId rule, `DependsOn`, resources merged key by key, the
     deletes of the other layers, `--apply`. `build(order, source, schema, folder, package_uid, renames, notes)` gives the kind's
     files and its own stops; `stop_filter(conflict line)` says which plan conflicts stop this kind (default: all)."""
     import shutil
+    import tempfile
 
     from ..files import write_text
+    from ..integrity import check_candidate_graph, check_in_progress, clear_marker, verify_merge, write_marker
     from ..schema import Descriptor
     from .package_merge import LAYER_CHOICES, _entry, decision_errors
+
+    if _verify and (in_prog := check_in_progress(workspace)):
+        return f"stopped: {in_prog} - nothing written", 1
 
     ctx = _context(workspace)
     plan = plan_schema(ctx, workspace, schema, manager, env, target, only, direction,
@@ -1261,6 +1314,7 @@ def _merge(workspace: Path | str, schema: str, target: str | None, env, apply: b
     lines, stops, notes = list(plan["lines"]), [], []
     offered = {key: LAYER_CHOICES for c in plan["conflicts"] if (key := _decision_id(schema, c))}
     patch_folds = plan.get("rule_patch_folds", {})
+    applied_decisions: dict[str, str] = {}
     if choices is not None:
         optional = {f"rule:{schema}:{uid}": ("upper", "lower") for uid in patch_folds}
         choices = {key: choice for key, choice in choices.items() if key.split(":")[1:2] == [schema]}  # one file serves the whole campaign
@@ -1276,8 +1330,20 @@ def _merge(workspace: Path | str, schema: str, target: str | None, env, apply: b
             return "\n".join(lines + errors + [f"stopped: {len(errors)} decisions - nothing written"]), 1
         lines += [f"decided {key}: {choice}" for key, choice in choices.items()]
         if any(choice == "skip" and not key.startswith("rule:") for key, choice in choices.items()):
+            unused = [key for key, choice in choices.items() if choice != "skip"]
+            if unused:
+                lines.append(f"note    decisions: {schema} skipped whole; decisions not used: {', '.join(unused)}")
             return "\n".join(lines + [f"skipped {schema} (decision)"]), 0
+        applied_decisions.update(choices)
         decide = lambda key, options: choices.get(key)
+    elif decide is not None:
+        _orig_decide = decide
+        def _recording_decide(key: str, options: tuple[str, ...]) -> str | None:
+            choice = _orig_decide(key, options)
+            if choice is not None:
+                applied_decisions[key] = choice
+            return choice
+        decide = _recording_decide
     rule_choices = {key.rsplit(":", 1)[1]: choice for key, choice in (choices or {}).items() if key.startswith("rule:")}
     for uid, (_, patches) in patch_folds.items():
         if rule_choices.get(uid) == "upper":
@@ -1426,6 +1492,99 @@ def _merge(workspace: Path | str, schema: str, target: str | None, env, apply: b
         writes[path] = (desc.text, read_text(path)[1])
     deletes = [p for x in removed for p in (x.folder, x.folder.parent.parent / "Resources" / f"{schema}.{suffix}") if p.exists()]
 
+    # Account for every file inside every removed schema and resource folder before deleting (B2 / Finding 3).
+    handled_schema_files = {"descriptor.json", "metadata.json", "properties.json"}
+    if manager == CLIENT:
+        handled_schema_files |= {f"{schema}.js", f"{schema}.less"}
+    source_cs = (source.folder / f"{schema}.cs").read_bytes() if manager == OBJECT and (source.folder / f"{schema}.cs").is_file() else None
+    unhandled: list[str] = []
+    for x in removed:
+        if x.folder and x.folder.is_dir():
+            for f in sorted(x.folder.rglob("*")):
+                if not f.is_file():
+                    continue
+                rel_name = f.relative_to(x.folder).as_posix()
+                if rel_name in handled_schema_files:
+                    continue
+                if manager == OBJECT and rel_name == f"{schema}.cs":
+                    raw = f.read_bytes()
+                    if not raw.decode("utf-8-sig", errors="replace").strip() or (source_cs is not None and raw == source_cs):
+                        continue
+                unhandled.append(f"{x.package}/Schemas/{schema}/{rel_name}")
+        res_dir = x.folder.parent.parent / "Resources" / f"{schema}.{suffix}" if x.folder else None
+        if res_dir and res_dir.is_dir():
+            for f in sorted(res_dir.rglob("*")):
+                if not f.is_file():
+                    continue
+                rel_name = f.relative_to(res_dir).as_posix()
+                if re.fullmatch(r"resource\.[^/]+\.xml", rel_name, re.I):
+                    continue
+                unhandled.append(f"{x.package}/Resources/{schema}.{suffix}/{rel_name}")
+    if unhandled:
+        return "\n".join(lines + [f"stopped: unhandled file(s) in removed layer(s): {', '.join(unhandled[:5])} - nothing written"]), 1
+
+    if _verify:
+        added_deps: dict[str, set[str]] = {}
+        if gains:
+            added_deps[target] = set(gains)
+        for branch in plan["branch_roots"]:
+            added_deps.setdefault(branch, set()).add(target)
+        moved_items = [(schema, manager, x.folder, target) for x in removed if x.folder is not None]
+        graph_stops, graph_notes = check_candidate_graph(ctx.folders, added_deps=added_deps, moved_items=moved_items)
+        lines.extend(graph_notes)
+        if graph_stops:
+            return "\n".join(lines + [f"stopped: {'; '.join(graph_stops)} - nothing written"]), 1
+
+        touched_pkgs = {x.package for x in order} | {target} | set(plan["branch_roots"])
+        with tempfile.TemporaryDirectory() as stage_tmp:
+            stage_root = Path(stage_tmp) / "packages"
+            after_folders = dict(ctx.folders)
+            for p_name in sorted(touched_pkgs):
+                src_pkg = ctx.folders[p_name]
+                dst_pkg = stage_root / p_name
+                dst_pkg.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_pkg / "descriptor.json", dst_pkg / "descriptor.json")
+                if (src_pkg / "Schemas" / schema).is_dir():
+                    shutil.copytree(src_pkg / "Schemas" / schema, dst_pkg / "Schemas" / schema)
+                for res_dir in (src_pkg / "Resources").glob(f"{schema}.*") if (src_pkg / "Resources").is_dir() else []:
+                    if res_dir.is_dir():
+                        shutil.copytree(res_dir, dst_pkg / "Resources" / res_dir.name)
+                after_folders[p_name] = dst_pkg
+
+            def _staged_path(orig: Path) -> Path:
+                for p_name in touched_pkgs:
+                    try:
+                        rel_p = orig.relative_to(ctx.folders[p_name])
+                        return after_folders[p_name] / rel_p
+                    except ValueError:
+                        continue
+                return orig
+
+            for p, (text, b) in writes.items():
+                write_text(_staged_path(p), text, b)
+            for p in deletes:
+                sp = _staged_path(p)
+                if sp.exists():
+                    shutil.rmtree(sp)
+
+            s_ranks = {schema: {pkg_n: i for i, pkg_n in enumerate(plan.get("full_order") or [])}} if env is not None else None
+            bases_root = root.parent if root.name == "packages" else root
+            view_notes: list[str] = []
+            mismatch = verify_merge(
+                ctx.folders, after_folders, [(schema, manager)],
+                source_pkgs={schema: {x.package for x in order}},
+                target_pkg=target,
+                removed_pkgs={x.package for x in removed} if direction == "up" else set(),
+                site_ranks=s_ranks,
+                decisions=applied_decisions,
+                bases_root=bases_root,
+                notes=view_notes,
+            )
+            if mismatch is not None:
+                bad_schema, diffs = mismatch
+                return "\n".join(lines + [f"stopped: {bad_schema} would change: {'; '.join(diffs[:3])} - nothing written"]), 1
+            lines.extend(view_notes)
+
     def rel(p: Path) -> str:
         try:
             return p.relative_to(root).as_posix()
@@ -1433,10 +1592,13 @@ def _merge(workspace: Path | str, schema: str, target: str | None, env, apply: b
             return p.as_posix()
     lines += [f"write {rel(p)}" for p in writes] + [f"delete {rel(p)}" for p in deletes]
     if apply:
+        marker = write_marker(workspace, f"merge {schema}", {x.package for x in order} | {target} | set(plan["branch_roots"])) if _verify else None
         for p, (text, b) in writes.items():
             write_text(p, text, b)
         for p in deletes:
             shutil.rmtree(p)
+        if marker is not None:
+            clear_marker(marker)
     lines.append(f"{'merged' if apply else 'would merge'} {schema} into {target}: {len(order)} layers -> {1 + len(retained)}"
                  + ("" if apply else " (dry run; --apply writes)"))
     return "\n".join(lines), 0
@@ -1444,12 +1606,12 @@ def _merge(workspace: Path | str, schema: str, target: str | None, env, apply: b
 
 def merge_object(workspace: Path | str, schema: str, target: str | None = None, env=None, apply: bool = False,
                  only: set[str] | None = None, direction: str = "up", choices=None, *, across_branches: bool = False,
-                 order: str = "strict", decide=None, site_layers: list[dict] | None = None) -> tuple[str, int]:
+                 order: str = "strict", decide=None, site_layers: list[dict] | None = None, _verify: bool = True) -> tuple[str, int]:
     """(text, exit code): the replacing layers of one object collapsed into one layer of the target package. Prints the plan,
     then the files it writes and deletes; writes them only with `apply`. Exit 1 (nothing written) on a conflict, siblings
     without `env`, a layer that stores a whole schema, or a site row that still points at a layer to remove."""
     return _merge(workspace, schema, target, env, apply, OBJECT, {"object"}, _object_files, "Entity", only=only, direction=direction, choices=choices, decide=decide,
-                  across_branches=across_branches, order=order, site_layers=site_layers)
+                  across_branches=across_branches, order=order, site_layers=site_layers, _verify=_verify)
 
 
 # --------------------------------------------------------------------------- #
@@ -1599,13 +1761,61 @@ def _drop_placements(order: list[Layer], groups: list, drop: list, notes: list) 
     return [[op for op in g if op.get("name") not in gone] for g in groups]
 
 
+def _resolve_freedom_elements(groups: list, choices: dict | None) -> list[dict]:
+    """Combine viewConfigDiff groups honoring upper/lower choices: for merge/merge collisions keep properties
+    set by only one layer and let the chosen side win only on colliding properties (M10)."""
+    from ..page.fold import _deep
+
+    if not choices:
+        return [op for group in groups for op in group]
+    ops_by_name: dict[str, list[tuple[int, dict]]] = {}
+    for i, group in enumerate(groups):
+        for op in group:
+            name = op.get("name")
+            if name in choices and op.get("operation") in CHANGING_OPS:
+                ops_by_name.setdefault(name, []).append((i, op))
+    merge_only = {name: entries for name, entries in ops_by_name.items()
+                  if len(entries) > 1 and all(op.get("operation") == "merge" for _, op in entries)}
+    owners = _element_owners(groups, {k: v for k, v in choices.items() if k not in merge_only})
+    emitted_merged: set[str] = set()
+    out: list[dict] = []
+    for i, group in enumerate(groups):
+        for op in group:
+            name = op.get("name")
+            if name in merge_only and op.get("operation") == "merge":
+                if name in emitted_merged:
+                    continue
+                emitted_merged.add(name)
+                seq = merge_only[name]
+                if choices[name] == "lower":
+                    by_layer: dict[int, list[tuple[int, dict]]] = {}
+                    for entry in seq:
+                        by_layer.setdefault(entry[0], []).append(entry)
+                    seq = [entry for idx in reversed(by_layer) for entry in by_layer[idx]]
+                combined: dict = {}
+                for _, item in seq:
+                    vals = item.get("values")
+                    if isinstance(vals, dict):
+                        _deep(combined, vals)
+                merged_op = json.loads(json.dumps(seq[-1][1]))
+                merged_op["values"] = combined
+                out.append(merged_op)
+            elif owners.get(name, i) == i or op.get("operation") not in CHANGING_OPS:
+                out.append(op)
+    return out
+
+
 def _freedom_files(order: list[Layer], source: Layer, schema: str, folder: Path, package_uid: str, renames: dict, notes: list, elements=None, decide=None, prefer_choices=False,
                   drop=()):
+    from ..integrity import unmarked_freedom_sections
     from ..page.fold import top_members
-    from ..page.schema import PageSchema
+    from ..page.schema import PageSchema, unread_rest
 
     pages = [PageSchema(x.folder.parent.parent, schema) for x in order]
     stops = []
+    for x, p in zip(order, pages):
+        for member, marker in unmarked_freedom_sections(p.body):
+            stops.append(f"{x.package} {schema}: {member} has no /**{marker}*/ markers")
     if any(p.mobile for p in pages):
         stops.append("a mobile page: its body is not written back")
     objform = [x.package for x, p in zip(order, pages) if {"SCHEMA_VIEW_MODEL_CONFIG", "SCHEMA_MODEL_CONFIG"} & set(p.sections)]
@@ -1616,18 +1826,17 @@ def _freedom_files(order: list[Layer], source: Layer, schema: str, folder: Path,
         groups = [p.sections[sec].value if sec in p.sections else [] for p in pages]
         if drop and sec == "SCHEMA_VIEW_CONFIG_DIFF":
             groups = _drop_placements(order, groups, drop, notes)
-        owners = _element_owners(groups, elements) if sec == "SCHEMA_VIEW_CONFIG_DIFF" else {}
-        ops = [op for i, group in enumerate(groups) for op in group
-               if owners.get(op.get("name"), i) == i or op.get("operation") not in CHANGING_OPS]
         if sec == "SCHEMA_VIEW_CONFIG_DIFF":
-            ops = absorb(ops)
+            ops = absorb(_resolve_freedom_elements(groups, elements))
+        else:
+            ops = [op for group in groups for op in group]
         if sec in base.sections:
             base.sections[sec].value = ops
         elif ops:
             stops.append(f"{order[0].package} has no {sec} section to hold the upper layers' operations")
     raws = [p.raw_sections() for p in pages]
     layer_deps = []
-    for x, r in zip(order, raws):
+    for x, r, p in zip(order, raws, pages):
         args = r.get("SCHEMA_ARGS", "()").strip()
         try:
             modules = js_string_list(r.get("SCHEMA_DEPS", "[]"))
@@ -1635,6 +1844,9 @@ def _freedom_files(order: list[Layer], source: Layer, schema: str, folder: Path,
             stops.append(f"{x.package} {schema}: SCHEMA_DEPS {e}")
             continue
         layer_deps.append((x.package, modules, [a.strip() for a in args[1:-1].split(",") if a.strip()]))
+        for sec, sources in (("SCHEMA_HANDLERS", [src for _, src in p.handlers()]), *((k, [src for _, src in top_members(r.get(k, "{}"))]) for k in ("SCHEMA_CONVERTERS", "SCHEMA_VALIDATORS"))):
+            if rest := unread_rest(r.get(sec, ""), sources):
+                stops.append(f"{x.package} {schema}: {sec} could not be read whole, and the rest would be lost: {rest[:60]}")
     deps, names, why = _merge_deps(layer_deps) if len(layer_deps) == len(order) else ([], [], "")
     if why:
         stops.append(why)
@@ -1656,10 +1868,21 @@ def _freedom_files(order: list[Layer], source: Layer, schema: str, folder: Path,
                 "SCHEMA_HANDLERS": _render_list(handlers, _closing_indent(raws[0].get("SCHEMA_HANDLERS", "")), nl, "[", "]")}
     for sec, items in keyed.items():
         rendered[sec] = _render_list(items, _closing_indent(raws[0].get(sec, "")), nl, "{", "}")
+    populated = {
+        "SCHEMA_DEPS": bool(deps),
+        "SCHEMA_ARGS": bool(names),
+        "SCHEMA_HANDLERS": bool(handlers),
+        "SCHEMA_CONVERTERS": bool(keyed["SCHEMA_CONVERTERS"]),
+        "SCHEMA_VALIDATORS": bool(keyed["SCHEMA_VALIDATORS"]),
+    }
     for sec, value in rendered.items():
         marker = f"/**{sec}*/"
-        if marker in text:
+        if text.count(marker) == 2:
             text = re.sub(re.escape(marker) + r".*?" + re.escape(marker), lambda m, v=value, k=marker: k + v + k, text, count=1, flags=re.S)
+        elif populated[sec]:
+            stops.append(f"{order[0].package} has no {sec} section to hold the merged {sec[7:].lower()}")
+    if stops:
+        return {}, stops
     writes = {folder / f"{schema}.js": (text, base.body_bom)}
     writes.update(_page_common(order, source, schema, folder, package_uid, renames))
     return writes, []
@@ -1797,7 +2020,7 @@ def _page_stops(conflict: str, env) -> bool:
 
 def merge_page(workspace: Path | str, schema: str, target: str | None = None, env=None, apply: bool = False,
                only: set[str] | None = None, direction: str = "up", decide=None, choices=None, *, across_branches: bool = False,
-               order: str = "strict", site_layers: list[dict] | None = None) -> tuple[str, int]:
+               order: str = "strict", site_layers: list[dict] | None = None, _verify: bool = True) -> tuple[str, int]:
     """(text, exit code): the replacing layers of one page (Freedom or Classic) as one layer of the target package, the same run
     as merge_object. Freedom: the three diff arrays concatenated in fold order, the handlers one after another, converters and
     validators by key (the upper wins). Classic: the diff arrays concatenated, the keyed sections by key, a method in two layers
@@ -1809,7 +2032,7 @@ def merge_page(workspace: Path | str, schema: str, target: str | None = None, en
     classic = bool(page_layers) and not is_freedom(page_layers[0].folder, schema)
     return _merge(workspace, schema, target, env, apply, CLIENT, {"page", "classic", "related-page"}, _classic_files if classic else _freedom_files,
                   "ClientUnit", stop_filter=lambda c: _page_stops(c, env), only=only, direction=direction, decide=decide, choices=choices,
-                  across_branches=across_branches, order=order, site_layers=site_layers)
+                  across_branches=across_branches, order=order, site_layers=site_layers, _verify=_verify)
 
 
 # --------------------------------------------------------------------------- #
@@ -1928,19 +2151,19 @@ def _rules_files(order: list[Layer], source: Layer, schema: str, folder: Path, p
 
 def merge_rules(workspace: Path | str, schema: str, target: str | None = None, env=None, apply: bool = False,
                 only: set[str] | None = None, direction: str = "up", choices=None, *, across_branches: bool = False,
-                 order: str = "strict", site_layers: list[dict] | None = None, decide=None) -> tuple[str, int]:
+                 order: str = "strict", site_layers: list[dict] | None = None, decide=None, _verify: bool = True) -> tuple[str, int]:
     """(text, exit code): the replacing layers of one business-rule add-on collapsed into one layer of the target package,
     the same run as merge_object and merge_page. Own rules are unioned, base-rule line diffs concatenate in fold order,
     enabled/disabled takes the upper layer's state, and duplicate own UIds, removed+edited rules or same-line base-rule
     edits stop the merge."""
     return _merge(workspace, schema, target, env, apply, ADDON, {"rules"}, _rules_files, "Addon", only=only, direction=direction, choices=choices, decide=decide,
-                  across_branches=across_branches, order=order, site_layers=site_layers)
+                  across_branches=across_branches, order=order, site_layers=site_layers, _verify=_verify)
 
 
 def merge_schema(workspace: Path | str, schema: str, target: str | None = None, env=None, apply: bool = False,
                  only: set[str] | None = None, direction: str = "up", decide=None,
                  decisions: Path | str | None = None, *, across_branches: bool = False,
-                 order: str = "strict", site_layers: list[dict] | None = None) -> tuple[str, int]:
+                 order: str = "strict", site_layers: list[dict] | None = None, _verify: bool = True) -> tuple[str, int]:
     """merge_object, merge_page or merge_rules, by the manager of the schema's copies in the workspace."""
     ctx = _context(workspace)
     from .package_merge import _decisions
@@ -1948,8 +2171,8 @@ def merge_schema(workspace: Path | str, schema: str, target: str | None = None, 
     choices = _decisions(decisions) if decisions is not None else None
     managers = {m for (name, m), n in ctx.keys.items() if name.lower() == schema.lower() and n}
     if CLIENT in managers and OBJECT not in managers:
-        return merge_page(workspace, schema, target, env, apply, only, direction, decide, choices, across_branches=across_branches, order=order, site_layers=site_layers)
+        return merge_page(workspace, schema, target, env, apply, only, direction, decide, choices, across_branches=across_branches, order=order, site_layers=site_layers, _verify=_verify)
     if ADDON in managers and OBJECT not in managers and CLIENT not in managers:
         return merge_rules(workspace, schema, target, env, apply, only, direction, choices, across_branches=across_branches, order=order, site_layers=site_layers,
-                           decide=decide)
-    return merge_object(workspace, schema, target, env, apply, only, direction, choices, across_branches=across_branches, order=order, decide=decide, site_layers=site_layers)
+                           decide=decide, _verify=_verify)
+    return merge_object(workspace, schema, target, env, apply, only, direction, choices, across_branches=across_branches, order=order, decide=decide, site_layers=site_layers, _verify=_verify)

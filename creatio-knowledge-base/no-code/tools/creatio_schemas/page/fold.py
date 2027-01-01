@@ -47,33 +47,62 @@ def _deep(into: dict, values: dict) -> None:
             into[k] = json.loads(json.dumps(v))
 
 
-def fold(ops: list[dict]) -> dict[str, dict]:
-    """name -> {"parent", "property", "index", "values", "base"} (`base`: first met in a merge, so it lives below the layers),
-    or {"removed": True} for an element a layer removed."""
+def fold_with_order(ops: list[dict], *, known_base: bool = False) -> tuple[dict[str, dict], dict[tuple[str | None, str | None], list[str]]]:
+    """(folded elements, (parent, property) -> ordered child names) after insert / merge / remove / move applied in order.
+    With `known_base=True`, removing an element that was inserted within `ops` deletes it instead of leaving a tombstone."""
     out: dict[str, dict] = {}
+    children: dict[tuple[str | None, str | None], list[str]] = {}
+    inserted_here: set[str] = set()
+
+    def _detach(name: str) -> None:
+        for lst in children.values():
+            if name in lst:
+                lst.remove(name)
+
+    def _attach(parent, prop, index, name: str) -> None:
+        lst = children.setdefault((parent, prop), [])
+        if name in lst:
+            lst.remove(name)
+        if isinstance(index, int) and not isinstance(index, bool):
+            lst.insert(max(0, min(index, len(lst))), name)
+        else:
+            lst.append(name)
+
     for op in ops:
         name, kind = op.get("name"), op.get("operation")
         if not name:
             continue
         values = op.get("values") if isinstance(op.get("values"), dict) else {}
         if kind == "insert":
-            out[name] = {"parent": op.get("parentName"), "property": op.get("propertyName"), "index": op.get("index"),
-                         "values": json.loads(json.dumps(values)), "base": False}
+            _detach(name)
+            parent, prop, index = op.get("parentName"), op.get("propertyName"), op.get("index")
+            out[name] = {"parent": parent, "property": prop, "index": index,
+                         "values": json.loads(json.dumps(values)), "base": False, "removed_props": set()}
+            inserted_here.add(name)
+            if parent is not None or prop is not None:
+                _attach(parent, prop, index, name)
             continue
         el = out.get(name)
         if el is None or el.get("removed"):
-            el = out[name] = {"parent": None, "property": None, "index": None, "values": {}, "base": True}
+            el = out[name] = {"parent": None, "property": None, "index": None, "values": {}, "base": True, "removed_props": set()}
         if kind == "merge":
             _deep(el["values"], values)
+            for k in values:
+                el["removed_props"].discard(k)
         elif kind == "move":
             el["parent"] = op.get("parentName", el["parent"])
             el["property"] = op.get("propertyName", el["property"])
             el["index"] = op.get("index", el["index"])
+            _detach(name)
+            if el["parent"] is not None or el["property"] is not None:
+                _attach(el["parent"], el["property"], el["index"], name)
         elif kind == "remove":
             props = op.get("properties")
             if props:
                 for p in props:
                     el["values"].pop(p, None)
+                    if el.get("base"):
+                        el["removed_props"].add(p)
                 continue
             gone = {name}
             while True:  # the children follow their parent
@@ -82,8 +111,22 @@ def fold(ops: list[dict]) -> dict[str, dict]:
                     break
                 gone |= more
             for n in gone:
-                out[n] = {"removed": True}
-    return out
+                _detach(n)
+                if known_base and n in inserted_here:
+                    out.pop(n, None)
+                    inserted_here.discard(n)
+                else:
+                    out[n] = {"removed": True}
+    return out, {k: v for k, v in children.items() if v}
+
+
+def fold(ops: list[dict]) -> dict[str, dict]:
+    """name -> {"parent", "property", "index", "values", "base"} (`base`: first met in a merge, so it lives below the layers),
+    or {"removed": True} for an element a layer removed."""
+    folded, _ = fold_with_order(ops)
+    for el in folded.values():
+        el.pop("removed_props", None)
+    return folded
 
 
 def _text(value) -> str:
@@ -876,7 +919,7 @@ def _classic_place(entry: dict, el: dict, tab: str | None, conditional: bool) ->
 
 _HEAD_RE = re.compile(r"\s*([\w$]+|\"[^\"]*\"|'[^']*')\s*:\s*function\s*\(([^)]*)\)\s*\{")
 _CALL_RE = re.compile(r"(return\s+)?[\w$]+\s*\.\s*callParent\s*\(\s*arguments\s*\)\s*;?")
-_DECL_RE = re.compile(r"\b(?:let|const)\s+([\w$]+)")
+_DECL_RE = re.compile(r"\b(?:let|const|var)\s+([\w$]+)")
 
 
 def _fn_depth(masked: str, start: int) -> list[int]:
@@ -925,14 +968,21 @@ def fold_method(lower: str, upper: str) -> tuple[str | None, str]:
     stmt = next((m for m in _CALL_RE.finditer(up[1]) if m.start() <= calls[0].start() < m.end()), None)
     if not stmt or re.search(r"[=(,]\s*$", up[2][:stmt.start()]):
         return None, "callParent's value is used, or it is called with other arguments than `arguments`"
+    before = up[2][:stmt.start()].rstrip()
+    if before and before[-1] not in ";{}":
+        return None, "callParent is not a standalone statement"
     after = up[2][stmt.end():].strip()
     lo_depth = _fn_depth(lo[2], 0)
     early = [m for m in re.finditer(r"\breturn\b", lo[2]) if not lo_depth[m.start()]]
     if early and after:
         return None, "the lower body may return early, and the upper one has code after callParent"
+    if not stmt.group(1) and any(re.match(r"[ \t]*[^;\r\n}]", lo[2][m.end():]) for m in early):
+        return None, "the lower body returns a value while the upper discards callParent's result"
+    if stmt.group(1) and not early:
+        return None, "the upper returns callParent's result while the lower body has no return"
     clash = set(_DECL_RE.findall(lo[2])) & set(_DECL_RE.findall(up[2]))
     if clash:
-        return None, f"both bodies declare {', '.join(sorted(clash))} with let / const"
+        return None, f"both bodies declare {', '.join(sorted(clash))} with let / const / var"
     body = lo[1].strip("\r\n").rstrip()
     lines = body.replace("\r\n", "\n").split("\n")
     lo_indent = min((len(ln) - len(ln.lstrip()) for ln in lines if ln.strip()), default=0)
@@ -940,7 +990,5 @@ def fold_method(lower: str, upper: str) -> tuple[str | None, str]:
     indent = re.match(r"[ \t]*", up[1][line_start:]).group(0)
     nl = "\r\n" if "\r\n" in upper else "\n"
     inlined = nl.join((indent + ln[lo_indent:]) if ln.strip() else "" for ln in lines).lstrip()
-    if stmt.group(1) and not early:  # `return this.callParent(arguments)` above a body that returns nothing of its own
-        inlined = re.sub(r"(?<!return )(?<!return\t)([\w$]+\s*\.\s*callParent\s*\(\s*arguments\s*\))", r"return \1", inlined, count=1)
     new_inner = up[1][:stmt.start()] + inlined + up[1][stmt.end():]
     return upper[:up[3]] + new_inner + upper[up[3] + len(up[1]):], ""

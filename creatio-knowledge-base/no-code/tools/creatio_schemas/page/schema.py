@@ -22,6 +22,7 @@ from pathlib import Path
 from ..files import dump_json, new_uid, newline_of, read_text, write_text
 from ..resources import Resources
 from ..schema import WARNING, Schema
+from ..text import mask
 
 JSON_SECTIONS = ("SCHEMA_VIEW_CONFIG_DIFF", "SCHEMA_VIEW_MODEL_CONFIG", "SCHEMA_VIEW_MODEL_CONFIG_DIFF",
                  "SCHEMA_MODEL_CONFIG", "SCHEMA_MODEL_CONFIG_DIFF")
@@ -105,6 +106,14 @@ def strip_comments(text: str) -> str:
     return "".join(out)
 
 
+def unread_rest(section: str, sources: list[str]) -> str:
+    """What of a JavaScript section is in none of the sources that were read from it, without comments and brackets; "" when it was read whole.
+    It asks no reader: one that loses its place loses the rest without a word."""
+    for source in sources:
+        section = section.replace(source, "", 1)
+    return re.sub(r"//[^\n]*|/\*.*?\*/|[\s\[\]{},;]", "", section, flags=re.S)
+
+
 def object_spans(text: str) -> list[tuple[int, int]]:
     """(start, end) of each top-level `{...}` item of the JSON array text of a section, comments and strings skipped."""
     spans, depth, start, i, n = [], 0, 0, 0, len(text)
@@ -182,7 +191,7 @@ class PageSchema(Schema):
         # through the same sections, but not written back (its formatting is not reproduced).
         self.mobile = not self.sections and self.body.lstrip().startswith("{")
         if self.mobile:
-            data = json.loads(self.body)
+            data = json.loads(re.sub(r",(\s*[\]}])", r"\1", strip_comments(self.body)))
             for key, sec in MOBILE_KEYS.items():
                 if key in data:
                     self.sections[sec] = _Section(sec, json.dumps(data[key], indent="\t", ensure_ascii=False))
@@ -544,26 +553,9 @@ class PageSchema(Schema):
     def handlers(self) -> list[tuple[str, str]]:
         """(request name, source) of each handler: the top-level objects of the handlers array, split by brace matching."""
         text = self.raw_sections().get("SCHEMA_HANDLERS", "")
-        items, depth, start, in_str, quote, i = [], 0, None, False, "", 0
-        while i < len(text):
-            ch = text[i]
-            if in_str:
-                if ch == "\\":
-                    i += 1
-                elif ch == quote:
-                    in_str = False
-            elif text.startswith("//", i):  # a comment may hold an apostrophe or a brace; skip it whole
-                i = text.find("\n", i)
-                if i < 0:
-                    break
-            elif text.startswith("/*", i):
-                i = text.find("*/", i + 2)
-                if i < 0:
-                    break
-                i += 1
-            elif ch in "\"'`":
-                in_str, quote = True, ch
-            elif ch == "{":
+        items, depth, start = [], 0, None
+        for i, ch in enumerate(mask(text)):  # without comments, strings and regular expressions: a quote or a brace in one opens nothing
+            if ch == "{":
                 if depth == 0:
                     start = i
                 depth += 1
@@ -572,7 +564,6 @@ class PageSchema(Schema):
                 if depth == 0 and start is not None:
                     items.append(text[start:i + 1])
                     start = None
-            i += 1
         out = []
         for src in items:
             m = re.search(r"request\s*:\s*[\"']([^\"']+)[\"']", src)

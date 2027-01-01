@@ -32,9 +32,8 @@ import reach  # noqa: E402
 import test_index_oracle as O  # noqa: E402
 import workspace as W  # noqa: E402
 
-EXPECTED_FORMAT = 15
+EXPECTED_FORMAT = 16
 # Of the sources under that number. When they are newer than it, the reason why it stays goes here.
-# S72-T18: an item whose file changed while it was made is marked. On a disk that stands still every entry is the one of before.
 EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
     "extractors": {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/__init__.py": "a33be214253668e2e95ba59328fa66be05a03f8fce97916ae0a502f7e509efc5",
@@ -52,7 +51,7 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/core.py": "e8bb739e6db5580fd578a8f64cc403bb2b4562eee489c6067650424a58466cbc",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/deps.py": "64f4e590e8c7e11c0b43a99543290251201dda503d95d21836d715ba5d798c13",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/index.py": "aced4921c60aa246cc43c1692b84d115ecc6a577f3a07e0e9af7393e7163cfc7",
-        "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/merge.py": "a516f8ae6bd8c8128d7755787838f383783c2dbf162811987a00ec3999b29637",
+        "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/merge.py": "58e212f006d642a2c95b1be3ceb955c8f65c3a65bb78f015d42031c4ba8614ad",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/queries.py": "6bd142d225087b98359800a69cfd83caceac1b24708322d2470497513c9d825a",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/registry.py": "6dabc7f591b4f89669187a0b9d9112f15ba4d2412eb92d4b6d088819c1db8047",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/diff.py": "d16c137fbe69563cbd7b325ea6b842376b5738a12e0e3b9646e5ee2003c8ff4a",
@@ -63,7 +62,7 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/files.py": "883210a4c487b24611c6a5ef01bce8c9418a3215ecb75095183cf7200459cf37",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/filters.py": "e509d9e3a24677d00d8829928ec6deb9baf99e2aab3b11611c8236398787dd95",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/page/__init__.py": "91b3ba8e236c1053b505e333a79241e191392b815f82b82fa2438a4232773538",
-        "creatio-knowledge-base/no-code/tools/creatio_schemas/page/schema.py": "fb0406788e252d93fa3c865afded573c83ef71c62433cb1ec6083df8f963736b",
+        "creatio-knowledge-base/no-code/tools/creatio_schemas/page/schema.py": "c792fa22e6bc6efc010222bef48a462d09eee76ae6856432d18c99b279588a22",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/process/__init__.py": "2317410e3a963fc9260bb1980b0f0dbfb60cd6704b7553ca3a45d4ec4bb91679",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/process/catalog.py": "28d744a30d7b3273e91e1e6fb1010797eaf986e76f2a55a019b10ce59e6e3a1f",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/process/expressions.py": "bd1a0d82dee9d3b16f620c8125ab911ffb3f701486adb6da399a12824c6ee79c",
@@ -115,7 +114,7 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "crt-ep/crt_ep/infrastructure/files/store.py": "d4a4dcab11e6066ffaf216d8f8692e71ad5065c345ed9308f746c2a124c58eae",
         "crt-ep/crt_ep/infrastructure/files/workspace.py": "1de287f52ec097ba0a124989f9a280662c87e358da38f5fc14334bca61edb326",
         "crt-ep/crt_ep/infrastructure/index/store.py": "22851f43322df0dfa38125c8fff5638a5c79fad9b4ecd27dab297fce0dd9f2ff",
-        "crt-ep/crt_ep/infrastructure/index/tables.py": "9c4dc1b0885202a7fd56f2b2a0d4ad531c17e0f8bcff0496b9a0a9c672d91c8b",
+        "crt-ep/crt_ep/infrastructure/index/tables.py": "05e58a3a50e7e6e1fbdacfa4781f1c51f552bd8c278882a90b317bfd1d02ed5e",
         "crt-ep/crt_ep/infrastructure/site/installation.py": "43cbbaf89da041e370b1bca09e873d3de61be098dc7132537ffb2e7a20f2c396",
         "crt-ep/crt_ep/interfaces/index.py": "457e563f1501f8f47e77f12f3fc776814139dc78a2a2c07fabe021f926977fca",
     },

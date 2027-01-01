@@ -606,6 +606,32 @@ When one layer removes an inherited rule and another edits it, the rule decision
 operation from the corresponding layer. The preview names the retained operation. If the decision discards a
 layer that defines the rule the selected operation needs, the merge stops and names that layer.
 
+**Before/after verification.** Every `merge`, `merge-package` and `arch-split` (dry run and `--apply`) builds the
+result in a temporary copy of the touched packages and compares the effective state of every touched schema before
+and after: over the whole workspace (must be strictly equal modulo approved decisions), and in every retained package
+view (on an upward fold, any package that loses state stops; on a downward fold, a package whose view gains or loses
+items folded down into the target is recorded in a `note    views` line). Checked state covers object columns (all
+flags, defaults, types, lookups, set/remove order), indexes and object flags; Freedom UI elements, non-grid container
+child order, `viewModelConfigDiff`/`modelConfigDiff`, handlers, converters, validators, `deps`/`args`, `.less` by
+body digest, and Freedom sections present without markers (an untouched unreadable page below the folded layers is
+treated as an unknown base); Classic UI `diff`, keyed sections (`attributes` per property, `messages`, `details`,
+`mixins`, `modules`, `rules`, `businessRules`) and method chains; rule add-on membership, contents and order; and
+every resource key in every culture (ignoring boilerplate `EventsProcessSchema.Caption`).
+An `element:` decision waives only the colliding properties of that element (not unrelated properties or unrelated
+child order). Ownership rewrites touch only `A3`, `A4`, `A5` and `B6`. Every file inside a removed or rewritten
+schema or resource folder is accounted for individually before deletion (including non-empty differing `.cs` files).
+Before `--apply` writes to the workspace it creates `.creatio-merge-in-progress` at the workspace root, writes all
+updated/new files across every touched package first, performs deletions only after writes succeed, and removes the
+marker on completion; any entry point seeing `.creatio-merge-in-progress` refuses to run and directs you to go back
+in git, then delete the marker file. Any unapproved difference or unreadable folded schema file stops with
+`stopped: <Schema> would change: <first differences> - nothing written` (exit 1) before the real packages are touched.
+
+**What the check does not see.** Concurrent edits made by another process or user while `--apply` is writing to the
+workspace; child order relative to inherited children defined in packages outside the workspace; whether an existing
+decision in `merge-decisions.json` was made on stale or unseen input values; what a single package sees may change
+when a layer goes down (the `note    views` line names it); runtime behaviour of executed JavaScript, C# or SQL code;
+and live site state (tables, rows, filters, unpulled packages or `SysPackage.HierarchyLevel` when run offline).
+
 ## Merge of a package
 
 `describe.py merge-package <workspace> <child> --into <parent> [-e <env>] [--decisions <file>] [--apply]` (MCP `merge_package`, which prints only;
@@ -639,9 +665,12 @@ note    dependencies: push-pkg keeps an installed package's own (S24-T05) - appl
   Conflicting Classic methods and page element operations require a decision. If the engine cannot produce a
   fold, the plan shows a stop with the available decision in place of a merge line.
 - **Move**: everything else - the child's own schemas, a replacing layer the parent does not have, SQL scripts, data
-  bindings, text assets under `Files/`, and `Files/cs` (into an assembly parent only; a csproj that lists the files one by one is a stop) - with its resource
-  folders, the UId kept. A schema of the child's that a third package replaces is a `note` (its ParentUId keeps pointing at it).
+  bindings, files under `Files/` (binary assets moved byte for byte), and `Files/cs` (into an assembly parent only; a csproj that lists the files one by one is a stop) - with its resource
+  folders, the UId kept. Every file of the child must have an explicit step before cleanup; an unhandled file stops and is named. A schema of the child's that a third package replaces is a `note` (its ParentUId keeps pointing at it).
 - **Stops** exit 1 before writing.
+  - Interrupted merge marker (`.creatio-merge-in-progress` in the workspace root) stops and directs you to go back in git, then delete the marker file.
+  - Candidate package dependency graph: any new cycle or newly unreachable reference to a workspace definition stops and names the path (pre-existing cycles and pre-existing missing dependencies of the same package are noted with `note    cycle` / `note    depends` and do not stop).
+  - Data bindings whose `InstallType` or `IsForceUpdate` on any shared column differ, or whose shared rows differ in any column with `IsForceUpdate` false, stop with `binding-merge`.
   - Package or layer conflicts include a missing parent dependency, a schema or file name clash, unsupported layers,
     a Custom layer on the site for a moved schema (`-e`), and stops from the layer or binding merge.
   - Fold order between the target and moved layers: for a page, each unmerged layer folding between them is checked against
@@ -820,8 +849,11 @@ the package. The `"*"` entry supplies the default.
   from). UIds come from the workspace descriptors, or from another package's `DependsOn` entry naming the package.
 
 Without `--apply` the plan. Files only: push level 1 first, then the packages that gained it; `A5` of a moved column (the
-package Id) stays as it was, as `merge` leaves it. Proof after an apply: `snapshot <Obj> --workspace` before and after and
-`compare` - only the `layers:` line may differ.
+package Id) stays as it was, as `merge` leaves it. Both dry run and `--apply` validate the full candidate dependency
+graph (stopping on cycles before creating anything), keep domain layers that still carry residual resources in any
+culture, and run the staged before/after effective-state check (see **Before/after verification** under `Merge of an
+object`; it cannot see executed code or live site state). Proof after an apply: `snapshot <Obj> --workspace` before
+and after and `compare` - only the `layers:` line may differ.
 
 ### The rules: levels, cycles, deny edges, contracts, budgets (S55-T04)
 

@@ -5,6 +5,9 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S77-T04: `merge`, `merge-package` and `arch-split` stop where they lost something without a word. The result is made in a draft, the effective state of every touched schema is compared before and after, and only then it is written; otherwise `stopped: <Schema> would change: ...`. New stops: a section of code that could not be read whole, a file without a step,
+  two bindings that install differently, a new cycle or a missing dependency, a method whose return value would change, a merge that was cut off (a marker file; go back in git). `upper` and `lower` on an element keep what only one layer sets. A handler with a quote in a regular expression is read; before, all handlers of such a page were lost. What the check does not see is in `describe/README.md`.
+  The index of `crt-ep` is built once more (format 16).
 - S77: `arch-check` and `arch-split` take the root of a workspace as well as its `packages` folder. Before, the root gave `nothing to split`, as if the workspace were in order.
 - S72-T18: four answers of the index of `crt-ep` that were wrong or contradicted themselves. An item whose file changes, or comes while it is made, is "not read whole", and what is said of it is partial until the next call. A site is not compared while a schema folder says nobody (its descriptor is broken, empty, too deep or not there), and a schema that the
   workspace shows is no longer said to be "not in workspace" below. Asked of one package, a row of a site does not say so at all. The plain line of `package` says `not read whole` too. In Python, `index_workspace` takes `store_folder`, the folder of the store, in place of `db`, a file: a store of another format could be given by its name; a folder inside the workspace is refused.

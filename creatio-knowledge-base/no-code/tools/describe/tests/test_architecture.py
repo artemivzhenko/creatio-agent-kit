@@ -629,6 +629,137 @@ def test_gate_gives_one_verdict_through_describe_precommit_and_the_pipeline():
         assert code_cli == code_pipe == 1 and len(via_precommit) == 2 and via_precommit == via_pipeline, via_precommit
 
 
+def test_split_stops_on_candidate_cycle_preserves_fb2_literal_and_keeps_caption_override():
+    """S77-T04: M7 (configured cycle), M2 (package UId inside E12.FB2 literal), M14 (inherited caption override in any culture)."""
+    from creatio_schemas.entity.hierarchy import base_from_workspace, save_base
+
+    # M7: UsrChild defines UsrOrder (level 2), new level 1 UsrBase configured with dependsOn = [UsrChild]
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / "packages"
+        child = ws / "UsrChild"
+        (child / "Schemas").mkdir(parents=True)
+        u_child = "5d2a1c3e-0000-4000-8000-000000000002"
+        (child / "descriptor.json").write_text(json.dumps({"Descriptor": {
+            "UId": u_child, "Name": "UsrChild", "Maintainer": "Customer", "DependsOn": [],
+        }}), encoding="utf-8")
+        EntitySchema.create(child, "UsrOrder", "Order").save()
+        cfg = Config({"levels": [{"level": 1, "package": "UsrBase", "dependsOn": ["UsrChild"]},
+                                 {"level": 2, "packages": ["UsrChild"]}]})
+        for apply in (False, True):
+            text, code = arch_split(ws, cfg, apply=apply)
+            assert code == 1 and "cycle: UsrBase -> UsrChild -> UsrBase" in text, text
+            assert not (ws / "UsrBase").exists()
+
+    # M2: moving a definition rewrites B6/A5 only, never E12.FB2 holding the old package UId
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / "packages"
+        base = ws / "UsrBase"
+        child = ws / "UsrChild"
+        u_base, u_child = "5d2a1c3e-0000-4000-8000-000000000001", "5d2a1c3e-0000-4000-8000-000000000002"
+        for pkg, name, uid, deps in ((base, "UsrBase", u_base, []), (child, "UsrChild", u_child, [{"Name": "UsrBase", "UId": u_base}])):
+            (pkg / "Schemas").mkdir(parents=True)
+            (pkg / "descriptor.json").write_text(json.dumps({"Descriptor": {
+                "UId": uid, "Name": name, "Maintainer": "Customer", "DependsOn": deps,
+            }}), encoding="utf-8")
+        order = EntitySchema.create(child, "UsrOrder", "Order")
+        order.add_column("UsrCode", "ShortText", "Code", default=u_child)
+        order.save()
+        cfg = Config({"levels": [{"level": 1, "package": "UsrBase"}, {"level": 2, "packages": ["UsrChild"]}]})
+        text, code = arch_split(ws, cfg, apply=True)
+        assert code == 0, text
+        moved = EntitySchema(base, "UsrOrder")
+        assert moved.delta.value("MetaData.Schema.B6") == u_base
+        assert moved.column("UsrCode")["E12"]["FB2"] == u_child
+
+    # M14: domain layer overriding an inherited column's caption is kept (not deleted) on split
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / "packages"
+        base = ws / "UsrBase"
+        child = ws / "UsrChild"
+        u_base, u_child = "5d2a1c3e-0000-4000-8000-000000000001", "5d2a1c3e-0000-4000-8000-000000000002"
+        for pkg, name, uid, deps in ((base, "UsrBase", u_base, []), (child, "UsrChild", u_child, [{"Name": "UsrBase", "UId": u_base}])):
+            (pkg / "Schemas").mkdir(parents=True)
+            (pkg / "descriptor.json").write_text(json.dumps({"Descriptor": {
+                "UId": uid, "Name": name, "Maintainer": "Customer", "DependsOn": deps,
+            }}), encoding="utf-8")
+        order = EntitySchema.create(base, "UsrOrder", "Order")
+        order.add_column("UsrCode", "ShortText", "UsrCode")
+        order.save()
+        save_base(child, base_from_workspace(ws, "UsrOrder", "UsrChild"))
+        rep = EntitySchema.create_replacing(child, "UsrOrder")
+        rep.add_column("UsrNote", "ShortText", "Note")
+        rep.resources.set("Columns.UsrCode.Caption", "UsrChild", ["en-US"])
+        rep.resources.set("Columns.UsrCode.Caption", "UsrChildDe", ["de-DE"])
+        rep.save()
+        cfg = Config({"levels": [{"level": 1, "package": "UsrBase"}, {"level": 2, "packages": ["UsrChild"]}]})
+        text, code = arch_split(ws, cfg, apply=True)
+        assert code == 0 and "resource key(s) of its own" in text, text
+        kept = EntitySchema(child, "UsrOrder")
+        assert kept.resources.get("Columns.UsrCode.Caption", "en-US") == "UsrChild"
+        assert kept.resources.get("Columns.UsrCode.Caption", "de-DE") == "UsrChildDe"
+        assert "UsrNote" in {c["A2"] for c in EntitySchema(base, "UsrOrder").own_columns()}
+
+
+def test_split_review_1_marker_cs_boilerplate_and_preexisting_cycle():
+    """S77-T04 review 1: A2 (localized EventsProcessSchema.Caption), B1 (marker + write-before-delete), B2 (non-empty .cs), B4 (pre-existing cycle note)."""
+    import creatio_schemas.describe.architecture as arch_mod
+    from creatio_schemas.entity.hierarchy import base_from_workspace, save_base
+    from creatio_schemas.integrity import IN_PROGRESS_MARKER
+
+    u_m, u_c, u_a, u_b = (f"5d2a1c3e-0000-4000-8000-00000000000{n}" for n in range(1, 5))
+
+    # B1: UsrModel sorts after UsrChild; fault during write leaves marker, keeps source intact, blocks retry
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / "packages"
+        for name, uid, deps in (("UsrModel", u_m, []), ("UsrChild", u_c, [{"Name": "UsrModel", "UId": u_m}])):
+            (ws / name / "Schemas").mkdir(parents=True)
+            (ws / name / "descriptor.json").write_text(json.dumps({"Descriptor": {
+                "UId": uid, "Name": name, "Maintainer": "Customer", "DependsOn": deps,
+            }}), encoding="utf-8")
+        EntitySchema.create(ws / "UsrChild", "UsrOrder", "Order").save()
+        cfg = Config({"levels": [{"level": 1, "package": "UsrModel"}, {"level": 2, "packages": ["UsrChild"]}]})
+        with patch.object(arch_mod, "sync_package_writes", side_effect=OSError("disk full")):
+            try:
+                arch_split(ws, cfg, apply=True)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("expected injected OSError")
+        assert (Path(tmp) / IN_PROGRESS_MARKER).is_file()
+        assert (ws / "UsrChild" / "Schemas" / "UsrOrder").is_dir()
+        t_retry, c_retry = arch_split(ws, cfg, apply=True)
+        assert c_retry == 1 and "go back in git" in t_retry and IN_PROGRESS_MARKER in t_retry, t_retry
+
+    # A2 + B2 + B4: localized EventsProcessSchema.Caption does not retain empty layer; non-empty .cs DOES retain it; pre-existing unrelated cycle is noted
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / "packages"
+        for name, uid, deps in (
+            ("UsrBase", u_m, []),
+            ("UsrChild", u_c, [{"Name": "UsrBase", "UId": u_m}]),
+            ("UsrCycA", u_a, [{"Name": "UsrCycB", "UId": u_b}]),
+            ("UsrCycB", u_b, [{"Name": "UsrCycA", "UId": u_a}]),
+        ):
+            (ws / name / "Schemas").mkdir(parents=True)
+            (ws / name / "descriptor.json").write_text(json.dumps({"Descriptor": {
+                "UId": uid, "Name": name, "Maintainer": "Customer", "DependsOn": deps,
+            }}), encoding="utf-8")
+        EntitySchema.create(ws / "UsrBase", "UsrOrder", "Order").save()
+        EntitySchema.create(ws / "UsrBase", "UsrItem", "Item").save()
+        for obj in ("UsrOrder", "UsrItem"):
+            save_base(ws / "UsrChild", base_from_workspace(ws, obj, "UsrChild"))
+            rep = EntitySchema.create_replacing(ws / "UsrChild", obj)
+            rep.add_column("UsrNote", "ShortText", "Note")
+            rep.resources.set("EventsProcessSchema.Caption", "Prozess", ["de-DE"])
+            rep.save()
+        (ws / "UsrChild" / "Schemas" / "UsrItem" / "UsrItem.cs").write_text("public class UsrItem { int X => 1; }\n", encoding="utf-8")
+        cfg = Config({"levels": [{"level": 1, "package": "UsrBase"}, {"level": 2, "packages": ["UsrChild"]}]})
+        text, code = arch_split(ws, cfg, apply=True)
+        assert code == 0 and "note    cycle   pre-existing dependency cycle:" in text, text
+        assert not (ws / "UsrChild" / "Schemas" / "UsrOrder").exists()  # localized boilerplate caption did not keep empty layer
+        assert (ws / "UsrChild" / "Schemas" / "UsrItem").is_dir()  # non-empty .cs kept the domain layer
+        assert (ws / "UsrChild" / "Schemas" / "UsrItem" / "UsrItem.cs").read_text(encoding="utf-8").startswith("public class UsrItem")
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):

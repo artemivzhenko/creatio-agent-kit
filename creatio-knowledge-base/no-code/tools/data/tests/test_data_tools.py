@@ -398,6 +398,38 @@ def test_merge_bindings_keeps_parent_identity_and_writes_combined_rows_and_cultu
             shutil.copytree(FIXTURES.parent / name, root / name)
         parent = DataBinding(root / "UsrParent", "UsrStatus")
         child = DataBinding(root / "UsrChild", "UsrShipment")
+        # M1: the raw fixtures carry differing IsForceUpdate on shared columns and must now stop
+        try:
+            merge_bindings(parent, child)
+        except ValueError as e:
+            assert str(e) == "UsrShipment -> UsrStatus: different IsForceUpdate on Description, SysEntitySchemaUId", e
+        else:
+            raise AssertionError("differing IsForceUpdate on shared columns must stop")
+        # Align shared IsForceUpdate flags to parent's: Description is still IsForceUpdate=False while differing on the shared row (Finding 12)
+        pcols = {c["ColumnName"]: c["IsForceUpdate"] for c in parent.descriptor.data["Columns"]}
+        ccols = child.descriptor.data["Columns"]
+        for c in ccols:
+            if c["ColumnName"] in pcols:
+                c["IsForceUpdate"] = pcols[c["ColumnName"]]
+        child.descriptor.set("Columns", ccols)
+        write_text(child.descriptor.path, child.descriptor.text, True)
+        try:
+            merge_bindings(DataBinding(root / "UsrParent", "UsrStatus"), DataBinding(root / "UsrChild", "UsrShipment"))
+        except ValueError as e:
+            assert str(e) == "UsrShipment -> UsrStatus: shared rows differ in unforced columns Description", e
+        else:
+            raise AssertionError("differing unforced shared column must stop")
+        # Enable IsForceUpdate on Description in both so the shared row override is valid on re-install
+        for bdir, bname in ((root / "UsrParent", "UsrStatus"), (root / "UsrChild", "UsrShipment")):
+            b = DataBinding(bdir, bname)
+            cols = b.descriptor.data["Columns"]
+            for c in cols:
+                if c["ColumnName"] == "Description":
+                    c["IsForceUpdate"] = True
+            b.descriptor.set("Columns", cols)
+            write_text(b.descriptor.path, b.descriptor.text, True)
+        parent = DataBinding(root / "UsrParent", "UsrStatus")
+        child = DataBinding(root / "UsrChild", "UsrShipment")
         identity = parent.descriptor.data
         with patch("creatio_schemas.schema.wcf_now", return_value=r"\/Date(1700000000000)\/"):
             summary, changes, note = merge_bindings(parent, child)
@@ -410,7 +442,7 @@ def test_merge_bindings_keeps_parent_identity_and_writes_combined_rows_and_cultu
         assert {k: merged.descriptor.data[k] for k in ("UId", "Name")} == {k: identity[k] for k in ("UId", "Name")}
         assert merged.descriptor.data["ModifiedOnUtc"] != identity["ModifiedOnUtc"]
         assert {n: c["force_update"] for n, c in merged.columns.items()} == {
-            "Name": True, "Id": False, "Description": True, "SysEntitySchemaUId": False
+            "Name": True, "Id": False, "Description": True, "SysEntitySchemaUId": True
         }
         first, shared, last = merged.rows()
         assert first["Name"]["en-US"] == "Parent" and first["Description"]["de-DE"] is None
@@ -433,7 +465,16 @@ def test_merge_bindings_rejects_mismatches_and_notes_a_shared_filter():
         root = Path(tmp)
         for name in ("UsrParent", "UsrChild"):
             shutil.copytree(FIXTURES.parent / name, root / name)
-        for reason in ("different schema or key columns", "different InstallType", "different filter.json"):
+        for bdir, bname in ((root / "UsrParent", "UsrStatus"), (root / "UsrChild", "UsrShipment")):
+            b = DataBinding(bdir, bname)
+            cols = b.descriptor.data["Columns"]
+            for c in cols:
+                if c["ColumnName"] in ("Description", "SysEntitySchemaUId"):
+                    c["IsForceUpdate"] = True
+            b.descriptor.set("Columns", cols)
+            write_text(b.descriptor.path, b.descriptor.text, True)
+        for reason in ("different schema or key columns", "different InstallType", "different IsForceUpdate on Description",
+                       "shared rows differ in unforced columns Description", "different filter.json"):
             parent = DataBinding(root / "UsrParent", "UsrStatus")
             child = DataBinding(root / "UsrChild", "UsrShipment")
             if reason == "different schema or key columns":
@@ -442,12 +483,25 @@ def test_merge_bindings_rejects_mismatches_and_notes_a_shared_filter():
                 child.descriptor.set("Columns", columns)
             elif reason == "different InstallType":
                 child.descriptor.set("InstallType", 3)
+            elif reason.startswith("different IsForceUpdate"):
+                columns = child.descriptor.data["Columns"]
+                for col in columns:
+                    if col["ColumnName"] == "Description":
+                        col["IsForceUpdate"] = not col["IsForceUpdate"]
+                child.descriptor.set("Columns", columns)
+            elif reason.startswith("shared rows differ"):
+                for b in (parent, child):
+                    columns = b.descriptor.data["Columns"]
+                    for col in columns:
+                        if col["ColumnName"] == "Description":
+                            col["IsForceUpdate"] = False
+                    b.descriptor.set("Columns", columns)
             else:
                 write_text(child.dir / "filter.json", "{}", False)
             try:
                 merge_bindings(parent, child)
             except ValueError as e:
-                assert str(e) == f"UsrShipment -> UsrStatus: {reason}"
+                assert str(e) == f"UsrShipment -> UsrStatus: {reason}", e
             else:
                 raise AssertionError(reason)
         write_text(parent.dir / "filter.json", "{}", False)

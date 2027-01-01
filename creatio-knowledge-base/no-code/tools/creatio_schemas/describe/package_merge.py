@@ -23,13 +23,19 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 from xml.etree import ElementTree
 
 from ..data import DataBinding
 from ..data.merge import binding_identity, merge_bindings
 from ..files import decode_text, newline_of, read_text, write_text
+from ..integrity import (
+    check_candidate_graph, check_in_progress, clear_marker,
+    sync_package_deletes, sync_package_writes, verify_merge, write_marker,
+)
 from ..text import mask
+from .layers import _runtime_order
 from .lint import sql_backward_compatible
 from .package_csharp import scan_csharp
 from .merge import CLIENT, _context, _descriptor, merge_schema
@@ -187,6 +193,9 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
     from ..schema import Descriptor
     from ..records import quote
 
+    if in_progress := check_in_progress(workspace):
+        return f"stopped: {in_progress} - nothing written", 1
+
     ctx = _context(workspace)
     if child not in ctx.folders or parent not in ctx.folders:
         missing = [p for p in (child, parent) if p not in ctx.folders]
@@ -220,6 +229,7 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
     choices = _decisions(decisions)
     lines, notes, layers, moves = [], [], [], []
     stops, offered, kept, bodies, merged_data = {}, {}, set(), {}, []
+    same_files, kept_projects, stopped_paths = set(), set(), set()
 
     def decide(stop_id: str, options: tuple[str, ...]) -> str | None:
         first = stop_id not in offered
@@ -263,6 +273,8 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
                         if stop(kind, name, "layer-merge", f"body form unknown to the fold ({shape})",
                                 options=("skip",)) == "skip":
                             skip(name, cpkg / "Schemas" / name)
+                        else:
+                            stopped_paths.add(cpkg / "Schemas" / name)
                         continue
                     choice = stop("client", name, "unknown-body", f"body form unknown to the fold ({shape})",
                                   options=("upper", "lower", "skip"))
@@ -271,11 +283,15 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
                     elif choice:
                         bodies[name] = choice
                         lines.append(_row("layer", "classic", name, f"-> {parent}   {choice} body"))
+                    else:
+                        stopped_paths.add(cpkg / "Schemas" / name)
                     continue
             if kind not in ORDER:
                 if stop(kind, name, "unsupported-layer", f"a {kind} layer in both: its merge is not built (S24-T07 / T06)",
                         options=("skip",)) == "skip":
                     skip(name, cpkg / "Schemas" / name)
+                else:
+                    stopped_paths.add(cpkg / "Schemas" / name)
                 continue
             layers.append((ORDER[kind], kind, name))
             continue
@@ -284,6 +300,8 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
                                                   f"{'different UId' if other.get('UId', '').lower() != d.get('UId', '').lower() else 'the same UId'})", options=("skip",))
             if choice == "skip":
                 skip(name, cpkg / "Schemas" / name)
+            else:
+                stopped_paths.add(cpkg / "Schemas" / name)
             continue
         moves.append((kind, name, d))
         uid = d.get("UId", "").lower()
@@ -308,6 +326,7 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
         base = cpkg / folder
         for path in sorted(base.iterdir()) if base.is_dir() else []:
             if (ppkg / folder / path.name).exists():
+                stopped_paths.add(path)
                 stop(word, path.name, "path-clash", f"the parent has {folder}/{path.name} too", manual=True)
             else:
                 yield path
@@ -354,6 +373,8 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
             except (OSError, ValueError, KeyError) as e:
                 if stop("data", name, "binding-merge", str(e), options=("skip",)) == "skip":
                     skip(name, path)
+                else:
+                    stopped_paths.add(path)
     cs_dir = cpkg / "Files" / "cs"
     cs = sorted(p for p in cs_dir.rglob("*") if p.is_file()) if cs_dir.is_dir() else []
     if cs and pdesc.get("Type") != 1:
@@ -407,9 +428,11 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
             try:
                 extra_items = _project_items(path) - _project_items(parent_project) if has_sources else set()
             except (OSError, ElementTree.ParseError):
+                stopped_paths.add(path)
                 stop("files", rel.as_posix(), "path-clash", "cannot compare the project items", manual=True)
             else:
                 if extra_items:
+                    stopped_paths.add(path)
                     items = ", ".join(f"{kind} {include}" for kind, include in sorted(extra_items))
                     stop("files", rel.as_posix(), "path-clash", f"the parent project lacks {items}", manual=True)
                 else:
@@ -419,6 +442,7 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
         if path == child_project and cdesc.get("Type") == 1:
             dest = parent_project
             if not dest.exists():
+                kept_projects.add(path)
                 continue
         child_bytes = path.read_bytes() if dest.is_file() else b""
         parent_bytes = dest.read_bytes() if dest.is_file() else None
@@ -436,10 +460,12 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
                     lines.append(f"same    files   {rel.as_posix()} (entity items: the parent has them all)")
                 continue
         if parent_bytes is not None and parent_bytes in (child_bytes, child_bytes.replace(child.encode(), parent.encode())):
+            same_files.add(path)
             lines.append(_row("same", "files", rel.as_posix(), f"in {parent}"))
         elif dest.exists() or any(p.is_file() for p in dest.parents if ppkg in p.parents):
+            stopped_paths.add(path)
             stop("files", rel.as_posix(), "path-clash", "the parent has it too", manual=True)
-        elif _text(path) is not None:
+        else:
             files.append(path)
             lines.append(_row("move", "files", rel.as_posix(), f"-> {parent}"))
     for output, count in build_output.items():
@@ -472,6 +498,9 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
         collisions = [key for key in offered if key.startswith((f"element:{name}:", f"method:{name}:", f"column:{name}:", f"cell:{name}:",
                                                                 f"rule:{name}:"))]
         if any(choices.get(key) == "skip" for key in collisions):
+            unused = [key for key in collisions if choices.get(key) in offered.get(key, ()) and choices.get(key) != "skip"]
+            if unused:
+                notes.append(f"note    decisions: {name} skipped whole; decisions not used: {', '.join(unused)}")
             skip(name, cpkg / "Schemas" / name)
             continue
         order_notes = ORDER_NOTE_RE.findall(text)
@@ -490,11 +519,16 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
                         all_skipped = False
                 if all_skipped:
                     skip(name, cpkg / "Schemas" / name)
-                    continue
+                else:
+                    stopped_paths.add(cpkg / "Schemas" / name)
+                continue
             else:
                 stop_id = f"{kind}:{name}:layer-merge"
                 if choices.get(stop_id) == "skip":
                     decide(stop_id, ("skip",))
+                    unused = [key for key in collisions if choices.get(key) in offered.get(key, ()) and choices.get(key) != "skip"]
+                    if unused:
+                        notes.append(f"note    decisions: {name} skipped whole; decisions not used: {', '.join(unused)}")
                     skip(name, cpkg / "Schemas" / name)
                     continue
                 for line, _, pkg in order_stops:
@@ -505,6 +539,7 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
                 pending = [key for key in collisions if choices.get(key) not in offered[key] and (key in choices or not key.startswith("cell:"))]
                 if pending:
                     reason += " (" + ", ".join(f"[{key}]" for key in pending) + ")"
+                stopped_paths.add(cpkg / "Schemas" / name)
                 stop(kind, name, "layer-merge", reason, options=("skip",))
             continue
         notes += order_notes
@@ -533,6 +568,68 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
         lines.append(f"depends {parent}: gains {', '.join(e['Name'] for e in gains)}")
     if depends or gains:
         notes.append("note    dependencies: push-pkg keeps an installed package's own (S24-T05) - apply the depends lines on the site too")
+
+    # M12 + B2 (Finding 3): every file of the child must have an explicit step before anything is deleted.
+    # Folded schema folders are checked file by file (only known schema files + resource.*.xml are exempted);
+    # moved, kept and stopped folders keep their full directory trees.
+    accounted_files = {cpkg / "descriptor.json"} | same_files | set(files) | set(cs) | set(merged_props) | set(dropped_projects) | kept_projects
+    accounted_dirs = set(scripts) | set(data) | set(merged_data) | kept | stopped_paths
+    whole_schemas = {name for _, name, _ in moves}
+    whole_schemas |= {p.name for p in kept | stopped_paths if p.parent == cpkg / "Schemas"}
+    for sname in whole_schemas:
+        accounted_dirs.add(cpkg / "Schemas" / sname)
+        if (cpkg / "Resources").is_dir():
+            accounted_dirs.update((cpkg / "Resources").glob(f"{sname}.*"))
+    folded_schemas = {name for _, name in active_layers} | set(bodies)
+    for sname in folded_schemas:
+        mgr = (mine.get(sname) or {}).get("ManagerName", "")
+        sdir = cpkg / "Schemas" / sname
+        for fname in ("descriptor.json", "metadata.json", "properties.json"):
+            accounted_files.add(sdir / fname)
+        if mgr == CLIENT:
+            accounted_files.add(sdir / f"{sname}.js")
+            accounted_files.add(sdir / f"{sname}.less")
+        elif mgr == "EntitySchemaManager":
+            cs_file = sdir / f"{sname}.cs"
+            if cs_file.is_file():
+                parent_cs = ppkg / "Schemas" / sname / f"{sname}.cs"
+                raw = cs_file.read_bytes()
+                if not raw.strip() or (parent_cs.is_file() and parent_cs.read_bytes() == raw):
+                    accounted_files.add(cs_file)
+        if (cpkg / "Resources").is_dir():
+            for rdir in (cpkg / "Resources").glob(f"{sname}.*"):
+                if rdir.is_dir():
+                    accounted_files.update(rdir.glob("resource.*.xml"))
+    for p in sorted(cpkg.rglob("*")):
+        if not p.is_file():
+            continue
+        if p in accounted_files:
+            continue
+        if any(out_dir in p.parents for out_dir in build_output):
+            continue
+        if any(d == p or d in p.parents for d in accounted_dirs):
+            continue
+        rel = p.relative_to(cpkg).as_posix()
+        stop("files", rel, "unhandled-file", "no merge step for this file", manual=True)
+
+    # M7 / M8 / B4: candidate package dependency graph (new cycles and stranded references stop; old cycles noted).
+    if parent in ctx.reach.get(child, set()):
+        moved_owners = {d.get("UId", "").lower(): parent for _, _, d in moves if not d.get("ExtendParent") and d.get("UId")}
+        moved_items = [(name, d.get("ManagerName", ""), cpkg / "Schemas" / name, parent) for _, name, d in moves]
+        moved_items += [(name, mine[name].get("ManagerName", ""), cpkg / "Schemas" / name, parent) for _, name in active_layers]
+        data_moves = [(p.name, p, parent) for p in data] + [(p.name, p, parent) for p in merged_data]
+        graph_stops, graph_notes = check_candidate_graph(
+            ctx.folders,
+            added_deps={parent: {e["Name"] for e in gains}} if gains else None,
+            redirected_deps={p: (child, parent) for p in depends},
+            moved_items=moved_items,
+            moved_owners=moved_owners,
+            data_moves=data_moves,
+        )
+        notes.extend(graph_notes)
+        for idx, msg in enumerate(graph_stops, 1):
+            stop("package", child if len(graph_stops) == 1 else f"{child}#{idx}", "dependency-graph", msg, manual=True)
+
     lines += notes
     if proof:
         for line in lines[:]:
@@ -542,79 +639,153 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
     remaining = list(stops.values()) + decision_errors(choices, offered)
     if remaining:
         return "\n".join(lines + remaining + [f"stopped: {len(remaining)} stops - nothing written"]), 1
-    if not apply:
-        return "\n".join(lines + [f"would merge {child} into {parent} (dry run; --apply writes)"]), 0
 
-    written = []
-    for kind, name in active_layers:
-        text, code = merge_schema(workspace, name, parent, env, True, {child, parent}, direction="down", decide=decide_layer,
-                                  site_layers=site_layers.get(name))
-        if code:
-            return "\n".join(lines + [f"stopped at the layer {name}: {text.splitlines()[-1]}"] + [f"written before: {w}" for w in written]), 1
-        written.append(f"layer {name}")
-    for name, choice in bodies.items():
-        src = cpkg / "Schemas" / name
-        if choice == "upper":
-            body = f"{name}.js"
-            target = ppkg / "Schemas" / name / body
-            if (src / body).is_file():
-                shutil.copyfile(src / body, target)
-            else:
-                target.unlink(missing_ok=True)
-        shutil.rmtree(src)
-        for resource in (cpkg / "Resources").glob(f"{name}.*"):
-            shutil.rmtree(resource)
-    for kind, name, d in moves:
-        shutil.move(str(cpkg / "Schemas" / name), str(ppkg / "Schemas" / name))
-        for res in sorted((cpkg / "Resources").glob(f"{name}.*")) if (cpkg / "Resources").is_dir() else []:
-            (ppkg / "Resources").mkdir(parents=True, exist_ok=True)
-            shutil.move(str(res), str(ppkg / "Resources" / res.name))
-    for binding in binding_merges.values():
-        for path, (content, bom) in binding.files().items():
-            write_text(path, content, bom)
-    for folder, paths in (("SqlScripts", scripts), ("Data", data)):
-        for p in paths:
-            (ppkg / folder).mkdir(parents=True, exist_ok=True)
-            shutil.move(str(p), str(ppkg / folder / p.name))
-    for p in cs + files:
-        dst = ppkg / p.relative_to(cpkg)
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(p), str(dst))
-    for path, content in merged_props.items():
-        if content is not None:
-            (ppkg / path.relative_to(cpkg)).write_bytes(content)
-        path.unlink()
-    for path in dropped_projects:
-        path.unlink()
-    for p in depends:
-        path = ctx.folders[p] / "descriptor.json"
-        desc = Descriptor(path)
-        new, seen = [], False
-        for x in desc.data.get("DependsOn") or []:
-            x = _entry(pdesc, x) if x["Name"] == child else x
-            if x["Name"] == parent:
-                if seen:  # it named both the child and the parent: one entry stays
-                    continue
-                seen = True
-            new.append(x)
-        desc.set("DependsOn", new)
-        write_text(path, desc.text, read_text(path)[1])
-    if gains:
-        path = ppkg / "descriptor.json"
-        desc = Descriptor(path)
-        have = desc.data.get("DependsOn") or []
-        names = {x["Name"] for x in have}  # a layer merge may have added some already
-        desc.set("DependsOn", have + [e for e in gains if e["Name"] not in names])
-        write_text(path, desc.text, read_text(path)[1])
-    if kept:
-        for path in merged_data:
-            shutil.rmtree(path)
-        lines.append(f"{child}: retained skipped items and their package dependencies")
-    else:
-        for entry in sorted(cpkg.iterdir()):
-            if entry.name == "descriptor.json":
+    # Stage the entire package merge into a temporary copy and verify before/after state on both dry run and apply (S77-T04).
+    touched_schemas: list[tuple[str, str]] = (
+        [(name, mine[name].get("ManagerName", "")) for _, name in active_layers]
+        + [(name, d.get("ManagerName", "")) for _, name, d in moves]
+        + [(name, mine[name].get("ManagerName", "")) for name in bodies]
+    )
+    with tempfile.TemporaryDirectory() as stage_tmp:
+        stage_ws = Path(stage_tmp) / "packages"
+        stage_ws.mkdir(parents=True)
+        stage_child = stage_ws / child
+        stage_parent = stage_ws / parent
+        shutil.copytree(cpkg, stage_child)
+        shutil.copytree(ppkg, stage_parent)
+        for p_name, p_dir in ctx.folders.items():
+            if p_name in (child, parent):
                 continue
-            shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+            dst = stage_ws / p_name
+            dst.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p_dir / "descriptor.json", dst / "descriptor.json")
+            if p_name in depends:
+                for sname, _ in touched_schemas:
+                    if (p_dir / "Schemas" / sname).is_dir():
+                        shutil.copytree(p_dir / "Schemas" / sname, dst / "Schemas" / sname)
+                    for res_dir in (p_dir / "Resources").glob(f"{sname}.*") if (p_dir / "Resources").is_dir() else []:
+                        if res_dir.is_dir():
+                            shutil.copytree(res_dir, dst / "Resources" / res_dir.name)
+
+        written = []
+        for kind, name in active_layers:
+            text, code = merge_schema(stage_ws, name, parent, env, True, {child, parent}, direction="down", decide=decide_layer,
+                                      site_layers=site_layers.get(name), _verify=False)
+            if code:
+                return "\n".join(lines + [f"stopped at the layer {name}: {text.splitlines()[-1]}"] + [f"written before: {w}" for w in written]), 1
+            written.append(f"layer {name}")
+        for name, choice in bodies.items():
+            src = stage_child / "Schemas" / name
+            if choice == "upper":
+                body = f"{name}.js"
+                target = stage_parent / "Schemas" / name / body
+                if (src / body).is_file():
+                    shutil.copyfile(src / body, target)
+                else:
+                    target.unlink(missing_ok=True)
+            shutil.rmtree(src)
+            for resource in (stage_child / "Resources").glob(f"{name}.*") if (stage_child / "Resources").is_dir() else []:
+                shutil.rmtree(resource)
+        for kind, name, d in moves:
+            (stage_parent / "Schemas").mkdir(parents=True, exist_ok=True)
+            shutil.move(str(stage_child / "Schemas" / name), str(stage_parent / "Schemas" / name))
+            for res in sorted((stage_child / "Resources").glob(f"{name}.*")) if (stage_child / "Resources").is_dir() else []:
+                (stage_parent / "Resources").mkdir(parents=True, exist_ok=True)
+                shutil.move(str(res), str(stage_parent / "Resources" / res.name))
+        for binding in binding_merges.values():
+            for path, (content, bom) in binding.files().items():
+                write_text(stage_parent / path.relative_to(ppkg), content, bom)
+        for folder, paths in (("SqlScripts", scripts), ("Data", data)):
+            for p in paths:
+                (stage_parent / folder).mkdir(parents=True, exist_ok=True)
+                shutil.move(str(stage_child / p.relative_to(cpkg)), str(stage_parent / folder / p.name))
+        for p in cs + files:
+            dst = stage_parent / p.relative_to(cpkg)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(stage_child / p.relative_to(cpkg)), str(dst))
+        for path, content in merged_props.items():
+            rel_p = path.relative_to(cpkg)
+            if content is not None:
+                (stage_parent / rel_p).write_bytes(content)
+            (stage_child / rel_p).unlink()
+        for path in dropped_projects:
+            (stage_child / path.relative_to(cpkg)).unlink()
+        for p in depends:
+            path = stage_ws / p / "descriptor.json"
+            desc = Descriptor(path)
+            new, seen = [], False
+            for x in desc.data.get("DependsOn") or []:
+                x = _entry(pdesc, x) if x["Name"] == child else x
+                if x["Name"] == parent:
+                    if seen:  # it named both the child and the parent: one entry stays
+                        continue
+                    seen = True
+                new.append(x)
+            desc.set("DependsOn", new)
+            write_text(path, desc.text, read_text(path)[1])
+        if gains:
+            path = stage_parent / "descriptor.json"
+            desc = Descriptor(path)
+            have = desc.data.get("DependsOn") or []
+            names = {x["Name"] for x in have}  # a layer merge may have added some already
+            desc.set("DependsOn", have + [e for e in gains if e["Name"] not in names])
+            write_text(path, desc.text, read_text(path)[1])
+        if kept:
+            for path in merged_data:
+                shutil.rmtree(stage_child / path.relative_to(cpkg))
+        else:
+            for entry in sorted(stage_child.iterdir()):
+                if entry.name == "descriptor.json":
+                    continue
+                shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+
+        after_folders = dict(ctx.folders)
+        after_folders[child] = stage_child
+        after_folders[parent] = stage_parent
+        for p in depends:
+            after_folders[p] = stage_ws / p
+        active_names = {name for _, name in active_layers}
+        source_pkgs = {name: ({child, parent} if (name in active_names or name in bodies) else {child})
+                       for name, _ in touched_schemas}
+        site_ranks = None
+        if env is not None and site_layers:
+            site_ranks = {
+                name: {r["package"]: i for i, r in enumerate(_runtime_order(rows))}
+                for name, rows in site_layers.items() if rows
+            }
+        applied_decisions = {k: v for k, v in choices.items() if k in offered and v in offered[k]}
+        ws_root = Path(workspace)
+        bases_root = ws_root.parent if ws_root.name == "packages" else ws_root
+        view_notes: list[str] = []
+        mismatch = verify_merge(
+            ctx.folders, after_folders, touched_schemas,
+            source_pkgs=source_pkgs,
+            target_pkg=parent,
+            retired_pkgs=set() if kept else {child},
+            site_ranks=site_ranks,
+            decisions=applied_decisions,
+            bases_root=bases_root,
+            skip_body_schemas=set(bodies),
+            notes=view_notes,
+        )
+        if mismatch is not None:
+            bad_schema, diffs = mismatch
+            return "\n".join(lines + [f"stopped: {bad_schema} would change: {'; '.join(diffs[:3])} - nothing written"]), 1
+        lines.extend(view_notes)
+        if not apply:
+            return "\n".join(lines + [f"would merge {child} into {parent} (dry run; --apply writes)"]), 0
+
+        marker = write_marker(workspace, f"merge-package {child} -> {parent}", [parent, child, *depends])
+        sync_package_writes(stage_parent, ppkg)
+        sync_package_writes(stage_child, cpkg)
+        for p in depends:
+            (ctx.folders[p] / "descriptor.json").write_bytes((stage_ws / p / "descriptor.json").read_bytes())
+        sync_package_deletes(stage_parent, ppkg)
+        sync_package_deletes(stage_child, cpkg)
+        clear_marker(marker)
+
+    if kept:
+        lines.append(f"{child}: retained skipped items and their package dependencies")
     lines.append(f"merged {child} into {parent}: push {parent} first, then the packages that depended on {child}")
     if not kept:
         lines.append(f"{child}: empty - remove the application on the site, then delete the folder")
