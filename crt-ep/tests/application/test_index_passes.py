@@ -22,14 +22,14 @@ class Around:
 
     schemas_there = SCHEMAS
 
-    unseen, unread = {}, frozenset()
+    unseen, unread, nobody = {}, frozenset(), frozenset()
 
     def look(self):
         return self
 
     def schemas(self, look):
         assert look is self
-        return {f"UsrPkg/Schemas/{number}": schema for number, schema in enumerate(self.schemas_there)}, self.unread
+        return {f"UsrPkg/Schemas/{number}": schema for number, schema in enumerate(self.schemas_there)}, self.unread, self.nobody
 
     def over(self, schemas):
         assert list(schemas.values()) == self.schemas_there
@@ -111,9 +111,10 @@ def test_a_pass_that_fails_leaves_the_index_and_the_other_one():
 
 def test_a_workspace_that_was_not_seen_whole_is_not_compared():
     """By the look of the pass itself, whatever the refresh saw before it."""
-    for unseen, unread, what in (({"UsrNext": OSError("closed")}, (), "UsrNext"), ({}, ("packages/UsrPkg/Schemas/UsrA/descriptor.json",), "packages/UsrPkg/Schemas/UsrA/descriptor.json")):
+    path = "packages/UsrPkg/Schemas/UsrA/descriptor.json"
+    for unseen, unread, nobody, what in (({"UsrNext": OSError("closed")}, (), (), "UsrNext"), ({}, (path,), (), path), ({}, (), (path,), path)):
         around = Around()
-        around.unseen, around.unread = unseen, frozenset(unread)
+        around.unseen, around.unread, around.nobody = unseen, frozenset(unread), frozenset(nobody)
         done = index(around, site=around)
         assert done.site == Failed("site dev", f"not compared, for {what} could not be read: what the workspace has is not known") and not around.saved and around.wanted is None
 

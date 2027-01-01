@@ -90,6 +90,9 @@ def test_a_schema_and_what_touches_it():
     said = find_schema(asked, Files(), "UsrBroken")  # nothing more is asked about one that cannot be read
     said_half = find_schema(Facts(named=[], unreadable={broken: "?"}, half_read={code: "csharp"}, on_sites=[]), Files(), "UsrOrder")
     assert said_half.skipped == {broken: "?", code: "csharp"} and said_half.half_read == {code: "csharp"}
+    hit, script = object(), NodeId("UsrPkg", "SqlScripts", "UsrFar")
+    for node, expected in ((schema("UsrFar"), []), (script, [hit])):  # a script of the name is no schema
+        assert find_schema(Facts(named=[(node, {"error": "x"})], unreadable={}, half_read={}, on_sites=[hit]), Files(), "UsrFar").on_sites == expected, node
     assert said.found[0].entry == {"error": "x"} and said.skipped == {broken: "?"} and find_schema(facts, Files(), "UsrLost").without_descriptor == ["/ws/UsrLost"]
 
 

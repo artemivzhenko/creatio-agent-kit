@@ -34,6 +34,7 @@ import workspace as W  # noqa: E402
 
 EXPECTED_FORMAT = 15
 # Of the sources under that number. When they are newer than it, the reason why it stays goes here.
+# S72-T18: an item whose file changed while it was made is marked. On a disk that stands still every entry is the one of before.
 EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
     "extractors": {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/__init__.py": "a33be214253668e2e95ba59328fa66be05a03f8fce97916ae0a502f7e509efc5",
@@ -82,8 +83,8 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/text.py": "c10973f16ab812d0d6d95c4a2fbcf3e30476e4a7bc292082cc5bf875d46c872c",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/usertask/__init__.py": "77899771a33400d360c11765950b9484b59fabb528a80fc9e67dcc3d5c2d77cd",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/usertask/schema.py": "71d6640135d9d6ce845b86d02f548fee28af3699ee8624097960a9f1e1a1047f",
-        "crt-ep/crt_ep/application/index/build.py": "fc4de3303f81a338b6e263e238704ea82d47364aff96017aab1ec5f3df8e2555",
-        "crt-ep/crt_ep/application/ports/files.py": "1dcc4936f1d059674b8a0240f852a718e1519f4d875e913cdd96dc421ee22595",
+        "crt-ep/crt_ep/application/index/build.py": "e8b60646731bf7b895c504975064e532cf6816499e7e10a249f3f17dbc494457",
+        "crt-ep/crt_ep/application/ports/files.py": "e50ca63726e5777b3d7a71d3c66c040a293813e0037a17f78dd32d53f37abb9b",
         "crt-ep/crt_ep/application/ports/kinds.py": "2b1ae676ce65017fd14b542010ddc548794d57a67bba919784f3ff2db2269742",
         "crt-ep/crt_ep/application/ports/store.py": "5b2a3b9c4e738e8c0d1a29ec84c03558f0de9efd6e02f84147c87330f240bb99",
         "crt-ep/crt_ep/domain/csharp/outline.py": "84ac90363e84c6403a6f0771d3d1ff1fccd1aaacd74bef2d879d8f4c0f8d195d",
@@ -99,8 +100,8 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/entity/hierarchy.py": "72851a286215ca36b092502d16addb68a2e7646c64a45d2ee7fdefe014109239",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/entity/schema.py": "b62711799446cb5ca12f65241d23fe716131c22fec7b252f225422363c490acf",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/workspace.py": "2ee9a725daa5c13ea48fd00110d71aec28cf99d9f93c180c8af8f50418b95b80",
-        "crt-ep/crt_ep/application/index/coordinator.py": "5071f7582a006ef81f30205e4c01ae01494e72daf035fe97ebf0348070880a84",
-        "crt-ep/crt_ep/application/index/inputs.py": "d70b0efaad619a829b2d52568a17e89bc26018351b3de50224c07d0d17454dc6",
+        "crt-ep/crt_ep/application/index/coordinator.py": "0790480b48cfaeccc58ca9a3fc2392a0614e8ec24ebb6f96c076e5832b864aac",
+        "crt-ep/crt_ep/application/index/inputs.py": "6cd224fc971dba3bdcc0d06f37bd4eaec14ce66eb30e640d69be6f4323326748",
         "crt-ep/crt_ep/application/index/plan.py": "7f07029afd68a2e0041a5364312334d5212bdbf826fbf55cc75422173353cda3",
         "crt-ep/crt_ep/application/index/symbols.py": "676ac61389ce6826cfea19c129a437a4475999bfdcbee5e79f5916e8c44b67d6",
         "crt-ep/crt_ep/domain/package/model.py": "559fa56bf8571e9268655fe038189575d66136dd76dd89ccc7e382965b111d28",
@@ -108,15 +109,15 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "crt-ep/crt_ep/domain/schema/model.py": "91c2cd7913039b1c59f65ce7054f4aa6c7f093073a1cd959dd5fd208ccc05f39",
         "crt-ep/crt_ep/domain/schema/names.py": "fb4b34c4df2f2498662ff0a079e5510043da0b396dcf088ac502358dcae852c6",
         "crt-ep/crt_ep/infrastructure/files/formats.py": "a8300794e2e8441c8d0b38b8e2977a5d970058de16d65a9ae058e01d88b5467a",
-        "crt-ep/crt_ep/infrastructure/files/look.py": "d70dd7d747c2c6e33a4c171a10f3c0260e32dcf81faf30164ec44bd8e729d2ba",
+        "crt-ep/crt_ep/infrastructure/files/look.py": "bfa81aa0f1665a6f22b842e91b0534f2613a67d4d46cc5df8a2fe494d49b3ec9",
         "crt-ep/crt_ep/infrastructure/files/project.py": "8d86e81fec54b84b1e18fdc97bc6edf3c2af8fe5e3fa28c50307107d9c3c652c",
         "crt-ep/crt_ep/infrastructure/files/scan.py": "b77219e97ba4f3d0e381f52dd1c8f255bcf1bd3bf6bca1f2db8e544b50911250",
         "crt-ep/crt_ep/infrastructure/files/store.py": "d4a4dcab11e6066ffaf216d8f8692e71ad5065c345ed9308f746c2a124c58eae",
-        "crt-ep/crt_ep/infrastructure/files/workspace.py": "c1b5100fafcaa4f33ce0d47978082959081f9abc8b74d0883e381a13ed3fc202",
+        "crt-ep/crt_ep/infrastructure/files/workspace.py": "1de287f52ec097ba0a124989f9a280662c87e358da38f5fc14334bca61edb326",
         "crt-ep/crt_ep/infrastructure/index/store.py": "22851f43322df0dfa38125c8fff5638a5c79fad9b4ecd27dab297fce0dd9f2ff",
         "crt-ep/crt_ep/infrastructure/index/tables.py": "9c4dc1b0885202a7fd56f2b2a0d4ad531c17e0f8bcff0496b9a0a9c672d91c8b",
         "crt-ep/crt_ep/infrastructure/site/installation.py": "43cbbaf89da041e370b1bca09e873d3de61be098dc7132537ffb2e7a20f2c396",
-        "crt-ep/crt_ep/interfaces/index.py": "a0d259689e6a757bf0a8cc60c27e31fbf76df306ed21ddda735d408d7e32e684",
+        "crt-ep/crt_ep/interfaces/index.py": "457e563f1501f8f47e77f12f3fc776814139dc78a2a2c07fabe021f926977fca",
     },
     "stock_catalogue": {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/entity/assets/BaseEntity.metadata.json": "b16d7a0e97e9c7cb9e1eeb5059f2744c0598c4ee1f3643e830c96e7083296f6f",

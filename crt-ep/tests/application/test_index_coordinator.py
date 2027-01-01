@@ -53,6 +53,11 @@ class Files:
                 paths[f"packages/{package}/{name}"] = [size(value), 1]
         return look_of(paths, [f"packages/{package}/Schemas" for package in self.refused])
 
+    def stamp(self, path):
+        looks, found = self.looks, self.look().stamp(path)
+        self.looks = looks
+        return found
+
     def text(self, package, path):
         if self.on_text:
             self.on_text(package, path)
@@ -74,7 +79,7 @@ class Files:
         if self.on_names:
             self.on_names()
         nodes = [node for package in look.folders for node in look.snapshot(package) if node.collection == "Schemas"]
-        return {f"{node.package}/Schemas/{node.name}": Identity(f"u-{node.name}", node.name, "EntitySchemaManager") for node in nodes}, self.unread
+        return {f"{node.package}/Schemas/{node.name}": Identity(f"u-{node.name}", node.name, "EntitySchemaManager") for node in nodes}, self.unread, frozenset()
 
 
 class Kinds:
@@ -403,7 +408,7 @@ def test_a_kept_item_whose_text_does_not_open_is_tried_again():
             raise PermissionError("closed")
 
     done = refresh(Parts(Files(world.disk, on_text=closed), world.kinds, world.store, world.now))
-    assert done.states[1].unsettled == (f"packages/B/{READS.name} could not be read ({READS.name})",) and world.seen() == [True, False, True]
+    assert done.states[1].unsettled == (f"packages/B/{READS.name} did not open or is another one now ({READS.name})",) and world.seen() == [True, False, True]
     world.refresh()
     assert entry(world, READS)["refs"] == ["Files/UsrLate.cs"] and world.seen() == [True] * 3
 

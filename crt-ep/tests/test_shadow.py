@@ -73,7 +73,7 @@ def test_a_package_that_is_not_in_line_is_a_finding_and_what_others_write_is_no_
                 written.write_text(tree * (behind + items + 1))
                 return {"seconds": 1, "again": 0.1} | ({"behind": behind, "open": 7, "items": items} if tree == "new" else {})
 
-            with patch.object(shadow, "side", side), patch.object(shadow, "rows_of", lambda db: rows()), patch("builtins.print") as said:
+            with patch.object(shadow, "side", side), patch.object(shadow, "store_in", lambda folder: folder), patch.object(shadow, "rows_of", lambda db: rows()), patch("builtins.print") as said:
                 assert shadow.shadow(workspace) == (not behind and not items)
             lines = [call.args[0] for call in said.call_args_list]
             assert f"  packages not in line after the build: {behind}, items behind: {items}, items that any change makes again: 7" in lines and "unchanged" in lines[-1], lines
@@ -81,9 +81,10 @@ def test_a_package_that_is_not_in_line_is_a_finding_and_what_others_write_is_no_
 
 def test_an_item_that_is_behind_is_found_whatever_the_store_says():
     with tempfile.TemporaryDirectory() as temp:
-        workspace, db = small_workspace(Path(temp) / "ws"), Path(temp) / "store.sqlite"
+        workspace, folder = small_workspace(Path(temp) / "ws"), Path(temp) / "store"
         sys.path.append(str(TREES["current"]))  # the bridge needs it
-        shadow.index_of("new", db)(workspace)
+        shadow.index_of("new", folder)(workspace)
+        db = shadow.store_in(folder)
         assert shadow.items_behind(workspace, db) == []
         connection = sqlite3.connect(db)
         with connection:

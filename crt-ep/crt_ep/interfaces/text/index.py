@@ -108,7 +108,7 @@ def whereabouts(name: str, said: Whereabouts, places: Places, limit: int, offset
     for found in said.found:
         out += _found(found, places, partial, limit, offset, call, alone)
     out += [f"{hit.schema.name}  {hit.schema.kind}" + (f" {hit.schema.caption!r}" if hit.schema.caption else "")
-            + f"  site: {hit.schema.package} (not in workspace)  ({hit.environment}, {hit.at[:10]})" for hit in said.on_sites]
+            + f"  site: {hit.schema.package}{'' if alone else ' (not in workspace)'}  ({hit.environment}, {hit.at[:10]})" for hit in said.on_sites]
     if not out:
         out = [f"{name}: not found in what could be read" if partial else f"no schema named {name} in {', '.join(places)}"]
     return _scope(alone) + out + _skipped_line(said.skipped, said.skipped, places, call, half=said.half_read)
@@ -204,7 +204,7 @@ def package(entries: dict[NodeId, Entry], kind: str = "") -> list[str]:
         elif kind == "error":
             out += [f"  {'data' if is_binding else entry['kind']:<9} {key_of(node):<36} {'':<34} {why}"] if (why := _lost(entry)) else []
         elif not is_binding and kind in ("", entry["kind"]):
-            out.append(f"  {entry['kind']:<9} {key_of(node):<36} {entry['caption']!r:<34} {entry['summary']}")
+            out.append(f"  {entry['kind']:<9} {key_of(node):<36} {entry['caption']!r:<34} {entry['summary']}" + ("; not read whole" if _lost(entry) else ""))
     return out
 
 
@@ -212,7 +212,7 @@ def _lost(entry: Entry) -> str:
     """What is not known of an item that is read otherwise: its references, or what some of its files say."""
     if entry.get("deps_error"):
         return f"its references: {entry['deps_error']}"
-    return f"not read: {', '.join(entry['unread'])}" if entry.get("unread") else ""
+    return f"did not open or is another one now: {', '.join(entry['unread'])}" if entry.get("unread") else ""
 
 
 # ---------- the command `index` ----------

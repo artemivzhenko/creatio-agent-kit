@@ -245,7 +245,7 @@ In this order:
    one round is all. The culture is that of the whole package and is in its head. The head also keeps the digest of the look at the disk that all its items are in line with; what a head promises stands above `Head` in `application/ports/store.py`.
    A package that is no longer there loses its rows in a call for the workspace, never in one for a package, and only "not found" says that it is not there. Three limits. A package that comes back, and is saved by another process, between
    the last look of such a call and its delete loses its rows, and the next call builds it again. Two processes over one store have to have the same access to the disk, or each makes anew what the other made from what it alone can see. What an item
-   is made from is known by the look and not by the reading, so a file that is swapped between the two, while its package is closed, and put back with its old time is not noticed.
+   is made from is known by the size and time of its files, held against the look once more after the reading. A file that is swapped after the look and is back with its old size and time when it is asked again is not noticed, whether its package is open or closed.
 4. An answer that skipped something unreadable says so. This one is also fixed in the current tree. An answer built from other answers inherits
    their gaps, but only those that could change **this** answer: an unreadable page does not make "which processes write this column" partial, an
    unreadable process does. What could not even be recognised counts for every question. An item that is read but for one of its files (`unread`) or its edges
@@ -280,7 +280,7 @@ green. An optimisation without a clear gain is dropped.
    175 ms; one item 837 ms before the two fixes of 2026-12-25 and 866 ms after; a full build 9.0 s and 9.9 s. After step 5 (2026-12-30), two real workspaces, current tree / `crt_ep`: one object changed 3.87 and 3.98 s / 1.25 and 1.03 s;
    nothing changed 0.23 and 0.24 s / 0.20 and 0.22 s; a full build 9.1 and 8.6 s / 8.9 and 6.2 s.
 5. A refresh that was killed in the middle, a failed write, two refreshes at once and a file edited during the analysis all end in a correct index
-   after the next refresh. No reader ever sees new facts with old inputs. A refused operation leaves the source files unchanged.
+   after the next refresh. No reader sees new facts with old inputs without being told: an item whose file changed while it was made is not whole, and the answer says so. A search for a text does not yet: it reads the files itself (the card on the general reads). A refused operation leaves the source files unchanged.
 6. An answer that could not read everything says it is partial, and never states "nobody uses it" as a fact.
 7. A short review: what the bridge really needed, and what that changes in stage 2.
 

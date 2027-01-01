@@ -158,7 +158,7 @@ def test_the_schemas_of_a_look():
         assert list(found.schemas(look)[0]) == order and {schema.uid for schema in found.schemas(look)[0].values()} == {uid(4), uid(1), uid(2)}
         assert found.schemas(look)[1] == {"UsrPkg/Schemas/usrLate/descriptor.json"}  # it did not open, and has to be tried again
         with patch.object(workspace, "read_text", side_effect=PermissionError("closed")):
-            assert found.schemas(look) == ({}, {f"{place}/descriptor.json" for place in (*order, "UsrPkg/Schemas/usrLate")})
+            assert found.schemas(look) == ({}, {f"{place}/descriptor.json" for place in (*order, "UsrPkg/Schemas/usrLate")}, frozenset())
         descriptor = folder / "Schemas/UsrOrder/descriptor.json"
         descriptor.write_text(descriptor.read_text().replace(uid(1), uid(7)))
         assert {*uids(folder)} == {uid(2), uid(4), uid(5), uid(7)}  # nothing is remembered between two
@@ -189,6 +189,11 @@ def test_a_descriptor_that_says_nobody_is_left_out():
         write(folder / "Schemas/UsrLayer/descriptor.json", json.dumps({"Descriptor": says | {"ExtendParent": True, "Parent": {"UId": None, "Name": 7}}}))  # a parent that says nothing is none
         found = Workspace(folder)
         assert {place: (schema.name, schema.parent) for place, schema in found.schemas(found.look())[0].items()} == {"UsrPkg/Schemas/UsrGood": ("UsrGood", None), "UsrPkg/Schemas/UsrLayer": ("UsrOrder", None)}
+        write(folder / "Schemas/UsrBare/Deep/x.js")
+        (folder / "Schemas/UsrEmpty/Deep").mkdir(parents=True)
+        write(folder / "Schemas/note.txt")
+        _, unread, nobody = found.schemas(found.look())  # a folder without a file is none, and a file beside them as well
+        assert not unread and nobody == {f"UsrPkg/Schemas/{path.name}/descriptor.json" for path in (folder / "Schemas").iterdir() if path.is_dir() and path.name not in ("UsrGood", "UsrLayer", "UsrEmpty")}
 
 
 # ---------- the settings ----------

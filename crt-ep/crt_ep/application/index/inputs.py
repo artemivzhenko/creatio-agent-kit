@@ -1,6 +1,6 @@
 """What an item was made from, as the store keeps it, and whether that is still so. No other module knows this form.
 
-    {"files":   {path: [size, time in ns] | "" for a folder | null for nothing | "?" for a file that could not be read, that the look does not have, or that is hidden in a closed folder;
+    {"files":   {path: [size, time in ns] | "" for a folder | null for nothing | "?" for a file that could not be read or changed since the look, that the look does not have, or that is hidden in a closed folder;
                        and for a path that got two answers},
      "lists":   {folder: {pattern: [names]}},
      "schemas": {manager or "": {name or UId: [[place, name, UId, base UId, manager], ...]}},      an empty list is a miss
@@ -13,7 +13,7 @@ right after it was made says that the disk moved meanwhile, or that the look doe
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 
 from crt_ep.application.ports.files import Look, Stats, Text, WorkspaceFiles
@@ -56,6 +56,17 @@ class Reading:
             self.unread.add(where)
             raise
 
+    def hold(self, package: str, own: Iterable[str], given: list[Inputs] = ()) -> None:
+        """After an item is made. Its own files are read twice, here and by the reader, and those of others at another moment than the look: one that is another now
+        may have given two answers, or one that is not the look's."""
+        for where in {self.look.path(package, path) for path in own}.union(*(inputs.files for inputs in given)):
+            try:
+                is_same = (self.files.stamp(where) or None) == (self.look.stamp_of_now(where) or self.look.stamp(where))  # None: a file that came since
+            except OSError:
+                is_same = False
+            if not is_same:
+                self.unread.add(where)
+
 
 def made_from(node: NodeId, own: Stats, given: list[Inputs], reading: Reading) -> MadeFrom:
     """The files of the item itself are in its entry; here only when the reader got another answer about one."""
@@ -91,7 +102,7 @@ def with_unread(said: MadeFrom, reading: Reading) -> MadeFrom:
 
 
 def not_read(given: list[Inputs], reading: Reading) -> list[str]:
-    """What did not open for an item, so that it may refer to more than it says. A file that came after the look is none of these: it was read."""
+    """What did not open for an item, or changed or came while it was made, so that it may refer to more than it says."""
     return sorted(reading.unread.union(*(inputs.failed for inputs in given), *(filter(reading.look.is_hidden, inputs.absent) for inputs in given)))
 
 
@@ -99,7 +110,7 @@ def behind(node: NodeId, said: MadeFrom, now: Now) -> Iterator[str]:
     """What is another now, in words; the first one is enough to know."""
     for path, answer in said.get("files", {}).items():
         if answer == UNREAD or answer != now.look.stamp(path):
-            yield f"{path} could not be read" if answer == UNREAD else path
+            yield f"{path} did not open or is another one now" if answer == UNREAD else path
     for folder, asked in said.get("lists", {}).items():
         for pattern, names in asked.items():
             if names != now.look.listed(folder, pattern):

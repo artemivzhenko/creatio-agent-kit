@@ -44,13 +44,19 @@ def side(tree: str, orjson: bool, *arguments: object) -> dict:
     return json.loads(done.stdout.splitlines()[-1])
 
 
-def index_of(tree: str, db: Path):
-    """The call that refreshes a workspace into the store `db`."""
+def store_in(folder: Path) -> Path:
+    """The file of the store: how it is called is a matter of the side that wrote it."""
+    (file,) = folder.glob("*.sqlite")
+    return file
+
+
+def index_of(tree: str, folder: Path):
+    """The call that refreshes a workspace into a store in `folder`."""
     if tree == "new":
         from crt_ep.interfaces import index
-        return lambda workspace, **given: index.index_workspace(workspace, db=db, **given)
+        return lambda workspace, **given: index.index_workspace(workspace, store_folder=folder, **given)
     from creatio_schemas.describe import index
-    index.index_path = lambda package: db
+    index.index_path = lambda package: folder / "store.sqlite"
     return index.index_workspace
 
 
@@ -72,15 +78,16 @@ def read_alike() -> None:
     index.TOKEN_RE = _rules_of("schema/references.py").TOKEN_RE
 
 
-def built(tree: str, workspace: str, db: str) -> dict:
-    refresh, started = index_of(tree, Path(db)), time.perf_counter()
+def built(tree: str, workspace: str, folder: str) -> dict:
+    refresh, started = index_of(tree, Path(folder)), time.perf_counter()
     if tree == "current":
         read_alike()
     refresh(workspace)
     seconds, started = time.perf_counter() - started, time.perf_counter()
     refresh(workspace)
     said = {"seconds": seconds, "again": time.perf_counter() - started}
-    return said if tree == "current" else said | of_itself(Path(db)) | {"items": len({node for node, _ in items_behind(Path(workspace), Path(db))})}
+    db = store_in(Path(folder))
+    return said if tree == "current" else said | of_itself(db) | {"items": len({node for node, _ in items_behind(Path(workspace), db)})}
 
 
 def items_behind(workspace: Path, db: Path) -> list:
@@ -241,9 +248,9 @@ def files_of(workspace: Path) -> dict[str, tuple[int, int]]:
 def shadow(workspace: Path) -> bool:
     before = files_of(workspace)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
-        stores = {tree: Path(temp) / tree / "store.sqlite" for tree in SIDES}
-        said = {tree: side(tree, False, "built", workspace, db) for tree, db in stores.items()}
-        tables = compared(*(rows_of(db) for db in stores.values()))
+        stores = {tree: Path(temp) / tree for tree in SIDES}
+        said = {tree: side(tree, False, "built", workspace, folder) for tree, folder in stores.items()}
+        tables = compared(*(rows_of(store_in(folder)) for folder in stores.values()))
     for table, (rows, named, beside, cased, source, unnamed) in tables.items():
         print(f"  {table:<9} {rows:>8} rows, differ: {unnamed}" + (f", and {named} for a file the platform refuses" if named else "")
               + (f", and {beside} for a script beside a schema of its name" if beside else "")
@@ -258,8 +265,8 @@ def shadow(workspace: Path) -> bool:
 
 # ---------- the baseline ----------
 
-def timed(tree: str, workspace: str, db: str) -> dict:
-    refresh, found = index_of(tree, Path(db)), {"a full build": [], "nothing changed": [], "one object changed": []}
+def timed(tree: str, workspace: str, folder: str) -> dict:
+    refresh, found = index_of(tree, Path(folder)), {"a full build": [], "nothing changed": [], "one object changed": []}
     refresh(workspace)  # the files are in the memory of the system, for every number alike
     changed = next(path for path in sorted(Path(workspace).glob("packages/*/Schemas/*/metadata.json"))
                    if b"EntitySchemaManager" in path.with_name("descriptor.json").read_bytes())
@@ -285,18 +292,18 @@ def measure(workspace: Path) -> bool:
                 shutil.copytree(packages if packages.is_dir() else workspace, copy / "packages", ignore=shutil.ignore_patterns(".git", "bin", "obj", "node_modules"))
                 if (workspace / "project.json").is_file():
                     shutil.copy2(workspace / "project.json", copy / "project.json")
-                for what, seconds in side(tree, orjson, "timed", copy, copy / "store/store.sqlite").items():
+                for what, seconds in side(tree, orjson, "timed", copy, copy.with_name(f"{copy.name}-store")).items():
                     print(f"  {tree}, {'with' if orjson else 'without'} orjson, {what}: " + ", ".join(f"{value:.3f}" for value in seconds) + " s", flush=True)
     return True
 
 
 def main(arguments: list[str]) -> int:
     if arguments[:1] == ["--side"]:
-        tree, orjson, what, workspace, db = arguments[1:]
+        tree, orjson, what, workspace, folder = arguments[1:]
         if orjson == "0":
             sys.modules["orjson"] = None
         try:
-            print(json.dumps({"built": built, "timed": timed}[what](tree, workspace, db)))
+            print(json.dumps({"built": built, "timed": timed}[what](tree, workspace, folder)))
         except Exception as error:  # noqa: BLE001 - its message can hold a name
             print(type(error).__name__, file=sys.stderr)
             return 1

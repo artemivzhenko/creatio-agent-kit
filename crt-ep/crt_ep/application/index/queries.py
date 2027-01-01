@@ -43,8 +43,8 @@ def find_schema(facts: Facts, files: WorkspaceFiles, name: str) -> Whereabouts:
             continue
         broken = "error" in entry
         found.append(Found(node, entry, *(([], [], []) if broken else (facts.bindings(node), facts.dependents(node), facts.referrers(node)))))
-    half = facts.half_read()
-    return Whereabouts(found, files.without_descriptor(name), facts.on_sites(name), facts.unreadable() | half, half)
+    half, is_here = facts.half_read(), any(one.node.collection == "Schemas" for one in found)  # a site knew it before the workspace did
+    return Whereabouts(found, files.without_descriptor(name), [] if is_here else facts.on_sites(name), facts.unreadable() | half, half)
 
 
 # ---------- the lookups ----------

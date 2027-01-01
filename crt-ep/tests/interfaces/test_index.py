@@ -174,9 +174,9 @@ def test_a_store_outside_the_workspace_leaves_it_untouched():
     with workspace(UsrPkg=PAGES, UsrData=DATA) as ws:
         write(ws / "packages/UsrData/Data/UsrStatus/data.json", " ")  # an error, so the log is written as well
         before = sorted(ws.rglob("*"))
-        db = ws.parent / "elsewhere/x.sqlite"
-        out = index_workspace(ws, stats=True, db=db)
-        assert f"-> {db}" in out and sorted(ws.rglob("*")) == before and {path.name for path in db.parent.iterdir()} >= {"x.sqlite", store.LOG_NAME}, out
+        folder = ws.parent / "elsewhere"
+        out = index_workspace(ws, stats=True, store_folder=folder)
+        assert f"-> {folder / store.STORE_NAME}" in out and sorted(ws.rglob("*")) == before and {path.name for path in folder.iterdir()} >= {store.STORE_NAME, store.LOG_NAME}, out  # the caller says where, and the format how it is called
 
 
 # ---------- what an item was made from ----------
@@ -1243,7 +1243,7 @@ def test_an_answer_says_whose_file_did_not_open():
         assert "  used by: not found in what could be read" in said and lost in said, said
         with closed_at("UsrUse.cs", 2):
             write(package / "Files/cs/UsrLater.cs", "class UsrLater { } class UsrMore { }\nclass UsrMost { }")
-            assert f"  csharp    {item:<36} {'':<34} not read: packages/UsrPkg/{item}" in package_lines(ws, "error")
+            assert f"  csharp    {item:<36} {'':<34} did not open or is another one now: packages/UsrPkg/{item}" in package_lines(ws, "error")
         assert found in find_schema(ws, "UsrLater") and package_lines(ws, "error") == ""
 
 
@@ -1254,7 +1254,7 @@ def test_what_did_not_open_qualifies_the_users_of_a_lookup_and_is_in_the_log():
         write(ws / "packages/UsrPkg" / item, "class UsrUse { UsrOrderStatus value; }")
         with closed_at("UsrUse.cs", 2):
             said = index_workspace(ws)
-        assert f"    not read whole (1): {item} - not read: packages/UsrPkg/{item}; errors.log: " in said and log.read_text(encoding="utf-8").endswith(f"\tUsrPkg\tunread\t{item}\tpackages/UsrPkg/{item}\n"), said
+        assert f"    not read whole (1): {item} - did not open or is another one now: packages/UsrPkg/{item}; errors.log: " in said and log.read_text(encoding="utf-8").endswith(f"\tUsrPkg\tunread\t{item}\tpackages/UsrPkg/{item}\n"), said
         for number in (2, 1):
             write(ws / "packages/UsrPkg" / item, "class UsrUse { UsrOrderStatus value; }" + "\n" * number)
             with closed_at("UsrUse.cs", number):

@@ -35,6 +35,11 @@ class Files:
             raise found
         return found if isinstance(found, Text) else Text(found)
 
+    now = None  # the look of a disk that stands still, when there is more than these files
+
+    def stamp(self, path):
+        return (self.now or self.look()).stamp(path)
+
     def look(self):
         return look_of({"packages/UsrPkg": None} | {f"packages/UsrPkg/{path}": [1, 1] for path in self.texts} | {f"packages/UsrPkg/{folder}": None for folder in self.folders})
 
@@ -61,6 +66,7 @@ def built(node, files, readers=None, names=(), culture="en-US", look=None):
 
 def made(node, files, readers=None, names=(), culture="en-US", look=None, spellings=None, types=None):
     found = Symbols(dict(names), {} if spellings is None else dict(spellings), {} if types is None else dict(types))
+    files.now = look
     return build(files, Around(Now(look or files.look(), {}), readers or Readers(), found, "", frozenset()), node, culture, "8.3.2")
 
 
@@ -440,7 +446,7 @@ def test_when_an_item_is_behind():
     assert what(schemas={}) == ["the schema usrbase", "the schema u1"]
     assert what(schemas=schemas | {"UsrPkg/Schemas/UsrNone": Identity("U8", "UsrNone", None)}) == ["the schema usrnone"]
     assert what(schemas=schemas | {"UsrPkg/Schemas/UsrBase": Identity("U1", "UsrBase", "ClientUnitSchemaManager")}) == ["the schema usrbase", "the schema u1"]
-    assert what(said={"files": {f"{FAR}/closed.js": "?"}, "owned": ["UsrOrder.Entity"]}) == [f"{FAR}/closed.js could not be read"]
+    assert what(said={"files": {f"{FAR}/closed.js": "?"}, "owned": ["UsrOrder.Entity"]}) == [f"{FAR}/closed.js did not open or is another one now"]
     assert what(said={"look": look.digest, "owned": ["UsrOrder.Entity"]}) == [] and what(said={"look": "another", "owned": ["UsrOrder.Entity"]}) == ["anything"]
 
 

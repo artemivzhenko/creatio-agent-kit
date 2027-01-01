@@ -219,7 +219,7 @@ def look(folder: Path, root: Path) -> Look:
     def walk(path: str, name: str, above: tuple[str, ...]) -> None:
         try:
             found = sorted(os.scandir(path), key=lambda entry: (order(entry.name), entry.name))
-            stamps = {entry.name: None if entry.is_dir() else _stamp(entry) for entry in found}
+            stamps = {entry.name: None if entry.is_dir() else stamp_of(entry) for entry in found}
         except (FileNotFoundError, NotADirectoryError):  # gone since its parent was read
             return
         except OSError as error:
@@ -252,7 +252,7 @@ def look(folder: Path, root: Path) -> Look:
     return Look(base, tree, frozenset(links), refused)
 
 
-def _stamp(entry: os.DirEntry | Path) -> list[int] | bool:
+def stamp_of(entry: os.DirEntry | Path) -> list[int] | bool:
     try:
         stat = entry.stat()
     except FileNotFoundError:

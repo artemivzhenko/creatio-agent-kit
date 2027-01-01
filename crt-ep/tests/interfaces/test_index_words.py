@@ -66,8 +66,8 @@ def test_the_lines_of_a_package():
     for kind, expected in (("", [whole, view, rows]), ("error", [view, rows]), ("schema", [view]), ("object", [whole]), ("page", []), ("data", [])):
         assert package(entries, kind) == expected, kind
     entries = {ORDER: {"kind": "object", "caption": "", "summary": "", "deps_error": "KeyError: 'a'", "unread": ["a.cs"]}, BINDING: {"rows": 1, "unread": ["a.json", "b.json"]}}
-    assert package(entries, "error") == [f"  object    {'UsrOrder':<36} {'':<34} its references: KeyError: 'a'", f"  data      {'Data/UsrRows':<36} {'':<34} not read: a.json, b.json"]
-    assert package(entries) == [f"  object    {'UsrOrder':<36} {repr(''):<34} "]
+    assert package(entries, "error") == [f"  object    {'UsrOrder':<36} {'':<34} its references: KeyError: 'a'", f"  data      {'Data/UsrRows':<36} {'':<34} did not open or is another one now: a.json, b.json"]
+    assert package(entries) == package(entries, "object") == [f"  object    {'UsrOrder':<36} {repr(''):<34} ; not read whole"]
 
 
 def test_a_schema_and_a_script_of_one_name():

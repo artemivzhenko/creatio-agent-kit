@@ -14,7 +14,7 @@ from crt_ep.shared.text import is_text
 
 from . import scan
 from .files import decode_text, read_text
-from .look import Look, look
+from .look import Look, look, stamp_of
 
 
 class Workspace:
@@ -33,6 +33,9 @@ class Workspace:
 
     def look(self) -> Look:
         return look(self.folder, self.root)
+
+    def stamp(self, path: str) -> list[int] | bool | None:
+        return stamp_of(self.root / path)
 
     def text(self, package: str, path: str) -> Text:
         raw = (self.folder / package / path).read_bytes()
@@ -54,8 +57,8 @@ class Workspace:
             raise ValueError(f"{file.relative_to(self.root).as_posix()}: {type(error).__name__}: {error}") from error
         return said
 
-    def schemas(self, look: Look) -> tuple[dict[str, Identity], frozenset[str]]:
-        found, unread = {}, set()
+    def schemas(self, look: Look) -> tuple[dict[str, Identity], frozenset[str], frozenset[str]]:
+        found, unread, nobody = {}, set(), set()
         for folder in look.folders:
             for name in sorted(look.listed(look.path(folder, "Schemas"), "*"), key=lambda name: (scan.order(name), name)):
                 place = f"{folder}/Schemas/{name}"
@@ -66,10 +69,13 @@ class Workspace:
                         if is_text(f"{said.uid}{said.name}{said.manager}"):
                             found[place] = said
                     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):  # no JSON, or not the shape of a descriptor
-                        continue
+                        pass
                     except OSError:  # gone since the look, or closed to us
                         unread.add(path)
-        return found, frozenset(unread)
+                        continue
+                if place not in found and any(isinstance(look.stamp(f"{look.path(place)}/{file}"), list) for file in look.listed(look.path(place), "**/*")):
+                    nobody.add(path)
+        return found, frozenset(unread), frozenset(nobody)
 
     def without_descriptor(self, name: str) -> list[str]:
         folders = [self.folder / package / "Schemas" / name for package in self.packages]

@@ -149,7 +149,7 @@ def _with_rows(store: Store, states: list[State]) -> list[State]:
 
 
 def _around(parts: Parts, look: Look, unseen: Iterable[str]) -> Around:
-    schemas, unread = parts.files.schemas(look)
+    schemas, unread, _ = parts.files.schemas(look)
     reading = Reading(parts.files, look)
     found = symbols(reading, schemas)
     return Around(Now(look, schemas), parts.kinds.over(schemas), found,

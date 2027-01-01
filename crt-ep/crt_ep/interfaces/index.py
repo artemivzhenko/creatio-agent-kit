@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -19,13 +20,14 @@ from crt_ep.infrastructure.site.installation import Installation, platform_versi
 from crt_ep.infrastructure.site.site_pass import SiteBeyond
 from crt_ep.interfaces.text import DEFAULT_LIMIT, Call, Cut, default_call, render, uncut
 from crt_ep.interfaces.text import index as text
+from crt_ep.shared.errors import QueryError
 
 
-def index_workspace(path: Path | str, rebuild: bool = False, stats: bool = False, env: str | None = None, project: str | None = None, db: Path | None = None,
+def index_workspace(path: Path | str, rebuild: bool = False, stats: bool = False, env: str | None = None, project: str | None = None, store_folder: Path | None = None,
                     call: Call = default_call, cut: Cut = uncut) -> str:
     """Refresh every package under `path`; a line for each with what changed. `stats` adds the size of the store. `env`, a clio environment: then what the
-    site has beyond the workspace, read-only. `project`, a project.json: its platform version picks the stock objects. `db`: another file for the store."""
-    parts, settings = _parts(Path(path), db)
+    site has beyond the workspace, read-only. `project`, a project.json: its platform version picks the stock objects. `store_folder`: another folder for the store."""
+    parts, settings = _parts(Path(path), store_folder)
     version = platform_version(read_settings(Path(project)), Path(project).parent, _text) if project else ""
     installed = installation_of(settings, parts.files.root)
     try:
@@ -80,10 +82,14 @@ def refreshed(path: Path | str) -> Iterator[tuple[Parts, Refreshed, text.Places]
             done.store.close()
 
 
-def _parts(path: Path, db: Path | None = None) -> tuple[Parts, dict]:
+def _parts(path: Path, store_folder: Path | None = None) -> tuple[Parts, dict]:
     files = Workspace(path)
-    settings = usable_settings(files.root)
-    store = SqliteStore(db or files.root / INDEX_DIR / STORE_NAME, files.packages)
+    settings, own = usable_settings(files.root), files.root / INDEX_DIR
+    if store_folder:
+        root, left_out, given = (os.path.normcase(os.path.realpath(folder)) + os.sep for folder in (files.root, own, store_folder))
+        if given.startswith(root) and not given.startswith(left_out):
+            raise QueryError(f"{store_folder}: the store cannot lie in the workspace, for every call would change what the next one looks at; a folder outside, or {own}")
+    store = SqliteStore((store_folder or own) / STORE_NAME, files.packages)
     return Parts(files, CurrentKinds(files.root, files.folder), store, lambda: datetime.now().astimezone(), culture_of(settings)), settings
 
 

@@ -91,6 +91,10 @@ class WorkspaceFiles(Protocol):
         """At all of it, whatever was asked for. Nothing is read."""
         ...
 
+    def stamp(self, path: str) -> list[int] | bool | None:
+        """What a look would say of a file, asked now. A path is that of a look."""
+        ...
+
     def text(self, package: str, path: str) -> Text:
         """OSError when the file is gone or closed to us."""
         ...
@@ -99,9 +103,10 @@ class WorkspaceFiles(Protocol):
         """Its name, version and dependencies are texts. OSError when its descriptor does not open, ValueError when it is none; that one begins with its path."""
         ...
 
-    def schemas(self, look: Look) -> tuple[dict[str, Identity], frozenset[str]]:
+    def schemas(self, look: Look) -> tuple[dict[str, Identity], frozenset[str], frozenset[str]]:
         """`<folder>/Schemas/<name>` -> what its descriptor says, over all folders, in the order of the paths. One that is no JSON, or says no
-        name or no UId, is not here: nothing can refer to it, and its own item says so. And the paths of those that did not open."""
+        name or no UId, is not here: nothing can refer to it, and its own item says so. The paths of those that did not open. And of those that say nobody, a folder with files and no
+        descriptor among them."""
         ...
 
     def without_descriptor(self, name: str) -> list[str]:

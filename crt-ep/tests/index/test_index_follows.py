@@ -12,6 +12,7 @@ import io
 import itertools
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -39,6 +40,7 @@ from crt_ep.infrastructure.index.store import STORE_FORMAT, SqliteStore  # noqa:
 from crt_ep.infrastructure.legacy import kinds  # noqa: E402
 from crt_ep.interfaces import index as door  # noqa: E402
 from crt_ep.interfaces.text.index import ALONE, UNSEEN  # noqa: E402
+from crt_ep.shared.errors import QueryError  # noqa: E402
 
 _clock = itertools.count(1_900_000_000)
 READER = "class UsrReader { UsrNew n; }"
@@ -471,7 +473,7 @@ def test_a_file_that_is_there_only_during_the_call_is_no_row():
             path.unlink()
         W.delete_schema(other, "UsrNew")
         assert entry(ws, "Data/UsrRows")["rows"] == 2 and entry(ws, "Files/cs/UsrReader.cs")["refs"] == []
-        is_as_new(ws)
+        is_as_new(ws, calls=1)  # the reader of the object opened the strings that came, and the object says so
 
 
 def test_a_file_that_is_away_only_during_the_call_is_missed_once():
@@ -900,6 +902,23 @@ def standing_in(folder: Path) -> Iterator[None]:
         os.chdir(before)
 
 
+def test_a_store_in_what_is_looked_at_is_refused():
+    """It would be a change of the workspace at every call. Its own folder is left out of the look, and so is one outside."""
+    with two_packages() as (ws, base, _):
+        W.create_object(base, "UsrOrder", "Order")
+        flat = ws.parent / "flat"
+        shutil.copytree(ws / "packages", flat)
+        for asked, folder in ((ws, base / "Schemas/UsrOrder/UsrStore"), (ws, ws / "UsrStore"), (base, ws), (flat, flat / "UsrStore"), (ws, ws / "UsrStore/../packages/UsrStore")):
+            try:
+                door.index_workspace(asked, store_folder=folder)
+                raise AssertionError(folder)
+            except QueryError as error:
+                assert str(error) == f"{folder}: the store cannot lie in the workspace, for every call would change what the next one looks at; a folder outside, or {ws if asked != flat else flat}{os.sep}.creatio-index", error
+        assert not list(ws.parent.rglob("*.sqlite")) and not list(ws.parent.rglob("UsrStore"))
+        for folder in (ws / ".creatio-index", ws / ".creatio-index/UsrStore", ws.parent / "UsrStore", Path(f"{ws}Store")):
+            assert "+1 added" in door.index_workspace(ws, store_folder=folder) and "up to date" in door.index_workspace(ws, store_folder=folder), folder
+
+
 def test_a_package_is_the_same_one_however_its_path_is_typed():
     """Each from a new store: its name, and the folder it lies in, are those of the disk."""
     for at, typed in (("packages/UsrBase", "."), ("packages/UsrBase", "Schemas/.."), ("packages", "UsrBase"), ("packages/UsrNext", "../UsrBase"), ("", "packages/UsrBase/Schemas/.."), ("", "packages/UsrBase")):
@@ -1033,7 +1052,7 @@ def test_index_does_not_believe_a_head_that_could_not_be_taken_back():
 
 
 def test_the_site_is_not_compared_with_a_workspace_that_was_not_seen_whole():
-    """What an earlier pass saved stays. Closed for the whole call, for the look of the pass alone, or a descriptor that did not open."""
+    """What an earlier pass saved stays. Closed for the whole call, for the look of the pass alone, or a descriptor that did not open, or that opens and is none."""
     with two_packages() as (ws, base, other):
         W.create_object(other, "UsrFar", "Far")
         put(ws / "project.json", '{"prefixes": ["Usr"]}')
@@ -1052,7 +1071,32 @@ def test_the_site_is_not_compared_with_a_workspace_that_was_not_seen_whole():
                 with closing:
                     said = door.index_workspace(base, env="dev").splitlines()
                 assert said[-1] == f"site dev: not compared, for {what} could not be read: what the workspace has is not known", said
-                assert "UsrFar  " not in door.find_schema(base, "UsrFar") and "UsrGone  object  site: UsrNext (not in workspace)" in door.find_schema(base, "UsrGone"), what
+                assert "UsrFar  " not in door.find_schema(base, "UsrFar") and "UsrGone  object  site: UsrNext  (dev, " in door.find_schema(base, "UsrGone"), what
+            path = other / "Schemas/UsrFar/descriptor.json"
+            whole = W.read_text_raw(path)
+            for raw in ("{", "[]", "{}", '{"Descriptor": {}}', '{"Descriptor": ' + "[" * 200_000 + "]" * 200_000 + "}", ""):  # the last one: its files are there, and no descriptor
+                put(path, raw) if raw else path.unlink()
+                for asked in (ws, base):
+                    said = door.index_workspace(asked, env="dev").splitlines()
+                    assert said[-1] == "site dev: not compared, for packages/UsrNext/Schemas/UsrFar/descriptor.json could not be read: what the workspace has is not known", (raw[:20], said)
+                assert "UsrFar  object  site" not in door.find_schema(ws, "UsrFar"), raw[:20]
+            put(path, whole)
+            assert "1 schemas beyond the workspace" in door.index_workspace(ws, env="dev")
+
+
+def test_what_the_workspace_has_is_not_said_to_be_on_the_site_only():
+    """It came after the pass: the row of the site stays until the next one, and is no answer about a schema that is shown, readable or not."""
+    with two_packages() as (ws, base, other):
+        put(base / "Files/cs/UsrMade.cs", "class UsrMade { }")
+        call(ws)
+        store_ = SqliteStore(reach.store_path(ws), ())
+        store_.save_site("dev", "2026-12-30T00:00:00Z", [], [SiteSchema("USRFAR", "aa", "object", "UsrNext", None)])
+        assert door.find_schema(ws, "UsrFar").startswith("USRFAR  object  site: UsrNext (not in workspace)")
+        W.create_object(other, "UsrFar", "Far")
+        assert door.find_schema(ws, "UsrFar").startswith("UsrFar  object in UsrNext") and "not in workspace" not in door.find_schema(ws, "UsrFar")
+        assert door.find_schema(base, "UsrFar").splitlines() == [ALONE.format("UsrBase"), "USRFAR  object  site: UsrNext  (dev, 2026-12-30)"]  # it has not looked at the others
+        put(other / "Schemas/UsrFar/descriptor.json", "{")
+        assert "UsrFar  cannot read, in UsrNext" in door.find_schema(ws, "UsrFar") and "not in workspace" not in door.find_schema(ws, "UsrFar")
 
 
 def test_a_neighbour_that_was_never_seen_is_said_in_words_that_are_true():
@@ -1062,6 +1106,60 @@ def test_a_neighbour_that_was_never_seen_is_said_in_words_that_are_true():
         with shut(other):
             said = door.index_workspace(base).splitlines()
         assert UNSEEN.format("UsrNext", "UsrNext is closed") in said and "is missing or as an earlier call saw it" in UNSEEN and not any("last seen" in line for line in said), said
+
+
+def test_an_item_is_made_from_one_state_of_its_file():
+    """It is written between the two readings of one item, or after the look and before an item is only matched again: then it is not whole, and says so. The next call has it."""
+    with two_packages() as (ws, base, other):
+        W.create_object(base, "UsrOrder", "Order")
+        W.create_sql(other, "UsrScript", "select 1")
+        path = other / "SqlScripts/UsrScript/UsrScript.sql"
+
+        def edited(body):
+            return lambda: put(path, body)
+
+        for name, body, moment in (("built", 'select * from "UsrOrder"', lambda act: reach.patch_on_build_item("UsrScript", act)), ("built", "select 1", lambda act: reach.patch_on_build_item("UsrScript", act)),
+                                   ("matched", 'select * from "UsrOrder"', lambda act: before(coordinator, "matched_again", act, lambda files, around, node, entry: node.name == "UsrScript"))):
+            if name == "matched":
+                put(base / "Files/cs/UsrNew.cs", "class UsrNew { }")
+            else:
+                put(path, W.read_text_raw(path) + "\n")
+            with moment(edited(body)):
+                said = door.find_schema(ws, "UsrOrder")
+            assert "  used by: not found in what could be read" in said or "  used by: UsrScript (sql, UsrNext, metadata)" in said, (name, said)
+            assert "partial: 1 items not read whole (UsrNext/UsrScript)" in said and "nothing" not in said, (name, said)
+            assert head(ws, "UsrNext")["seen"] == "" and entry(ws, "UsrScript", "UsrNext")["unread"] == ["packages/UsrNext/SqlScripts/UsrScript/UsrScript.sql"]
+            said = door.find_schema(ws, "UsrOrder")
+            assert ("  used by: UsrScript (sql, UsrNext, metadata)" if "UsrOrder" in body else "  used by: nothing in the workspace") in said and "partial" not in said, (name, said)
+            is_as_new(ws)
+
+
+def test_a_file_that_comes_while_its_item_is_made_is_said():
+    """The look did not have it: no reference by name, and an edge out of it."""
+    with two_packages() as (ws, base, other):
+        W.create_object(base, "UsrOrder", "Order")
+        W.create_sql(other, "UsrScript", "select 1")
+        path = other / "SqlScripts/UsrScript/UsrScript.sql"
+        path.unlink()
+        with reach.patch_on_build_item("UsrScript", lambda: put(path, 'select * from "UsrOrder"')):
+            said = door.find_schema(ws, "UsrOrder")
+        assert "  dependents: sql UsrScript, UsrNext (table)" in said and "  used by: not found in what could be read" in said and "partial: 1 items not read whole (UsrNext/UsrScript)" in said, said
+        said = door.find_schema(ws, "UsrOrder")
+        assert "  used by: UsrScript (sql, UsrNext, metadata)" in said and "partial" not in said, said
+        is_as_new(ws)
+
+
+def test_an_item_made_from_a_later_state_of_its_base_says_so():
+    """The base changes after the look and before its child is made: new facts beside the old stamp."""
+    with two_packages() as (ws, base, other):
+        W.create_object(other, "UsrParent", "Parent", columns=[("UsrCode", W.SHORT_TEXT_UID)])
+        W.create_object(base, "UsrChild", "Child", parent_name="UsrParent", parent_uid=W.uid("schema:UsrNext:UsrParent"))
+        path = other / "Schemas/UsrParent/metadata.json"
+        with reach.patch_on_build_item("UsrChild", lambda: put(path, W.read_text_raw(path).split("+ MetaData.Schema.D2")[0])):
+            said = door.package_lines(ws)
+        assert re.search(r"  UsrChild .* 6 columns .*; not read whole$", said, re.M), said
+        assert "not read whole" not in door.package_lines(ws)
+        is_as_new(ws)
 
 
 def test_an_item_made_from_a_file_of_a_closed_package_is_made_again():

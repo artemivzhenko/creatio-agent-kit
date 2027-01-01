@@ -84,8 +84,8 @@ def _on_site(parts: Parts, store: PassStore, site: Site, done: Refreshed, prefix
     """Every object of the index with the columns the workspace gives it, every schema name with its base UId."""
     at = parts.now().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     look, states = parts.files.look(), done.states
-    table, unread = parts.files.schemas(look)
-    if lost := sorted({*done.unseen, *look.unseen, *done.unread, *unread}):  # what is there and was not seen would be said to be on the site only, and saved
+    table, unread, nobody = parts.files.schemas(look)
+    if lost := sorted({*done.unseen, *look.unseen, *done.unread, *unread, *nobody}):  # what is there and was not seen would be said to be on the site only, and saved
         raise ValueError(f"not compared, for {', '.join(lost[:3])} could not be read: what the workspace has is not known")
     schemas, readers = list(table.values()), parts.kinds.over(table)
     # A layer that spells the name otherwise is the same object: the site knows it as the one that brings it does, else as the first layer.

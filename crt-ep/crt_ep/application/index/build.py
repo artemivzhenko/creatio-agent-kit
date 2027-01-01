@@ -43,6 +43,7 @@ def matched_again(files: WorkspaceFiles, around: Around, node: NodeId, entry: En
     reading = Reading(files, around.now.look)
     texts = _texts(reading, node, filter(_SEARCHED.fullmatch, entry["files"]))
     reasons = _mentioned(texts, around, node.name, entry.get("deps") or ())
+    reading.hold(node.package, texts)
     return _lacking({**entry, "refs": list(reasons), "reasons": reasons, "made_from": with_unread(entry["made_from"], reading)}, [], reading)
 
 
@@ -50,6 +51,7 @@ def build(files: WorkspaceFiles, around: Around, node: NodeId, culture: str, pla
     """An item that cannot be read is an entry with its error; it never stops the build. `made_from` says what it was made from."""
     reading, inputs = Reading(files, around.now.look), []
     entry = (_binding if node.collection == "Data" else _schema)(reading, around, node, culture, platform, inputs)
+    reading.hold(node.package, entry["files"], inputs)
     entry["made_from"] = made_from(node, entry["files"], inputs, reading)
     if why := _no_text(entry):
         empty = {} if node.collection == "Data" else {"kind": entry["kind"], "caption": "", "summary": "", "parent": None}
