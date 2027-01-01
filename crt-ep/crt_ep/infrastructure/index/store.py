@@ -322,14 +322,17 @@ class SqliteStore:
         def given(sql: str) -> list[tuple]:
             return [row for row in self._ranked(sql) if row[0] in heads]
 
-        items = given(f"select {NODE}, n.kind, coalesce(json_extract(n.entry, '$.identity[0]'), ''), coalesce(json_extract(n.entry, '$.identity[1]'), ''), json_extract(n.entry, '$.layer'), case when json_extract(n.entry, '$.error') is not null then '{ALL}' "
+        items = given(f"select {NODE}, n.kind, coalesce(json_extract(n.entry, '$.identity[0]'), ''), coalesce(json_extract(n.entry, '$.identity[1]'), ''), json_extract(n.entry, '$.traits'), json_extract(n.entry, '$.lookups'), json_extract(n.entry, '$.defaults'), json_extract(n.entry, '$.layer'), case when json_extract(n.entry, '$.error') is not null then '{ALL}' "
                              f"when coalesce(json_extract(n.entry, '$.deps_error'), json_extract(n.entry, '$.unread')) is not null then '{REFERENCES}' else '' end "
                              "from nodes n where n.{pkgs} order by n.kind = 'data', n.name, n.collection")
         edges = given(f"select {NODE}, n.kind, e.to_kind, e.to_name, e.to_uid, e.via, e.ref, e.detail from edges e join nodes n on {ITEM.format('e')} where e.{{pkgs}} {EDGES_IN_ORDER}")
         mentions = given("select r.package, r.collection, r.node, r.to_name, r.reason from refs r where r.{pkgs} order by r.collection = 'Data', r.node, r.collection, r.to_name")
+        named, brought = {record for *_, defaults, _, _ in items for _, record in json.loads(defaults or "[]")}, {}
+        for *place, record in self._ask(f"select {NODE}, r.value from nodes n, json_each(n.entry, '$.records') r where n.{{pkgs}} and n.kind = 'data' and r.value in (select value from json_each(:named))", named=json.dumps(sorted(named))):
+            brought.setdefault(tuple(place), []).append(record)
         node = lru_cache(maxsize=None)(node_of)  # an item stands in many rows; it is made once for this answer
         return Inventory({folder: Package.of(head["uid"], head["package"], head["version"], map(Reference, head["depends_on_uids"], head["depends_on"])) for folder, head in heads.items()},
-                         [ItemFact(node(*place), kind, uid, name, Layer(node(*place), *json.loads(layer)) if layer else None, missing) for *place, kind, uid, name, layer, missing in items],
+                         [ItemFact(node(*place), kind, uid, name, tuple(json.loads(traits)) if traits else (), *(tuple(map(tuple, json.loads(said))) if said else () for said in (lookups, defaults)), tuple(sorted(brought.get(tuple(place), ()))), Layer(node(*place), *json.loads(layer)) if layer else None, missing) for *place, kind, uid, name, traits, lookups, defaults, layer, missing in items],
                          [_dependent(row, node) for row in edges], [Mention(node(*place), name, reason) for *place, name, reason in mentions], tuple(folder for folder in self.rank if folder not in heads))
 
     # ---------- the command `index` ----------

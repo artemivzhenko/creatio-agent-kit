@@ -10,7 +10,9 @@ from dataclasses import dataclass
 from crt_ep.application.ports.files import Look, Stats, Text, WorkspaceFiles
 from crt_ep.application.ports.kinds import Inputs, Readers
 from crt_ep.application.ports.store import Entry, Resources
-from crt_ep.domain.schema.identity import NodeId
+from crt_ep.domain.object.traits import traits_of as of_object
+from crt_ep.domain.process.traits import traits_of as of_process
+from crt_ep.domain.schema.identity import NodeId, is_uid
 from crt_ep.domain.schema.layers import layer_of
 from crt_ep.domain.schema.references import UNCONFIRMED_EDGE_VIAS, SchemaEdge
 from crt_ep.shared.text import digest, is_text
@@ -169,11 +171,20 @@ def _schema(reading: Reading, around: Around, node: NodeId, culture: str, platfo
             if not item.uid or not item.name:  # and these to be found: `WorkspaceFiles.schemas` leaves it out
                 raise ValueError(f"descriptor.json: missing {'Name' if item.uid else 'UId'}")
         entry["uid"] = item.uid
+        entry |= _traits(node, entry, searched)
         if strings is not None:
             entry["resources"] = _resources([(name, _readable(texts.get(path) or reading.text(node.package, path))) for name, path in strings])
     except (ValueError, OSError) as error:
         entry["error"] = _said(error)
     return _refuse(entry, stats, texts)
+
+
+def _traits(node: NodeId, entry: Entry, texts: dict[str, Text]) -> Entry:
+    """What decides to which package it belongs, or a part of it, beside its kind."""
+    wanted = f"schemas/{node.name}/metadata.json".lower()
+    metadata = next((text.text for path, text in texts.items() if path.lower() == wanted), "") if entry["kind"] in ("object", "process") else ""
+    traits, lookups, defaults = of_object(metadata) if entry["kind"] == "object" else (of_process(metadata), [], [])
+    return {name: said for name, said in (("traits", traits), ("lookups", [list(one) for one in lookups]), ("defaults", [list(one) for one in defaults])) if said}
 
 
 def _resources(strings: list[tuple[str, str]]) -> Resources:
@@ -260,13 +271,15 @@ def _rows(reading: Reading, readers: Readers, node: NodeId, culture: str, platfo
                     localized.setdefault(own, data[key_name])
                     if path.endswith(f"/data.{culture}.json"):
                         captions[own] = data.get("Name", data[key_name])
-    rows, keys = 0, []
+    rows, keys, records = 0, [], []
     for path in with_rows:
         data_rows = _json(reading, node, path).get("PackageData") or []
         rows += len(data_rows)
         for row in data_rows:
             data = values(row)
             own, value = key_in(data), data.get(key_name)
+            if is_uid(data.get("Id")):
+                records.append(data["Id"].lower())
             if value is None and own is not None:
                 value = localized.get(own)
             if value is not None and len(keys) < MOST_KEYS:
@@ -276,7 +289,7 @@ def _rows(reading: Reading, readers: Readers, node: NodeId, culture: str, platfo
         (target, uid), asked = readers.object_named(schema, platform)
         inputs.append(asked)
         deps = [SchemaEdge("object", target, uid, "binds", "name", tuple(c["ColumnName"] for c in columns)).as_dict()]
-    return {"schema": schema, "columns": [c["ColumnName"] for c in columns], "rows": rows, "keys": keys, "deps": deps}
+    return {"schema": schema, "columns": [c["ColumnName"] for c in columns], "rows": rows, "keys": keys, "deps": deps} | ({"records": records} if records else {})
 
 
 def _said(error: Exception) -> str:

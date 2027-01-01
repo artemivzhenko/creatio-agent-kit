@@ -489,7 +489,8 @@ def _initial_installation_binding(rule: dict, cfg: Config, facts: _Facts) -> lis
 
 
 PAGE_BINDINGS = {"SysModule", "SysModuleEdit", "SysModuleEntity", "SysModuleInWorkplace", "SysWorkplace", "SysDetail",
-                 "SysDcmSettings", "SysDcmSchemaInSettings"}  # S53: a page's (section's, case's) bindings go with it, level 4
+                 "SysDcmSettings", "SysDcmSchemaInSettings", "VwProcessLibInFolder", "ProcessInModules", "SysSchemaAdminUnitRight",
+                 "SysProcessSchemaOperationRight", "Desktop"}  # S53: a page's (section's, case's, process's) bindings go with it, level 4
 KIND_LEVELS = {"object": {1, 4}, "sql": {2}, "data": {2}, "page-binding": {4}, "process": {4, 5}, "process-script": {3, 5},
                "source": {3}, "csharp": {3}, "user-task": {3}, "client": {3}, "classic": {3, 4}, "page": {4}, "related-page": {4},
                "rules": {4}, "dcm": {4}, "service": {4}}  # S53's classifier; an `addon:*` is 4, a kind not listed is not judged

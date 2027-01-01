@@ -486,6 +486,22 @@ def test_rules_pack_siblings_prefix_sql_bindings_kinds_per_level():
             assert "rule p: prefix needs 'prefix'" in str(e), e
 
 
+def test_a_binding_that_registers_a_page_or_a_process_belongs_to_level_4():
+    from creatio_schemas import DataBinding
+    objects = ("SysModule", "VwProcessLibInFolder", "ProcessInModules", "SysSchemaAdminUnitRight", "SysProcessSchemaOperationRight", "Desktop", "SysImage")
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = pack_workspace(Path(tmp))
+        for name in objects:
+            DataBinding.create(ws / "UsrSib", f"UsrOf{name}", "UsrOrderStatus", ["Id"], [])
+            desc = ws / "UsrSib" / "Data" / f"UsrOf{name}" / "descriptor.json"
+            desc.write_bytes(desc.read_bytes().replace(b'"UsrOrderStatus"', f'"{name}"'.encode()))
+        above = Config(dict(PACK, rules=[PACK["rules"][4]]))
+        below = Config(dict(PACK, levels=[{"level": 1, "package": "UsrModel"}, {"level": 2, "packages": ["UsrSib"]}], rules=[PACK["rules"][4]]))
+        for config, wrong in ((above, {"SysImage"}), (below, set(objects) - {"SysImage"})):
+            text, _ = arch_check(ws, config)
+            assert {name for name in objects if f"rule kinds: UsrSib/UsrOf{name} -> " in text} == wrong, text
+
+
 def test_prefix_checks_a_binding_only_when_its_object_carries_the_prefix():
     from creatio_schemas import DataBinding
     with tempfile.TemporaryDirectory() as tmp:

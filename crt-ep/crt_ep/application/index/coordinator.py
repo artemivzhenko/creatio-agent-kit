@@ -51,11 +51,19 @@ class Refreshed:
     stale: str = ""  # why the store could not take them
     unseen: dict[str, str] = field(default_factory=dict)  # package -> why it is as it was last seen
     unread: tuple[str, ...] = ()  # files that did not open for the schemas or the names: what they declare is missing in every package
+    looked: str = ""  # the digest of the look this call began with
+    open: frozenset[str] = frozenset()  # packages this call could not bring in line
+    held: str = ""  # and of the one the packages were held against: another one when some of them are remembered
 
     @property
     def is_incomplete(self) -> bool:
         """This call did not see all there is."""
         return bool(self.unseen or self.unread)
+
+    def is_of(self, now: str) -> bool:
+        """Whether a look taken after the rows were read shows the workspace they were made from: its digest, and that of every head the rows were read with, for another process may have saved meanwhile.
+        A head without a digest is one of those only where this call left it so itself (`open`): some file did not open for it, and the answer says so."""
+        return now == self.looked and all(state.package in self.unseen or state.head.get("seen") in (self.held, "" if state.package in self.open else self.held) for state in self.states)
 
 
 class _Closed(Exception):
@@ -73,9 +81,9 @@ def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None,
     def is_good(head: Head) -> bool:
         return not rebuild and bool(head.get("seen")) and not must_rebuild(head, registry, platform) and head["culture"] == primary_culture(head["cultures"], parts.culture)
 
-    work, unread, other = _work(parts, states, is_good), (), None
-    if work:
-        look, closed = work
+    first, look, closed = _work(parts, states, is_good)
+    unread, other = (), None
+    if closed is not None:
         unseen = dict(closed)
         around, stand = _around(parts, look, closed), {}
         unread = tuple(sorted(path for path in around.unread if not any(f"{path}/".startswith(f"{look.path(package)}/") for package in unseen)))
@@ -100,6 +108,7 @@ def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None,
                 unseen[state.package] = error.__cause__
         if stand:
             store.confirm(stand)
+    looked = first.digest, _open(states), look.digest
     _forget_gone(files, store)
     own_errors = [error for package, error in unseen.items() if package in files.packages]  # another package is only said: no row of it is asked for
     if own_errors and spare is None:
@@ -108,14 +117,18 @@ def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None,
         states = _with_rows(store, states)
     said = {package: _said(error) for package, error in unseen.items()}
     if not stale and not own_errors:
-        return Refreshed(states, store, unseen=said, unread=unread)
+        return Refreshed(states, store, "", said, unread, *looked)
     other = other or spare()
     try:
         for state in filter(_is_known, states):
             other.save(state.package, state.head | {"unseen": said.get(state.package, "")}, state.entries)
     finally:
         store.close()
-    return Refreshed(states, other, stale, said, unread)
+    return Refreshed(states, other, stale, said, unread, *looked)
+
+
+def _open(states: Iterable[State]) -> frozenset[str]:
+    return frozenset(state.package for state in states if not state.head.get("seen"))
 
 
 def _is_known(state: State) -> bool:
@@ -127,12 +140,12 @@ def _said(error: Exception) -> str:
     return str(error) or type(error).__name__
 
 
-def _work(parts: Parts, states: list[State], is_good: Callable[[Head], bool]) -> tuple[Look, Mapping[str, OSError]] | None:
-    """What the packages are held against, and those that cannot be looked at: they are in it as they were last seen, or their names would be gone. None: all is in line."""
+def _work(parts: Parts, states: list[State], is_good: Callable[[Head], bool]) -> tuple[Look, Look, Mapping[str, OSError] | None]:
+    """The look, what the packages are held against, and those that cannot be looked at: they are in the second one as they were last seen, or their names would be gone. None: all is in line."""
     store, look = parts.store, parts.files.look()  # at the whole workspace, also for one package: what its items were made from can lie in any other
     if look.unseen:
-        return look.remembering({package: store.files(package) if store.head(package) else {} for package in look.unseen}), look.unseen
-    return None if all(is_good(state.head) and state.head["seen"] == look.digest for state in states) else (look, {})
+        return look, look.remembering({package: store.files(package) if store.head(package) else {} for package in look.unseen}), look.unseen
+    return look, look, None if all(is_good(state.head) and state.head["seen"] == look.digest for state in states) else {}
 
 
 def _forget_gone(files: WorkspaceFiles, store: Store) -> None:

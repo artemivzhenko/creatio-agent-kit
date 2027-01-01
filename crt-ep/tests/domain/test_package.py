@@ -1,4 +1,4 @@
-from crt_ep.domain.package.dependencies import Dependency, dependencies, find_cycles, reach
+from crt_ep.domain.package.dependencies import Dependency, dependencies, direct, find_cycles, reach
 from crt_ep.domain.package.model import Package
 from crt_ep.domain.schema.identity import Reference
 
@@ -45,6 +45,11 @@ def test_what_a_package_reaches():
     packages = {"a": package("UsrA"), "b": package("UsrB", "UsrA", "UsrFar"), "c": package("UsrC", "UsrB"), "d": package("UsrD", "UsrE"), "e": package("UsrE", "UsrD", "UsrC")}
     packages["a"].descriptor["Name"] = "UsrNew"  # UsrB knows its old name, and its UId
     assert reach(packages) == {"a": set(), "b": {"a"}, "c": {"a", "b"}, "d": {*"abcde"}, "e": {*"abcde"}} and reach({}) == {}
+
+
+def test_what_a_package_names():
+    packages = {"a": package("UsrA", "UsrFar"), "b": package("UsrB", "UsrA", "UsrFar", "UsrB"), "c": Package({"Name": "UsrC", "DependsOn": [{"Name": "UsrA"}, {"Name": "UsrNone"}]})}
+    assert direct(packages) == {"a": (set(), [Reference("UID-UsrFar", "UsrFar")]), "b": ({"a", "b"}, [Reference("UID-UsrFar", "UsrFar")]), "c": ({"a"}, [Reference("", "UsrNone")])} and direct({}) == {}
 
 
 def test_a_package_without_a_uid_is_nobody():

@@ -205,7 +205,7 @@ def test_the_entry_of_a_schema():
     readers = Readers(Item("object", "Order", "2 columns", "BaseEntity", "EntitySchemaManager", "u1", (SchemaEdge("object", "UsrStatus", "u2", "lookup"),), {"columns": {"UsrA": "A"}}, name="UsrOrder"))
     entry = built(ORDER, files, readers, {"usrstatus": "UsrStatus", "usrnote": "UsrNote"})
     assert entry == {"kind": "object", "caption": "Order", "summary": "2 columns", "parent": "BaseEntity", "files": {path: [1, 1] for path in files.texts}, "refs": ["UsrStatus"],
-                     "reasons": {"UsrStatus": "metadata"}, "deps": [{"kind": "object", "name": "UsrStatus", "via": "lookup", "ref": "uid", "uid": "u2"}], "columns": {"UsrA": "A"},
+                     "reasons": {"UsrStatus": "metadata"}, "deps": [{"kind": "object", "name": "UsrStatus", "via": "lookup", "ref": "uid", "uid": "u2"}], "columns": {"UsrA": "A"}, "traits": ["unclear"],  # the text is no metadata
                      "manager": "EntitySchemaManager", "uid": "u1", "resources": {"cultures": ["en-US", "uk-UA"], "keys": 2, "missing": {"uk-UA": 1}}}
     assert readers.asked == [(ORDER, tuple(files.texts), "en-US", "8.3.2")]
     entry |= {"made_from": {"owned": ["UsrOrder.Entity"]}}

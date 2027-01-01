@@ -455,14 +455,14 @@ def test_the_facts():
 
 
 def test_everything_in_one_question():
-    """The packages, every item with its layer and what is missing of it, every edge and every mention: four statements, however many there are, and of one state."""
+    """The packages, every item with its layer and what is missing of it, every edge and every mention: five statements, however many there are, and of one state."""
     head = HEAD | {"uid": "p1", "depends_on_uids": ["p0"]}
     reasons = {"UsrStatus": "metadata", "UsrSure": "uid", "UsrPerhaps": "literal"}
-    own = ENTRIES[ORDER] | {"identity": ["u1", "UsrItem"], "layer": ["u1", "EntitySchemaManager", None], "refs": list(reasons), "reasons": reasons}
+    own = ENTRIES[ORDER] | {"identity": ["u1", "UsrItem"], "layer": ["u1", "EntitySchemaManager", None], "refs": list(reasons), "reasons": reasons, "traits": ["columns", "default"], "lookups": [["UsrState", "u5"]], "defaults": [["u5", "r2"], ["", "r9"]]}
     over = {**SQL, "kind": "object", "identity": ["u2", "UsrOrder"], "layer": ["u2", "EntitySchemaManager", "u1"], "deps_error": "x", "refs": ["UsrStatus"], "reasons": {"UsrStatus": "uid"}}
     far = NodeId("UsrFar", "Schemas", "UsrOrder")
     with tempfile.TemporaryDirectory() as temp:
-        path, counts = stored(temp, head, ENTRIES | {ORDER: own, SCRIPT: SQL | {"identity": ["u3", "UsrOrder"], "unread": ["a.sql"]}}), []
+        path, counts = stored(temp, head, ENTRIES | {ORDER: own, STATES: ENTRIES[STATES] | {"records": ["r1", "r2"]}, SCRIPT: SQL | {"identity": ["u3", "UsrOrder"], "unread": ["a.sql"]}}), []
         with opened(path) as made:
             made.save("UsrFar", HEAD | {"package": "UsrOther", "uid": "", "depends_on_uids": [""]}, {far: over})
             made.save("UsrHidden", HEAD | {"uid": "p9", "depends_on_uids": [""]}, {NodeId("UsrHidden", "Schemas", "UsrX"): own})
@@ -480,11 +480,11 @@ def test_everything_in_one_question():
                         assert found.inventory() == said
             if not number:
                 first = said
-        assert [sum(statement.startswith("select") for statement in one) for one in counts] == [8, 4]
+        assert [sum(statement.startswith("select") for statement in one) for one in counts] == [10, 5]
         assert {folder: (package.uid, package.name, package.version, package.depends_on) for folder, package in first.packages.items()} == {
             "UsrPkg": ("p1", "UsrPkg", "1.0", (Reference("p0", "UsrBase"),)), "UsrFar": ("", "UsrOther", "1.0", (Reference("", "UsrBase"),))}
-        assert first.items == [ItemFact(BROKEN, "?", "", "", None, ALL), ItemFact(ORDER, "object", "u1", "UsrItem", Layer(ORDER, "u1", "EntitySchemaManager", None), ""), ItemFact(SCRIPT, "sql", "u3", "UsrOrder", None, REFERENCES), ItemFact(STATES, "data", "", "", None, ""),
-                               ItemFact(far, "object", "u2", "UsrOrder", Layer(far, "u2", "EntitySchemaManager", "u1"), REFERENCES)]
+        assert first.items == [ItemFact(BROKEN, "?", "", "", (), (), (), (), None, ALL), ItemFact(ORDER, "object", "u1", "UsrItem", ("columns", "default"), (("UsrState", "u5"),), (("u5", "r2"), ("", "r9")), (), Layer(ORDER, "u1", "EntitySchemaManager", None), ""), ItemFact(SCRIPT, "sql", "u3", "UsrOrder", (), (), (), (), None, REFERENCES), ItemFact(STATES, "data", "", "", (), (), (), ("r2",), None, ""),  # of the records it brings that one somebody names
+                               ItemFact(far, "object", "u2", "UsrOrder", (), (), (), (), Layer(far, "u2", "EntitySchemaManager", "u1"), REFERENCES)]
         lookup, table = SchemaEdge("object", "UsrStatus", "u2", "lookup", "uid", ("UsrState",)), SchemaEdge("object", "UsrStatus", "u2", "table", "text")
         assert first.edges == [Dependent(ORDER, "object", lookup), Dependent(SCRIPT, "sql", table), Dependent(far, "object", table)]
         assert first.mentions == [Mention(ORDER, "UsrPerhaps", "literal"), Mention(ORDER, "UsrStatus", "metadata"), Mention(ORDER, "UsrSure", "uid"), Mention(SCRIPT, "UsrStatus", "text"), Mention(STATES, "UsrStatus", "metadata"), Mention(far, "UsrStatus", "uid")] and first.withheld == ()

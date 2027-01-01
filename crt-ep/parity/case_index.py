@@ -325,6 +325,7 @@ def tables(tree, names=TABLES) -> list[dict]:
                 entry = json.loads(row["entry"])
                 assert {path.split("/")[0] for path in entry["files"]} - {"Resources"} == {row["collection"]}, row
                 reasons, layer, identity = entry.pop("reasons"), entry.pop("layer", None), entry.pop("identity", None)
+                assert entry.pop("traits", ["x"]) and entry.pop("records", ["x"]) and entry.pop("defaults", ["x"]) and entry.pop("lookups", ["x"]), row  # never there when they say nothing
                 assert not layer or row["collection"] == "Schemas" and len(layer) == 3 and layer[0] == identity[0], row
                 assert not identity or row["collection"] in ("Schemas", "SqlScripts") and entry.get("uid", identity[0]) in (identity[0], None), row
                 assert list(reasons) == entry["refs"] and set(reasons.values()) <= REASONS, (row, reasons)

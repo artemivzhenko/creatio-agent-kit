@@ -45,6 +45,10 @@ class Entry(TypedDict, total=False):
     uid: str | None
     identity: list[str]  # of a schema and a script: its UId in lower case ("": none) and its name, as its descriptor says them
     layer: list[str | None]  # of a schema: the fields of `Layer` behind its node
+    traits: list[str]  # of an object and a process: the words of their `traits.py`
+    lookups: list[list[str]]  # of an object: [a column, by its name or its UId; the UId of the object it looks up]
+    defaults: list[list[str]]  # of an object, UIds: [the object a column looks up, or ""; the record it has as a default]
+    records: list[str]  # of a binding, the UIds of those it brings
     resources: Resources
     error: str
     made_from: MadeFrom  # it has a column of its own and is no part of an answer
@@ -169,6 +173,10 @@ class ItemFact(NamedTuple):
     kind: str
     uid: str  # of a schema and a script, in lower case: what an edge names. "": it does not say, or nobody knows in this call
     name: str  # of the same, as the descriptor says it: what a schema is mentioned by. A script and a C# file are mentioned by the name of the node
+    traits: tuple[str, ...]
+    lookups: tuple[tuple[str, str], ...]  # of an object
+    defaults: tuple[tuple[str, str], ...]
+    records: tuple[str, ...]  # of a binding, those somebody has as a default
     layer: Layer | None  # of a schema; None when it does not say whose it is or nobody knows in this call, and for every other item
     missing: str  # "", or one of the two above
 

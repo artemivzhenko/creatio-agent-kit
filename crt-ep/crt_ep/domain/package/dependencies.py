@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from crt_ep.domain.schema.identity import Reference
 from crt_ep.shared.graphs import Edge, reachable, witnesses
 
 from .model import Package
@@ -58,6 +59,20 @@ def find_cycles(packages: Iterable[Package]) -> list[list[Edge]]:
     """Return one dependency path per cyclic group of packages."""
     graph = dependencies(packages)
     return witnesses(graph.nodes, graph.edges)
+
+
+def direct(packages: Mapping[str, Package]) -> dict[str, tuple[set[str], list[Reference]]]:
+    """{key: (the keys of those of these packages it names, what it names beside them)}."""
+    graph = dependencies(packages.values())
+    keys = dict(zip(graph.nodes, packages))
+    found: dict[str, tuple[set[str], list[Reference]]] = {key: (set(), []) for key in packages}
+    for source, target, _ in graph.edges:
+        found[keys[source]][0].add(keys[target])
+    named = {source: package.depends_on for source, package in graph.nodes.items()}
+    for source, entry in graph.entries:
+        if entry.resolution == "outside":
+            found[keys[source]][1].append(named[source][entry.index])
+    return found
 
 
 def reach(packages: Mapping[str, Package]) -> dict[str, set[str]]:

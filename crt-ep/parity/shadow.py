@@ -129,7 +129,7 @@ def rows_of(db: Path) -> dict[str, Counter]:
                     assert row.pop("reason") in REASONS, row
                 if table == "nodes" and "entry" in row:
                     entry = json.loads(row["entry"])
-                    if [entry.pop(mine) for mine in ("identity", "layer") if mine in entry]:
+                    if [entry.pop(mine) for mine in ("identity", "layer", "traits", "records", "lookups", "defaults") if mine in entry]:
                         row["entry"] = json.dumps(entry, ensure_ascii=False)
                     if "reasons" in entry:
                         reasons = entry.pop("reasons")

@@ -32,7 +32,7 @@ import reach  # noqa: E402
 import test_index_oracle as O  # noqa: E402
 import workspace as W  # noqa: E402
 
-EXPECTED_FORMAT = 17
+EXPECTED_FORMAT = 18
 # Of the sources under that number. When they are newer than it, the reason why it stays goes here.
 EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
     "extractors": {
@@ -82,10 +82,10 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/text.py": "c10973f16ab812d0d6d95c4a2fbcf3e30476e4a7bc292082cc5bf875d46c872c",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/usertask/__init__.py": "77899771a33400d360c11765950b9484b59fabb528a80fc9e67dcc3d5c2d77cd",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/usertask/schema.py": "71d6640135d9d6ce845b86d02f548fee28af3699ee8624097960a9f1e1a1047f",
-        "crt-ep/crt_ep/application/index/build.py": "770d5c8f2e17d1c5c04bafe9ac477bf10cc829c01c77467ba9c21877687b4e28",
+        "crt-ep/crt_ep/application/index/build.py": "8d77ee705fa2af0ab22cde622d342e444a084d68e1817e30d09c6aa670a28db1",
         "crt-ep/crt_ep/application/ports/files.py": "e50ca63726e5777b3d7a71d3c66c040a293813e0037a17f78dd32d53f37abb9b",
         "crt-ep/crt_ep/application/ports/kinds.py": "2b1ae676ce65017fd14b542010ddc548794d57a67bba919784f3ff2db2269742",
-        "crt-ep/crt_ep/application/ports/store.py": "a3ac5453ad67bb6cb38ec0f24ade6ae37aa12396d22d92a1b79e6692e4a3ccbb",
+        "crt-ep/crt_ep/application/ports/store.py": "b2335d93891c0ad62cb138a742eae4b57ada505b2151085e0ff376e7c8996e0c",
         "crt-ep/crt_ep/domain/csharp/outline.py": "84ac90363e84c6403a6f0771d3d1ff1fccd1aaacd74bef2d879d8f4c0f8d195d",
         "crt-ep/crt_ep/domain/csharp/type_places.py": "8ead7a9202f5e4ba31eeb79cbf3bc6890d1e3e98cd76f56d45fec47aa7aec202",
         "crt-ep/crt_ep/domain/schema/references.py": "c8ae1e6c88cf602d5ac48477de93e8ad80b463ab811f488ce61577f6334c49ac",
@@ -99,11 +99,13 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/entity/hierarchy.py": "72851a286215ca36b092502d16addb68a2e7646c64a45d2ee7fdefe014109239",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/entity/schema.py": "b62711799446cb5ca12f65241d23fe716131c22fec7b252f225422363c490acf",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/workspace.py": "2ee9a725daa5c13ea48fd00110d71aec28cf99d9f93c180c8af8f50418b95b80",
-        "crt-ep/crt_ep/application/index/coordinator.py": "a2f88faa10608971e44f4906a2bec3e1503ac1fbb26bccdaf00ced0536fb0785",
+        "crt-ep/crt_ep/application/index/coordinator.py": "599a1b567fd74f32de45cbae16887358304b7a2318e0f730bb1ecff5c31c33c7",
         "crt-ep/crt_ep/application/index/inputs.py": "6cd224fc971dba3bdcc0d06f37bd4eaec14ce66eb30e640d69be6f4323326748",
         "crt-ep/crt_ep/application/index/plan.py": "7f07029afd68a2e0041a5364312334d5212bdbf826fbf55cc75422173353cda3",
         "crt-ep/crt_ep/application/index/symbols.py": "676ac61389ce6826cfea19c129a437a4475999bfdcbee5e79f5916e8c44b67d6",
+        "crt-ep/crt_ep/domain/object/traits.py": "048ed8a7eca705ca93ab4a7114d21d97b1ea5bae55c073c078bfc126fe69d1b1",
         "crt-ep/crt_ep/domain/package/model.py": "01ca4e664f8cd39c2f5935a3c1c7ac993449f49ff4249b42a5d7a8b99832c7ff",
+        "crt-ep/crt_ep/domain/process/traits.py": "4c838dc1b964d0d3ec97f10fe362692d5e6d1b6702f6dcfbfa4bb1617d552dc2",
         "crt-ep/crt_ep/domain/schema/identity.py": "05e6d12925f5bf2244083015afb5c1fb16c99bb9e6d8acfefb0098df49178778",
         "crt-ep/crt_ep/domain/schema/layers.py": "0018bb406c68c4ca68632b889b648ed0a68558e79a2d64b70255342fce44b0a5",
         "crt-ep/crt_ep/domain/schema/model.py": "5b2220be181960c0c247a7019189cb73ef230195e81f46a095154eae6c7957b8",
@@ -114,8 +116,8 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "crt-ep/crt_ep/infrastructure/files/scan.py": "b77219e97ba4f3d0e381f52dd1c8f255bcf1bd3bf6bca1f2db8e544b50911250",
         "crt-ep/crt_ep/infrastructure/files/store.py": "d4a4dcab11e6066ffaf216d8f8692e71ad5065c345ed9308f746c2a124c58eae",
         "crt-ep/crt_ep/infrastructure/files/workspace.py": "1de287f52ec097ba0a124989f9a280662c87e358da38f5fc14334bca61edb326",
-        "crt-ep/crt_ep/infrastructure/index/store.py": "62e838e2e0ba7a8049669780e3160fe72b787cf4027e10b85ac9f2652c63505d",
-        "crt-ep/crt_ep/infrastructure/index/tables.py": "7af64ae6102697488d682d09cdf131f3c3ade4e52a39c4b47bff15f693f08b02",
+        "crt-ep/crt_ep/infrastructure/index/store.py": "0c657e1dae481ad0eb0e91ed988381ae30dbde500b9c1b7211c23e45e267c07a",
+        "crt-ep/crt_ep/infrastructure/index/tables.py": "09759b0569f8bfd4c0f35feb7a478b6265ab718997c06ad006bb05e654f5a8c7",
         "crt-ep/crt_ep/infrastructure/site/installation.py": "43cbbaf89da041e370b1bca09e873d3de61be098dc7132537ffb2e7a20f2c396",
         "crt-ep/crt_ep/interfaces/index.py": "457e563f1501f8f47e77f12f3fc776814139dc78a2a2c07fabe021f926977fca",
     },
@@ -152,7 +154,9 @@ VERSION_EXEMPTIONS: dict[str, str] = {
     "crt-ep/crt_ep/application/ports/site.py": "Remote site port protocol; unused by local workspace indexing.",
     "crt-ep/crt_ep/domain/__init__.py": "Package marker docstring only.",
     "crt-ep/crt_ep/domain/csharp/__init__.py": "Empty package marker.",
+    "crt-ep/crt_ep/domain/object/__init__.py": "Empty package marker.",
     "crt-ep/crt_ep/domain/package/__init__.py": "Empty package marker.",
+    "crt-ep/crt_ep/domain/process/__init__.py": "Empty package marker.",
     "crt-ep/crt_ep/domain/schema/__init__.py": "Empty package marker.",
     "crt-ep/crt_ep/domain/schema/captions.py": "Part of the model of a whole schema; no entry is made from it.",
     "crt-ep/crt_ep/domain/schema/constants.py": "Part of the model of a whole schema; no entry is made from it.",

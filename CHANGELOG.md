@@ -5,6 +5,9 @@ a minor version is a round of stories, a patch is a fix. Each entry names the st
 
 ## Unreleased (S68 trust in the numbers, S69 the specification-first loop, S70 a clean clone, S71 the training ground)
 
+- S78-T02, first half: the plan of a merge as a value in `crt-ep`, without a command yet. `architecture.json` may have a key `map` with lines for packages and items; every reader of today leaves it alone. From it and the index come all steps (moves, folds, an object parted into what the database holds and what the application makes of it, new and dropped dependencies, packages that go) and what stands
+  against them: circles, references upward, an order that would change, two of one path, what cannot be read. The index says of objects and processes what decides where they belong, and is built once more (format 18).
+- `arch-check`: a binding of `VwProcessLibInFolder`, `ProcessInModules`, `SysSchemaAdminUnitRight`, `SysProcessSchemaOperationRight` or `Desktop` belongs to level 4 with the process or page it registers, as those of a section do. It was asked to go to level 2, from where it points upward.
 - S78-T01: the first piece of the merge in `crt-ep`, without a command yet. `domain/schema/layers.py` puts the layers of a schema in order: the own copy, then a package after what it reaches. Two that nothing orders stay a group without an order; no name and no depth decides. The index keeps of every schema what it replaces,
   also when the rest of it cannot be read, and gives all items, layers, edges and mentions in one question (`Facts.inventory`). It is built once more (format 17).
 - S77-T04: `merge`, `merge-package` and `arch-split` stop where they lost something without a word. The result is made in a draft, the effective state of every touched schema is compared before and after, and only then it is written; otherwise `stopped: <Schema> would change: ...`. New stops: a section of code that could not be read whole, a file without a step,
