@@ -36,3 +36,7 @@ Say of each claim whether it is **proved**, **searched** (over what), **measured
 - Experiments and measurements in a copy outside the repository. No git command that writes. No site. No real name of a client, an environment or a project in anything you write. No workspace outside this repository: ask the architect for a measurement on a real project.
 - Your sandbox may not read folders beside this repository. A test that fails for that reason is not a finding.
 - English in files, short sentences. First the verdict: `accept`, or `return` when there is a `must`.
+
+## The stand-in
+
+When the limit of Codex is used up and it comes back in more than three hours, Claude Fable takes the review: `run.sh mathematician-stand-in <task>`. It is a conversation of its own, never that of the architect. The first line of the review says `by the stand-in`, and the list at its end names what Codex has to look at again. The stand-in counts as one of the two Claude agents.
