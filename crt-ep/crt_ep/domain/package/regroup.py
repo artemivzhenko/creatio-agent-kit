@@ -20,7 +20,7 @@ from .levels import COLUMNS, LOWER, RAISED, STAYS, UPPER, Levels, Part
 from .model import Package
 
 type Edges = dict[tuple[str, str], list["Need"]]
-type Parts = Mapping[NodeId, tuple[Part, ...]]
+type Places = Mapping[NodeId, tuple[Part, ...]]  # of every item that has a place, its parts
 
 
 class Need(NamedTuple):
@@ -53,19 +53,34 @@ class Regrouped:
     circles: tuple[tuple[str, ...], ...]  # one for each knot, a closed way: from the last one back to the first; and each descriptor that names its own package
     upward: dict[tuple[str, str], list[Need]]
     gone_needs: tuple[tuple[str, str], ...]  # what the map wants a package to need, and takes away
+    missing: tuple[Need, ...]  # of two that stay where they are: no dependency covers it, today and then
 
 
-def stands(packages: Mapping[str, Package], parts: Parts, gone: Set[str]) -> tuple[str, ...]:
+def stands(packages: Mapping[str, Package], parts: Places, gone: Set[str]) -> tuple[str, ...]:
     return tuple(sorted({part.package for each in parts.values() for part in each if part.package} | packages.keys() - gone))
 
 
-def regrouped(packages: Mapping[str, Package], parts: Parts, gone: Set[str], needs: Iterable[Need], after: Iterable[Need], levels: Levels) -> Regrouped:
+def is_untouched(source: Part, target: Part, levels: Levels) -> bool:
+    """Both stay where they are, and no level asks anything of the first one's package: what is so today between them is no matter of the map."""
+    return source.package == source.node.package and target.package == target.node.package and source.package not in levels.number
+
+
+def regrouped(packages: Mapping[str, Package], parts: Places, gone: Set[str], needs: Iterable[Need], after: Iterable[Need], levels: Levels) -> Regrouped:
     """`packages`: as they are. `parts`: of every item that has a place then. `gone`: those nothing is left of. `needs`: the sure ones. `after`: a copy and the one it stands behind today;
-    taken over where that closes no circle."""
-    names, today = stands(packages, parts, gone), direct(packages)
+    taken over where that closes no circle.
+
+    One that is not touched makes no edge: what covers it today is there still, and where nothing does, that is so today (`missing`). Only what covered it and goes has to be made up for.
+    And one that the plan turns round makes its edge, and with it a circle: today its order is open, and then it would be wrong."""
+    names, today, before = stands(packages, parts, gone), direct(packages), reach(packages)
     edges: Edges = {}
-    for need in needs:
-        edges.setdefault((need.source.package, need.target.package), []).append(need)
+    wishes: Edges = {}
+    untouched: list[tuple[Need, bool]] = []  # whether it is only a wish
+    for some, into, is_wish in ((needs, edges, False), (after, wishes, True)):
+        for need in some:
+            if is_untouched(need.source, need.target, levels):
+                untouched.append((need, is_wish))
+            else:
+                into.setdefault((need.source.package, need.target.package), []).append(need)
     asked = [(package, name) for package, wanted in levels.needs.items() if package in names for name in wanted]
     edges |= {edge: edges.get(edge, []) for edge in asked if edge[1] in names}
     heirs: dict[str, set[str]] = {package: set() for package in gone}
@@ -76,22 +91,33 @@ def regrouped(packages: Mapping[str, Package], parts: Parts, gone: Set[str], nee
         for name in _named_then(package, today, gone, heirs if package not in levels.number else {}):
             edges.setdefault((package, name), [])
     edges = {edge: why for edge, why in edges.items() if edge[0] != edge[1] and all(edge)}
-    wishes: Edges = {}
-    for need in after:
-        wishes.setdefault((need.source.package, need.target.package), []).append(need)
+    had = [(need, is_wish) for need, is_wish in untouched if need.target.package in before[need.source.package] and need.target.package != need.source.package]
+    covered = _reach_of({need.source.package for need, _ in had}, names, edges)
+    for need, is_wish in had:
+        if need.target.package not in covered[need.source.package]:
+            (wishes if is_wish else edges).setdefault((need.source.package, need.target.package), []).append(need)
     knot = {name: number for number, group in enumerate(cyclic_components(names, [(*edge, None) for edge in (*edges, *wishes)])) for name in group}
     for (package, name), why in wishes.items():
         if package != name and knot.get(package, -1) != knot.get(name, -2):
             edges.setdefault((package, name), []).extend(why)
+    will_reach, missing = _reach_of(names, names, edges), [need for need, _ in untouched if need.target.package not in {need.source.package} | before[need.source.package]]
+    while turned := [need for need in missing if need.source.package in will_reach[need.target.package] - before[need.target.package] and need.target.package not in will_reach[need.source.package]]:
+        for need in turned:
+            edges.setdefault((need.source.package, need.target.package), []).append(need)
+        will_reach = _reach_of(names, names, edges)
     edges = dict(sorted(edges.items()))
-    drawn = [(*edge, None) for edge in edges]
-    will_reach = {name: reachable(names, drawn, [name]) for name in names}
     number = levels.number
-    circles = [tuple(source for source, _, _ in way) for way in witnesses(names, drawn)] + [(package,) for package in names if package in today.get(package, ((), ()))[0]]
-    return Regrouped(names, edges, tuple(edge for edge in edges if edge[1] not in today.get(edge[0], ((), ()))[0]), _outside(packages, parts, names, today, will_reach, levels),
+    circles = [tuple(source for source, _, _ in way) for way in witnesses(names, [(*edge, None) for edge in edges])] + [(package,) for package in names if package in today.get(package, ((), ()))[0]]
+    return Regrouped(names, edges, tuple(edge for edge in edges if edge[1] not in today.get(edge[0], ((), ()))[0]), _outside(packages, parts, names, today, before, will_reach, levels),
                      tuple(sorted((package, name) for package in packages.keys() - gone for name in today[package][0] & gone)), will_reach, tuple(circles),
                      {edge: why for edge, why in edges.items() if edge[0] in number and edge[1] in number and number[edge[0]] < number[edge[1]]},
-                     tuple(edge for edge in asked if edge[1] in gone and edge[1] not in names))
+                     tuple(edge for edge in asked if edge[1] in gone and edge[1] not in names),
+                     tuple(need for need in missing if need.target.package not in will_reach[need.source.package]))
+
+
+def _reach_of(some: Iterable[str], names: tuple[str, ...], edges: Iterable[tuple[str, str]]) -> dict[str, set[str]]:
+    drawn = [(*edge, None) for edge in edges]
+    return {name: reachable(names, drawn, [name]) for name in some}
 
 
 def _named_then(package: str, today: Mapping[str, tuple[set[str], list[Reference]]], gone: Set[str], heirs: Mapping[str, set[str]]) -> set[str]:
@@ -108,7 +134,7 @@ def _named_then(package: str, today: Mapping[str, tuple[set[str], list[Reference
     return found
 
 
-def _outside(packages: Mapping[str, Package], parts: Parts, names: tuple[str, ...], today: Mapping[str, tuple[set[str], list[Reference]]],
+def _outside(packages: Mapping[str, Package], parts: Places, names: tuple[str, ...], today: Mapping[str, tuple[set[str], list[Reference]]], before: Mapping[str, set[str]],
              will_reach: Mapping[str, set[str]], levels: Levels) -> dict[str, tuple[Reference, ...]]:
     """A package has all its sources had of the packages that are not here, themselves or through others: what they supplied has no name here. What it has through one below it is not said twice."""
     def by_name(said: Iterable[Reference]) -> dict[str, Reference]:
@@ -120,7 +146,7 @@ def _outside(packages: Mapping[str, Package], parts: Parts, names: tuple[str, ..
 
     own = {package: by_name(outside) for package, (_, outside) in today.items()}
     known = by_name(said for package in sorted(own) for said in own[package].values())  # one of them can have the UId, and another one only the name
-    reached = {package: by_name(said for each in (package, *sorted(below)) for said in own[each].values()) for package, below in reach(packages).items()}
+    reached = {package: by_name(said for each in (package, *sorted(below)) for said in own[each].values()) for package, below in before.items()}
     sources: dict[str, set[str]] = {name: {name} & packages.keys() for name in names}
     for node, each in parts.items():
         for part in each:
@@ -132,7 +158,8 @@ def _outside(packages: Mapping[str, Package], parts: Parts, names: tuple[str, ..
     found = {}
     for name in names:
         below = [other for other in will_reach[name] if name not in will_reach[other]]
-        rest = all_of[name].keys() - {*names} - own.get(name, {}).keys() - {what for other in below for what in all_of[other]}
+        # what a descriptor names is there for all that need its package, also in a circle
+        rest = all_of[name].keys() - {*names} - {what for other in (name, *will_reach[name]) for what in own.get(other, ())} - {what for other in below for what in all_of[other]}
         if rest:
             found[name] = tuple(known.get(what, all_of[name][what]) for what in sorted(rest))
     return found
@@ -143,7 +170,7 @@ def outside_name(said: Reference) -> str:
     return said.name or said.uid.lower()
 
 
-def apart(schema: Ordered, parts: Parts, before: Mapping[str, Set[str]], ground: str) -> Iterator[tuple[Part, Part]]:
+def apart(schema: Ordered, parts: Places, before: Mapping[str, Set[str]], ground: str) -> Iterator[tuple[Part, Part]]:
     """The pairs of copies that come into two packages and have an order today, the earlier one first: only parts that can say the same thing (`_sides`). An own copy is before
     all others, and what they replace; only its upper part becomes a copy beside them. `ground`: the package of level 1. A copy that has columns and does not go there has them for all that came after it."""
     copies = [(layer, [part for part in parts.get(layer.node, ()) if part.package and (layer.base is not None or part.role == UPPER)])
@@ -171,7 +198,7 @@ def crossings(pairs: Iterable[tuple[Part, Part]], after: Mapping[str, Set[str]])
     return found
 
 
-def goes_down(upward: Mapping[tuple[str, str], Iterable[Need]], needs: Iterable[Need], parts: Parts, levels: Levels) -> dict[NodeId, str]:
+def goes_down(upward: Mapping[tuple[str, str], Iterable[Need]], needs: Iterable[Need], parts: Places, levels: Levels) -> dict[NodeId, str]:
     """{item: the package below it would have to go to} so that nothing of `upward` is left: what is called, and all that needs in turn and lies higher.
     `needs`: all there are, also those inside one package. The reasons of the steps of a plan are not enough: they are only those between two."""
     number, further, found = levels.number, {}, {}

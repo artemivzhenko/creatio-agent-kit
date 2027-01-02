@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -74,7 +73,7 @@ def refreshed(path: Path | str) -> Iterator[tuple[Parts, Refreshed, text.Places]
     try:
         done = refresh(parts, spare=lambda: SqliteStore.throwaway(parts.files.packages))
         with done.store.reading():  # its state begins with the first head
-            done = replace(done, states=[replace(state, head=done.store.head(state.package)) for state in done.states])
+            done = done.read_with({state.package: done.store.head(state.package) for state in done.states})
             yield parts, done, {state.package: text.Place(state.head.get("package", state.package), str(parts.files.folder / state.package)) for state in done.states}
     finally:
         parts.store.close()

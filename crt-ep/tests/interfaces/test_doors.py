@@ -30,6 +30,7 @@ if HAS_MCP:
 CONTEXTS = actions.contexts()
 KNOWLEDGE = {action.name: action for action in CONTEXTS["knowledge"]}
 INDEX = {action.name: action for action in CONTEXTS["index"]}
+MERGE = {action.name: action for action in CONTEXTS["merge"]}
 PROGRAM = "python -m crt_ep.interfaces.cli"
 ID = "Backend/C#/HowToRunBackgroundTask"
 
@@ -284,7 +285,7 @@ def test_a_reader_that_has_enough_is_no_error():
 
 def test_the_help_names_the_commands():
     out = started("cli", "--help").stdout.decode()
-    assert "knowledge  search, get, api, overview, facts, evidence, style" in out and "index      index, find, find-text, lookups, package" in out, out
+    assert "knowledge  search, get, api, overview, facts, evidence, style" in out and "index      index, find, find-text, lookups, package" in out and "merge      plan" in out, out
 
 
 def test_one_context_works_without_another_and_none_stops_the_start():
@@ -306,7 +307,7 @@ def test_one_context_works_without_another_and_none_stops_the_start():
                 assert buf.getvalue().count("CREATIO_KB_ROOT") == 1 and "unavailable: knowledge:" in srv.instructions
                 async with Client(srv) as client:
                     names = {item.name for item in (await client.list_tools()).tools}
-                    assert names == {"index_workspace", "find", "describe"}, names
+                    assert names == {"index_workspace", "find", "describe", "merge"}, names
                     res = await client.call_tool("find", {"action": "schema", "path": str(ws), "schema": "UsrOrder"})
                     assert not res.is_error and "UsrOrder  object in UsrPkg" in res.content[0].text
             asyncio.run(check_mcp())
@@ -438,6 +439,23 @@ def test_an_old_mcp_skips_the_server_checks():
             assert done.returncode == 0 and f"skipped {name}: needs mcp 2.0 or newer" in done.stdout.splitlines(), done
 
 
+@needs_mcp
+def test_a_plan_is_the_same_in_both_doors():
+    levels = {"levels": [{"level": 1, "package": "UsrModel"}, {"level": 4, "package": "UsrPages"}]}
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        ws = Path(folder) / "ws"
+        for name, more in (("UsrOld", {}), ("UsrOlder", {"DependsOn": [{"Name": "CrtBase", "UId": "u"}]})):
+            (ws / "packages" / name).mkdir(parents=True)
+            (ws / "packages" / name / "descriptor.json").write_text(json.dumps({"Descriptor": {"Name": name, "UId": name, **more}}), encoding="utf-8")
+        command_line, server = alike()
+        with command_line, server:
+            for has_map in (False, True):
+                for given in ({}, {"section": "packages"}, {"section": "packages", "limit": 1}, {"of": "UsrOld"}, {"section": "none"}):
+                    printed, answered = in_context_cli("merge", MERGE, "plan", {"path": str(ws), **given}), in_context_server(MERGE, "plan", {"path": str(ws), **given})
+                    assert printed == answered and printed[1] == (not has_map or given.get("section") == "none"), (given, printed, answered)
+                (ws / "architecture.json").write_text(json.dumps(levels), encoding="utf-8")
+
+
 def test_the_server_without_its_package_says_what_to_install():
     done = started("mcp", flags=["-S"])  # `-S`: Python without the installed packages
     lines = done.stderr.decode().splitlines()
@@ -476,6 +494,7 @@ def test_the_instructions_name_every_tool_with_its_source():
         "index_workspace (bridged): refresh",
         "find (bridged): schema, text, lookups",
         "describe (bridged): package",
+        "merge (bridged): plan",
         "uses (bridged): deps",
     ]
 

@@ -22,7 +22,7 @@ OLD = ROOT.parent / "creatio-knowledge-base"
 OLD_SOURCES = [path for path in OLD.rglob("*.py") if ".venv" not in path.parts]
 OLD_NAMES = {path.parent.name if path.stem == "__init__" else path.stem for path in OLD_SOURCES} - set(sys.stdlib_module_names) - {"__main__"}
 
-BRIDGED = ["index_workspace", "find", "describe"]  # tools that still read through the old library; the list only shrinks, and it is empty when stage 2 ends
+BRIDGED = ["index_workspace", "find", "describe", "merge"]  # tools that still read through the old library; one may join only because it asks the index (`merge`), and the list is empty when stage 2 ends
 GIVEN = {"query": "event", "recipe_id": "tools/objects", "symbol": "EntitySchemaQuery", "id": "P-A4"}
 
 WATCHER = """

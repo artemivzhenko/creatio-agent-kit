@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import time
@@ -17,13 +18,16 @@ sys.path.insert(0, str(HERE))
 
 import merge_workspace as M  # noqa: E402
 
-from crt_ep.application.merge.plan import Drop, Fold, Gain, Move, Remove, Split, loose_files, name_of, plan, things_of  # noqa: E402
+from crt_ep.application.merge.making import loose_files, plan, things_of  # noqa: E402
+from crt_ep.application.merge.numbers import numbers  # noqa: E402
+from crt_ep.application.merge.plan import FINDINGS, Drop, Fold, Gain, Move, Remove, Split  # noqa: E402
 from crt_ep.application.merge.references import references  # noqa: E402
 from crt_ep.application.ports.store import Dependent, Inventory, ItemFact, Mention  # noqa: E402
-from crt_ep.domain.package.levels import Part, levels_of, path_of  # noqa: E402
+from crt_ep.domain.package.architecture import levels_of  # noqa: E402
+from crt_ep.domain.package.levels import Part  # noqa: E402
 from crt_ep.domain.package.model import Package  # noqa: E402
 from crt_ep.domain.package.regroup import goes_down  # noqa: E402
-from crt_ep.domain.schema.identity import NodeId, Reference  # noqa: E402
+from crt_ep.domain.schema.identity import NodeId, Reference, path_of  # noqa: E402
 from crt_ep.domain.schema.layers import Layer  # noqa: E402
 from crt_ep.domain.schema.references import SchemaEdge  # noqa: E402
 from crt_ep.infrastructure.files.csproj import references_of  # noqa: E402
@@ -34,11 +38,20 @@ from crt_ep.interfaces import index  # noqa: E402
 def planned(root: Path, config: dict, projects=None):
     with index.refreshed(root) as (parts, done, _):
         found, look = done.store.inventory(), parts.files.look()
-        assert done.is_of(look.digest)
+        assert done.looked == look.digest
     files = loose_files(look, found.packages)
     projects = {where: references_of(text) for where, text in (projects or {}).items()}
     levels = levels_of(config, things_of(found, files).keys(), {folder: package.name for folder, package in found.packages.items()})
     return found, files, levels, plan(found, files, levels, projects)
+
+
+def name_of(part):
+    return path_of(part.node) + (f": {part.role}" if part.role else "")
+
+
+def told(finding):
+    """What it is about, as short words for a test."""
+    return tuple(path_of(one) if isinstance(one, NodeId) else name_of(one) if isinstance(one, Part) else f"{one.name} {one.uid}".strip() if isinstance(one, Reference) else one for one in finding.about)
 
 
 def pairs(needs):
@@ -51,8 +64,7 @@ def plain(step) -> tuple:
             return "move", path_of(item), to
         case Fold(kind, to, parts, ordered):
             return "fold", kind, to, tuple(map(name_of, parts)), None if ordered is None else frozenset((path_of(one), path_of(two)) for one, two in ordered)
-        case Split(part, is_down, is_new):
-            assert is_down is (part.role == "lower")
+        case Split(part, is_new):
             return "split", path_of(part.node), part.role, part.package, part.words, is_new
         case Gain(package, needs, is_here, uid, because):
             return "gain", package, needs, is_here, uid, pairs(because)
@@ -64,9 +76,12 @@ def plain(step) -> tuple:
 
 def differ(made, said) -> str:
     """What is missing and what is too much, in words."""
-    out = []
+    out, count = [], numbers(made)
     for what, found, wanted in (("places", {(path_of(node), parts[0].package) for node, parts in made.parts.items()}, set(said.to.items())), ("steps", set(map(plain, made.steps)), said.steps),
-                                ("findings", {(one.what, frozenset(one.about), pairs(one.needs)) for one in made.findings}, said.findings)):
+                                ("findings", {(one.what, frozenset(told(one)), pairs(one.needs)) for one in made.findings}, said.findings),
+                                ("numbers", {(name, str(getattr(count, name) if name != "folds" else sorted(count.folds.items()))) for name in said.numbers},
+                                 {(name, str(number if name != "folds" else sorted(number.items()))) for name, number in said.numbers.items()}),
+                                ("packages", {(row.package, row.has, row.gets, row.then, row.leaves, row.is_new) for row in count.rows}, said.rows)):
         out += [f"{what}: too much {one}"[:600] for one in sorted(found - wanted, key=str)[:6]] + [f"{what}: missing {one}"[:600] for one in sorted(wanted - found, key=str)[:6]]
     assert len(set(map(plain, made.steps))) == len(made.steps)
     return "\n".join(out)
@@ -108,8 +123,8 @@ def test_the_big_workspace():
     other = Inventory({name: found.packages[name] for name in mixed(found.packages)}, mixed(found.items), mixed(found.edges), mixed(found.mentions), ())
     again = plan(other, {name: mixed(files[name]) for name in mixed(files)}, levels, {where: references_of(text) for where, text in said.projects.items()})
     assert again == made and again.digest == made.digest
-    down = goes_down({(one.about[0], one.about[1]): one.needs for one in made.findings if one.what == "upward" and one.about[0] == M.CODE}, [need for step in made.steps if isinstance(step, Gain) for need in step.because], made.parts, levels)
-    assert {path_of(node).rpartition("/")[2] for node in down if "Called" in node.name} == {f"UsrCalled{n:02}" for n in range(17)} and any(node.name == "UsrOpened_FormPage" for node in down)
+    down = goes_down({(one.about[0], one.about[1]): one.needs for one in made.findings if one.what == "upward" and one.about[0] == M.CODE}, made.needs, made.parts, levels)
+    assert {node.name for node in down} == {*(f"UsrCalled{n:02}" for n in range(17)), "UsrOpened_FormPage"}
 
 
 # ---------- by hand ----------
@@ -138,7 +153,7 @@ def by_hand(items, edges=(), mentions=(), *, needs=None, config=None, files=None
 
 
 def said(made, *but):
-    return {(one.what, one.weight, *one.about) for one in made.findings if one.what not in ("not-here", *but)}
+    return {(one.what, one.weight, *told(one)) for one in made.findings if one.what not in ("not-here", *but)}
 
 
 def test_nothing_and_little():
@@ -181,7 +196,7 @@ def test_who_is_meant():
         made = by_hand([page, one, two], [], [(page, "UsrThing", reason)], lines=apart)
         assert ("unclear", weight, "UsrOld/Schemas/UsrPage", "UsrA/Schemas/UsrThing", "UsrB/Schemas/UsrThing") in said(made)
     odd = by_hand([page], [edge(page, None, "uncovered", "text", name="dynamic strings")], [(page, "UsrGone", "metadata")])
-    assert {(finding.what, finding.about) for finding in odd.findings} == {("computed", ("UsrOld/Schemas/UsrPage",)), ("not-here", ("UsrGone",))}
+    assert {(finding.what, told(finding)) for finding in odd.findings} == {("computed", ("UsrOld/Schemas/UsrPage",)), ("not-here", ("UsrGone", "UsrOld/Schemas/UsrPage"))}
 
 
 def gains(made):
@@ -205,7 +220,7 @@ def test_an_object_in_the_lower_package_needs_only_objects():
     upper = "Schemas/UsrOne: upper"
     assert said(made) == set() and gains(made) == {("UsrPages", "UsrModel"): {(upper, "Schemas/UsrOne: lower", "part")}, ("UsrPages", "UsrData"): {(upper, "Data/UsrRows", "default")},
                                                    ("UsrData", "UsrModel"): {("Data/UsrRows", "Schemas/UsrTwo", "binds")}}
-    assert [step for step in made.steps if isinstance(step, Split)] == [Split(Part(one.node, "UsrPages", "upper", ("default",)), False, True)]
+    assert [step for step in made.steps if isinstance(step, Split)] == [Split(Part(one.node, "UsrPages", "upper", ("default",)), True)]
     parted = by_hand([one, two, rows], [edge(one, two, "lookup", detail=("UsrTwo",))], lines=line("UsrB/Schemas/UsrTwo", "UsrCode"))
     assert [(finding.about, finding.needs[0].via) for finding in parted.findings if finding.what == "level-1-needs"] == [(("UsrModel", "UsrCode"), "lookup UsrTwo")]
     quiet = by_hand([two, process], [], [(two, "UsrFlow", "uid")])  # nothing of it goes up, so nobody else can need it
@@ -216,18 +231,18 @@ def test_both_ways_of_a_split():
     own, over = fact("UsrA", "UsrThing", "object", traits=["columns", "rights", "key D99", "raised"]), fact("UsrB", "UsrThing", "object", base="u-usra-usrthing", traits=["columns", "index", "required"])
     made = by_hand([own, over])
     up, down = Part(own.node, "UsrPages", "upper", ("key D99", "rights")), Part(over.node, "UsrModel", "lower", ("columns", "index"))
-    assert [step for step in made.steps if isinstance(step, Split)] == [Split(up, False, False), Split(down, True, False)]
+    assert [step for step in made.steps if isinstance(step, Split)] == [Split(up, False), Split(down, False)]
     assert [step for step in made.steps if isinstance(step, Fold)] == [Fold("object", "UsrModel", (made.parts[own.node][0], down), None), Fold("object", "UsrPages", (up, made.parts[over.node][0]), None)]
     alone = by_hand([over])  # of a stock object: its columns need a copy below
-    assert [step for step in alone.steps if isinstance(step, Split)] == [Split(down, True, True)] and alone.packages == ("UsrModel", "UsrPages")
+    assert [step for step in alone.steps if isinstance(step, Split)] == [Split(down, True)] and alone.packages == ("UsrModel", "UsrPages")
     lower = {"levels": LEVELS["levels"][:1]}
     assert ("no-place-above", "stops", "UsrA/Schemas/UsrThing") in said(by_hand([own], config=lower))
     assert by_hand([own], lines=kept("UsrA")).steps == ()
 
 
-# ---------- the counterexamples of the first review, by its numbers ----------
+# ---------- answers that were wrong once without a word ----------
 
-def test_m1_a_package_that_names_itself():
+def test_a_package_that_names_itself():
     thing = fact("UsrModel", "UsrThing", "object")
     assert said(by_hand([thing], needs={"UsrModel": "UsrModel"})) == {("circle", "stops", "UsrModel")}
     try:
@@ -237,7 +252,7 @@ def test_m1_a_package_that_names_itself():
         assert str(error) == "UsrModel: needs itself"
 
 
-def test_m2_a_package_that_is_gone_and_one_that_has_the_name_of_another():
+def test_a_package_that_is_gone_and_one_that_has_the_name_of_another():
     config = {"levels": [{**LEVELS["levels"][0], "dependsOn": ["UsrB"]}, *LEVELS["levels"][1:]]}
     made = by_hand([fact("UsrModel", "UsrThing", "object"), fact("UsrB", "UsrPage")], config=config)
     assert said(made) == {("needs-a-gone-one", "stops", "UsrModel", "UsrB")} and not any(isinstance(step, Gain) for step in made.steps)
@@ -245,7 +260,7 @@ def test_m2_a_package_that_is_gone_and_one_that_has_the_name_of_another():
     assert said(named) == {("name-from-outside", "stops", "UsrPages"), ("outside-needs-none-of-ours", "decide", "UsrPages uid-usrpages")} and not any(isinstance(step, Gain) for step in named.steps)
 
 
-def test_m3_what_was_one_copy_is_seen_as_both_parts():
+def test_what_was_one_copy_is_seen_as_both_parts():
     thing = fact("UsrA", "UsrThing", "object", traits=["columns", "required"])
     made = by_hand([thing, fact("UsrB", "UsrPage")], needs={"UsrB": "UsrA"}, lines=kept("UsrB"))
     assert {edge[1] for edge in gains(made) if edge[0] == "UsrB"} == {"UsrModel", "UsrPages"} and said(made) == set()
@@ -256,20 +271,20 @@ def test_m3_what_was_one_copy_is_seen_as_both_parts():
     assert said(there) == {("sees-less", "know", "UsrModel", "UsrModel/Schemas/UsrThing: upper")}
 
 
-def test_m4_a_lookup_goes_with_its_column():
+def test_a_lookup_goes_with_its_column():
     over, other = fact("UsrA", "UsrOrder", "object", base="u-stock", traits=["columns"]), fact("UsrC", "UsrOther", "object")
     made = by_hand([over, other], [edge(over, other, "lookup", detail=("UsrLink",))], lines=line("UsrC/Schemas/UsrOther", "UsrCode"))
     assert gains(made) == {("UsrModel", "UsrCode"): {("Schemas/UsrOrder: lower", "Schemas/UsrOther", "lookup UsrLink")}, ("UsrPages", "UsrModel"): {("Schemas/UsrOrder: upper", "Schemas/UsrOrder: lower", "part")}}
     assert said(made) == {("level-1-needs", "stops", "UsrModel", "UsrCode")}
 
 
-def test_m5_level_1_needs_nothing_whatever_level_the_other_has():
+def test_level_1_needs_nothing_whatever_level_the_other_has():
     one, other = fact("UsrA", "UsrOrder", "object"), fact("UsrC", "UsrOther", "object")
     made = by_hand([one, other], [edge(one, other, "lookup", detail=("UsrLink",))], lines=kept("UsrC"))
     assert said(made, "sees-more") == {("level-1-needs", "stops", "UsrModel", "UsrC")}
 
 
-def test_m6_a_mention_of_two_does_not_hide_a_lookup_of_one():
+def test_a_mention_of_two_does_not_hide_a_lookup_of_one():
     use = fact("UsrA", "UsrUse", "object", traits=["columns", "required"])
     one, two = fact("UsrB", "UsrShared", "object"), fact("UsrC", "UsrShared", "object")
     lines = {"said": WORDS, "items": [{"item": "UsrB/Schemas/UsrShared", "to": "UsrCode"}, {"item": "UsrC/Schemas/UsrShared", "to": "UsrCode"}]}
@@ -280,7 +295,7 @@ def test_m6_a_mention_of_two_does_not_hide_a_lookup_of_one():
     assert set(gains(unsure)) == {("UsrModel", "UsrCode"), ("UsrPages", "UsrModel")}  # what is not sure adds nothing, and takes nothing away
 
 
-def test_m7_a_line_places_a_copy_and_not_its_parts():
+def test_a_line_places_a_copy_and_not_its_parts():
     own, over = fact("UsrA", "UsrThing", "object", traits=["columns"]), fact("UsrB", "UsrThing", "object", base="u-usra-usrthing", traits=["required"])
     made = by_hand([own, over], lines=line("UsrB/Schemas/UsrThing", "UsrModel"))
     assert [(step.part.package, step.part.words) for step in made.steps if isinstance(step, Split)] == [("UsrPages", ("required",))]
@@ -288,7 +303,7 @@ def test_m7_a_line_places_a_copy_and_not_its_parts():
     assert [(step.part.package, step.part.words) for step in there.steps if isinstance(step, Split)] == [("UsrPages", ("rights",))]
 
 
-def test_m8_a_record_is_one_of_an_object():
+def test_a_record_is_one_of_an_object():
     """Another object with a record of that UId is no help. Of an inherited column nobody knows the object: said, and a stop where the package does not have those rows anyway."""
     order, other, use = fact("UsrA", "UsrOrder", "object"), fact("UsrA", "UsrOther", "object"), fact("UsrA", "UsrUse", "object", traits=["default"], defaults=[("u-usra-usrorder", "r")])
     def rows(name, of):
@@ -297,7 +312,7 @@ def test_m8_a_record_is_one_of_an_object():
 
     wrong, right = rows("UsrRowsOfOther", other), rows("UsrRowsOfOrder", order)
     made = by_hand([order, other, use, wrong[0]], [wrong[1]])
-    assert ("UsrPages", "UsrData") not in gains(made) and [one.about for one in made.findings if one.what == "not-here"] == [("record r",)]
+    assert ("UsrPages", "UsrData") not in gains(made) and [one.about for one in made.findings if one.what == "not-here"] == [("record r", use.node)]
     both = by_hand([order, other, use, wrong[0], right[0]], [wrong[1], right[1]])
     assert {target for _, target, _ in gains(both)["UsrPages", "UsrData"]} == {"Data/UsrRowsOfOrder"}
     nobody = use._replace(defaults=(("", "r"),))
@@ -306,11 +321,11 @@ def test_m8_a_record_is_one_of_an_object():
     assert ("unknown-default", "know", "UsrA/Schemas/UsrUse", "UsrA/Data/UsrRowsOfOrder") in said(by_hand([order, nobody, right[0], page, fact("UsrA", "UsrDo", "sql", collection="SqlScripts")], [right[1]], [(page, "UsrDo", "uid")]))
 
 
-def test_m9_what_the_reader_cannot_place_stops():
+def test_what_the_reader_cannot_place_stops():
     assert said(by_hand([fact("UsrA", "UsrThing", "object", traits=["unclear"])])) == {("unclear-object", "stops", "UsrA/Schemas/UsrThing")}
 
 
-def test_m10_what_goes_with_a_package_and_is_lost():
+def test_what_goes_with_a_package_and_is_lost():
     files = {"UsrA": ["Properties/UsrHelper.cs", "Properties/AssemblyInfo.cs", "Files/UsrA.csproj"]}
     path = ("UsrA", "Files/UsrA.csproj")
     made = by_hand([fact("UsrA", "UsrPage")], files=files, projects={path: [("UsrLib", "")]})
@@ -320,7 +335,7 @@ def test_m10_what_goes_with_a_package_and_is_lost():
     assert said(by_hand([fact("UsrA", "UsrPage")], files=files, projects={path: None})) == {("unreadable-project", "stops", "UsrA/Files/UsrA.csproj")}
 
 
-def test_m12_who_a_package_from_outside_is():
+def test_who_a_package_from_outside_is():
     """By its UId, in the step, in the question and so in the digest. Two of one name cannot be told apart in the file of the map."""
     page, other = fact("UsrA", "UsrPage"), fact("UsrB", "UsrOther")
     one, two = Reference("uid-1", "UsrFar"), Reference("uid-2", "UsrFar")
@@ -330,7 +345,7 @@ def test_m12_who_a_package_from_outside_is():
     assert ("two-of-one-name", "stops", "UsrFar", "uid-1", "uid-2") in said(both) and len([step for step in both.steps if isinstance(step, Gain)]) == 1
 
 
-def test_m13_rows_of_another_generation():
+def test_rows_of_another_generation():
     """A file did not open once, so the heads had no digest; then all is read. Another process that was late saves the older rows of one package: this call left it in line, so that head is not its own."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         root = Path(temp) / "ws"
@@ -345,7 +360,7 @@ def test_m13_rows_of_another_generation():
 
         with patch.object(Workspace, "text", closed), index.refreshed(root) as (parts, done, _):
             old = done.store.head(M.LONE), done.store.entries(M.LONE)
-            assert old[0]["seen"] == "" and done.is_of(parts.files.look().digest) and done.is_incomplete  # this call says itself that it did not see all
+            assert old[0]["seen"] == "" and (done.looked == parts.files.look().digest) and done.is_incomplete  # this call says itself that it did not see all
         descriptor = root / "packages" / M.LONE / "descriptor.json"
         descriptor.write_text(descriptor.read_text(encoding="utf-8") + " ", encoding="utf-8")
         path.touch()
@@ -357,12 +372,12 @@ def test_m13_rows_of_another_generation():
             return done
 
         with patch.object(index, "refresh", late), index.refreshed(root) as (parts, done, _):
-            assert not done.is_of(parts.files.look().digest) and not done.is_incomplete
+            assert not (done.looked == parts.files.look().digest) and not done.is_incomplete
         with index.refreshed(root) as (parts, done, _):
-            assert done.is_of(parts.files.look().digest)
+            assert (done.looked == parts.files.look().digest)
 
 
-def test_m14_a_fold_without_an_order_keeps_the_pairs_that_have_one():
+def test_a_fold_without_an_order_keeps_the_pairs_that_have_one():
     def made(**needs):
         return by_hand([fact(name, "UsrPage", base="u-stock") for name in ("UsrA", "UsrB", "UsrC")], needs=needs)
 
@@ -373,9 +388,7 @@ def test_m14_a_fold_without_an_order_keeps_the_pairs_that_have_one():
     assert [part.node.package for part in fold.parts] == ["UsrA", "UsrB", "UsrC"]  # all of them in order: the order is that of the parts
 
 
-# ---------- and of the second look ----------
-
-def test_r1_a_changed_lookup_belongs_to_level_1():
+def test_a_changed_lookup_belongs_to_level_1():
     """Whether the index has an edge for it or not; and it is one need, not two, where it has."""
     own, other = fact("UsrA", "UsrOrder", "object"), fact("UsrC", "UsrOther", "object")
     over = fact("UsrB", "UsrOrder", "object", base=own.uid, traits=["link"], lookups=[("u-column", other.uid)])
@@ -384,10 +397,10 @@ def test_r1_a_changed_lookup_belongs_to_level_1():
     assert said(made) == {("level-1-needs", "stops", "UsrModel", "UsrCode")}
     both = over._replace(lookups=(("UsrX", other.uid), ("UsrFar", "u-nobody")))
     made = by_hand([own, both, other], [edge(both, other, "lookup", detail=("UsrX",)), edge(both, None, "lookup", detail=("UsrFar",), name="Contact")], lines=line("UsrC/Schemas/UsrOther", "UsrCode"))
-    assert gains(made)["UsrModel", "UsrCode"] == {("Schemas/UsrOrder: lower", "Schemas/UsrOther", "lookup UsrX")} and [one.about for one in made.findings if one.what == "not-here"] == [("Contact",)]
+    assert gains(made)["UsrModel", "UsrCode"] == {("Schemas/UsrOrder: lower", "Schemas/UsrOther", "lookup UsrX")} and [one.about for one in made.findings if one.what == "not-here"] == [("Contact", both.node)]
 
 
-def test_r1_and_r5_from_the_disk():
+def test_a_changed_lookup_and_a_later_default_from_the_disk():
     """One line changes what an inherited column looks up: the toolkit gives no edge for it. One sets the default of a column that the line before adds: the object is known."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         root = Path(temp) / "ws"
@@ -405,14 +418,14 @@ def test_r1_and_r5_from_the_disk():
     assert sorted(said_of) == sorted([("default", "UsrSide01/Data/UsrStates"), ("lookup UsrNew", "UsrModel/Schemas/UsrThing0000"), (f"lookup {M.uid('column', 'UsrKnown')}", "UsrModel/Schemas/UsrThing0000")])
 
 
-def test_r4_the_uid_of_an_outside_package_is_known_to_all():
+def test_the_uid_of_an_outside_package_is_known_to_all():
     config = {"levels": [{**LEVELS["levels"][0], "dependsOn": ["UsrFar"]}, *LEVELS["levels"][1:3], {**LEVELS["levels"][3], "dependsOn": ["UsrModel"]}]}
     words = {"said": [*WORDS, {"line": "outside-needs-none-of-ours", "by": "x", "on": "y", "packages": ["UsrFar"]}]}
     one, two = (by_hand([fact("UsrB", "UsrPage"), fact("UsrModel", "UsrThing", "object")], needs={"UsrB": [Reference(uid, "UsrFar")]}, config=config, lines=words) for uid in ("uid-1", "uid-2"))
     assert [step for step in one.steps if isinstance(step, Gain) and not step.is_here] == [Gain("UsrModel", "UsrFar", False, "uid-1", ())] and one.digest != two.digest and said(one) == said(two) == set()
 
 
-def test_r7_columns_that_do_not_go_down_are_needed_by_every_later_copy():
+def test_columns_that_do_not_go_down_are_needed_by_every_later_copy():
     """A package is kept, in no level, and adds a column; a later copy says something of it. Where the later one goes it has to come after, or the plan stops."""
     own, adds = fact("UsrA", "UsrOrder", "object", traits=["columns"]), fact("UsrB", "UsrOrder", "object", base="u-usra-usrorder", traits=["columns"])
     last = fact("UsrC", "UsrOrder", "object", base=own.uid, traits=["required"])
@@ -420,14 +433,14 @@ def test_r7_columns_that_do_not_go_down_are_needed_by_every_later_copy():
     made = by_hand([own, adds, last], needs=needs, lines=kept("UsrB"))
     assert gains(made)["UsrPages", "UsrB"] == {("Schemas/UsrOrder", "Schemas/UsrOrder", "order")} and not [one for one in made.findings if one.weight == "stops"]
     there = by_hand([own, adds, last, fact("UsrPages", "UsrThere")], needs={**needs, "UsrB": "UsrA UsrPages"}, lines=kept("UsrB"))
-    assert [(one.weight, one.about) for one in there.findings if one.what == "order"] == [("stops", ("UsrB/Schemas/UsrOrder", "UsrC/Schemas/UsrOrder", "turned round"))]
+    assert [(one.weight, told(one)) for one in there.findings if one.what == "order"] == [("stops", ("UsrB/Schemas/UsrOrder", "UsrC/Schemas/UsrOrder", "turned round"))]
     down = by_hand([own, adds, last], needs=needs)  # the columns are in level 1, and no order is asked for
     assert not [need for step in down.steps if isinstance(step, Gain) for need in step.because if need.via == "order"] and said(down) == set()
     first = by_hand([own, last, adds], needs={"UsrC": "UsrA", "UsrB": "UsrA UsrC"}, lines=line("UsrC/Schemas/UsrOrder", "UsrCode"))
     assert [(one.what, one.about[:2]) for one in first.findings if one.what == "order"] == []  # what the application says first is no matter for a column that comes later
 
 
-def test_r8_no_order_at_all_is_not_a_full_one():
+def test_no_order_at_all_is_not_a_full_one():
     def fold(**needs):
         made = by_hand([fact(name, "UsrPage", base="u-stock") for name in ("UsrA", "UsrB", "UsrC")], needs=needs, lines=line("UsrA/Schemas/UsrPage", "UsrCode"))
         [step] = [step for step in made.steps if isinstance(step, Fold)]
@@ -438,7 +451,7 @@ def test_r8_no_order_at_all_is_not_a_full_one():
     assert (none, every) == ((), None) and one != two
 
 
-def test_s1_the_same_words_in_any_order():
+def test_the_same_words_in_any_order():
     texts = set()
     for names in (("UsrA", "UsrB"), ("UsrB", "UsrA")):
         found = Inventory({name: Package.of("one", name, "1", []) for name in names}, [], [], [], ())
@@ -499,6 +512,80 @@ def test_every_object_in_every_place():
     assert number > 7000
 
 
+def test_a_map_that_keeps_every_package_does_nothing_and_stops_nothing():
+    """What is so today and is not touched: needs without a dependency, a circle, a copy without an order, a reference that can mean two, an item that cannot be read. None of it is a step or a stop."""
+    def steps_and_stops(made):
+        return made.steps, [(one.what, told(one)) for one in made.findings if one.weight == "stops"]
+
+    def closure(named):
+        found = {package: set(others) for package, others in named.items()}
+        for _ in named:
+            for package, others in found.items():
+                found[package] = others | {further for other in others for further in found[other]}
+        return found
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+        root = Path(temp) / "ws"
+        written = M.write(root)
+        named = {path.parent.name: {said["Name"] for said in json.loads(path.read_text(encoding="utf-8"))["Descriptor"]["DependsOn"]} for path in root.glob("packages/*/descriptor.json")}
+        *_, made = planned(root, {"levels": [{"level": 1, "package": "UsrNew"}], "map": kept(*named)}, written.projects)
+    assert steps_and_stops(made) == ((), []) and made.packages == made.today == tuple(sorted(named))
+    reach = closure({package: others & named.keys() for package, others in named.items()})
+    of = {path: path.partition("/")[0] for path in written.to}
+    wanted = {(source, target) for source, target in written.needs if of[target] not in reach[of[source]] | {of[source]}}
+    [missing] = [pairs(one.needs) for one in made.findings if one.what == "missing-today"]
+    assert wanted and wanted <= missing and all(of[target] not in reach[of[source]] for source, target in missing)
+
+    names, every = ("UsrA", "UsrB", "UsrC"), [(one, two) for one in range(3) for two in range(3) if one != two]
+    relations = [{one for n, one in enumerate(every) if bits >> n & 1} for bits in range(64)]
+    for own, needed in product((("object", ("columns", "required")), ("object", ()), ("process", ("script",))), (*relations[1::9], set())):
+        kind, words = own
+        for depends in relations:
+            first = fact(names[0], "UsrThing", kind, traits=words)
+            items = [first, *(fact(name, "UsrThing", kind, base=first.uid, traits=words) for name in names[1:]), *(fact(name, f"Usr{name}Page") for name in names)]
+            made = by_hand(items, [edge(items[3 + one], items[3 + two]) for one, two in needed], needs={names[one]: " ".join(names[two] for a, two in depends if a == one) for one in range(3)}, lines=kept(*names))
+            assert steps_and_stops(made) == ((), []), (own, needed, depends)
+
+
+def test_what_a_step_makes_new_still_stops():
+    """Beside a circle of today a wider one; an item that cannot be read, when another one goes away that it may need; a reference to two, and only one of them stays."""
+    page, other, far = fact("UsrA", "UsrPage"), fact("UsrB", "UsrOther"), fact("UsrC", "UsrFar")
+    circle, keep = {"UsrA": "UsrB", "UsrB": "UsrA"}, kept("UsrA", "UsrB", "UsrC")
+    moves = {**keep, "items": [{"item": "UsrC/Schemas/UsrFar", "to": "UsrPages"}]}
+    assert {one.what: one.weight for one in by_hand([page, other, far], needs=circle, lines=moves).findings if one.what == "circle"} == {"circle": "know"}
+    wide = by_hand([page, other, far, fact("UsrC", "UsrLow")], [edge(far, page), edge(page, far)], needs=circle, lines=moves)
+    assert {one.weight for one in wide.findings if one.what == "circle"} == {"stops"}
+    broken = fact("UsrA", "UsrBroken", "?", missing="all", nobody=True)
+    only = kept("UsrA", "UsrC")
+    for lines, weight in ((only, "know"), ({**only, "items": moves["items"]}, "stops")):
+        assert [one.weight for one in by_hand([page, broken, far], lines=lines).findings if one.what == "unreadable"] == [weight]
+    one, two = (fact(package, "UsrDo", "sql", collection="SqlScripts") for package in ("UsrB", "UsrC"))
+    use = fact("UsrA", "UsrUse")
+    for lines, weight in ((keep, "know"), ({**keep, "items": [{"item": "UsrC/SqlScripts/UsrDo", "to": "UsrData"}]}, "stops")):
+        assert [found.weight for found in by_hand([one, two, use], mentions=[(use, "UsrDo", "metadata")], lines=lines).findings if found.what == "unclear"] == [weight]
+
+
+def test_what_was_open_and_would_be_wrong_then_stops():
+    """A page needs one of another package, and no dependency says so; both packages stay. What the other one needs moves, and needs the page: then the order is no longer open but the wrong way round."""
+    page, called, asks, goes = fact("UsrA", "UsrPage"), fact("UsrB", "UsrCalled"), fact("UsrB", "UsrAsks"), fact("UsrC", "UsrGoes")
+    open_, others = edge(page, called), [edge(asks, goes), edge(goes, page)]
+    made = by_hand([page, called, asks, goes], [open_, *others], lines=kept("UsrA", "UsrB"))
+    assert gains(made)["UsrA", "UsrB"] == {("Schemas/UsrPage", "Schemas/UsrCalled", "parent")} and ("circle", "stops", "UsrA", "UsrB", "UsrPages") in said(made) and not [one for one in made.findings if one.what == "missing-today"]
+    for edges, needs in ((others, {}), ([open_, *others[:1]], {}), ([open_, *others], {"UsrB": "UsrA"})):  # nobody needs it; nothing turns it; it is the wrong way round today
+        less = by_hand([page, called, asks, goes], edges, needs=needs, lines=kept("UsrA", "UsrB"))
+        assert ("UsrA", "UsrB") not in gains(less) and not [one for one in less.findings if one.weight == "stops"]
+    one, two = (fact(package, "UsrDo", "sql", collection="SqlScripts") for package in ("UsrB", "UsrPages"))
+    unclear = by_hand([page, one, two, asks, goes], others, [(page, "UsrDo", "metadata")], lines=kept("UsrA", "UsrB"))
+    assert [found.weight for found in unclear.findings if found.what == "unclear"] == ["stops"]
+
+
+def test_a_plan_without_a_step_asks_nothing():
+    for words in ([], WORDS):
+        made = by_hand([fact("UsrA", "UsrPage"), fact("UsrB", "UsrOther")], needs={"UsrA": "CrtBase"}, lines={**kept("UsrA", "UsrB"), "said": words})
+        assert made.steps == () and said(made) == set()
+    assert {weight for _, weight, *_ in said(by_hand([fact("UsrA", "UsrPage"), fact("UsrB", "UsrOther")], lines={"packages": kept("UsrB")["packages"], "said": []}))} == {"decide"}
+
+
 def test_a_third_copy_in_every_place():
     """An own copy, one over it that may add columns and may be in a package that is kept, and one after both. Wherever the columns of the second one are, what comes later has to come after them, or a finding
     names the two; and where the columns are in level 1 and both say something of the application, the same holds for that."""
@@ -515,7 +602,7 @@ def test_a_third_copy_in_every_place():
         for _ in made.packages:
             for package, needed in edges:
                 reach[package] |= reach[needed]
-        named = {(finding.about[0].partition(":")[0], finding.about[1].partition(":")[0]) for finding in made.findings if finding.what == "order"}
+        named = {(path_of(finding.about[0].node), path_of(finding.about[1].node)) for finding in made.findings if finding.what == "order"}
         columns = [part.package for part in made.parts[over.node] if "columns" in part.words]
         for package in columns:
             for later in {part.package for part in made.parts[third.node]} - {package}:
@@ -546,7 +633,7 @@ def test_two_of_one_path():
     """In every folder: scripts, files, schemas of two managers; spelled in two cases. Not for two that were there together, nor for copies of one schema."""
     for collection, kind, weight in (("SqlScripts", "sql", "stops"), ("Files", "csharp", "stops"), ("Data", "data", "waits")):
         made = by_hand([fact("UsrA", "UsrX", kind, collection=collection), fact("UsrB", "USRX", kind, collection=collection)])
-        assert [(one.weight, set(one.about)) for one in made.findings if one.what == "one-path"] == [(weight, {path_of(NodeId("UsrA", collection, "UsrX")), path_of(NodeId("UsrB", collection, "USRX"))})]
+        assert [(one.weight, set(told(one))) for one in made.findings if one.what == "one-path"] == [(weight, {path_of(NodeId("UsrA", collection, "UsrX")), path_of(NodeId("UsrB", collection, "USRX"))})]
     two = by_hand([fact("UsrA", "UsrX", manager="M1"), fact("UsrB", "UsrX", "classic", manager="M2")])
     assert ("one-path", "stops", "UsrA/Schemas/UsrX", "UsrB/Schemas/UsrX") in said(two)
     files = {"UsrA": ["Resources/UsrX.Entity/resource.en-US.xml", "Resources/UsrX.Entity/resource.ru-RU.xml", "Files/src/a.js", "Files/obj/x"], "UsrB": ["Files/src/a.js"]}
@@ -566,16 +653,17 @@ def test_an_answer_of_one_moment():
         M.write(root, planted=())
         for _ in range(2):  # the second time nothing is made
             with index.refreshed(root) as (parts, done, _):
-                assert done.is_of(parts.files.look().digest) and done.looked == done.held
-                assert not replace(done, states=[replace(done.states[0], head={**done.states[0].head, "seen": "another"}), *done.states[1:]]).is_of(done.looked)
-                blank = replace(done, states=[replace(done.states[0], head={**done.states[0].head, "seen": ""}), *done.states[1:]])
-                assert not blank.is_of(done.looked) and replace(blank, open=frozenset({done.states[0].package})).is_of(done.looked)
+                assert (done.looked == parts.files.look().digest) and done.open == ()
+                heads = {state.package: state.head for state in done.states}
+                assert done.read_with(heads).looked == done.looked
+                for seen in ("another", ""):
+                    assert done.read_with({**heads, M.LONE: {**heads[M.LONE], "seen": seen}}).looked == "", seen
                 descriptor = root / "packages" / M.LONE / "descriptor.json"
                 descriptor.write_text(descriptor.read_text(encoding="utf-8") + " ", encoding="utf-8")
-                assert not done.is_of(parts.files.look().digest)
+                assert not (done.looked == parts.files.look().digest)
         descriptor.write_text("{", encoding="utf-8")
         with index.refreshed(root) as (parts, done, _):
-            assert done.unseen and done.is_of(parts.files.look().digest) and done.store.inventory().withheld == (M.LONE,)
+            assert done.unseen and (done.looked == parts.files.look().digest) and done.store.inventory().withheld == (M.LONE,)
 
 
 if __name__ == "__main__":

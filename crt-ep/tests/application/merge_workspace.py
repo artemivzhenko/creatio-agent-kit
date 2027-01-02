@@ -39,6 +39,8 @@ class Answers:
     findings: set[tuple] = field(default_factory=set)
     projects: dict[tuple[str, str], str] = field(default_factory=dict)
     needs: set[tuple[str, str]] = field(default_factory=set)  # every sure reference between two items with a place
+    numbers: dict[str, object] = field(default_factory=dict)  # how much of each sort
+    rows: set[tuple] = field(default_factory=set)  # (package, items today, what comes, what there is then, what goes, whether it is new)
 
 
 class _World:
@@ -55,7 +57,7 @@ class _World:
             self.outside[self.chance.choice(self.old)].add(f"CrtStock{number:02}")
         self.alone: dict[str, list[str]] = {name: [] for name in self.ours}  # files of no item
         self.copies: dict[tuple, list[str]] = {}
-        self.names_not_here: set[str] = set()
+        self.names_not_here: dict[str, set[str]] = {}  # and who uses it
         self.above: set[tuple[str, str]] = set()  # needed by the upper part of an object
         self.second: dict[str, str] = {}
 
@@ -85,7 +87,7 @@ class _World:
             if over[1]:
                 self.refer(path, over[1])
             elif manager in (OBJECT, CLIENT):  # the index says of these what they stand on
-                self.names_not_here.add(name)
+                self.names_not_here.setdefault(name, set()).add(path)
         self.put(f"{path}/descriptor.json", {"Descriptor": says})
         if isinstance(metadata, dict):
             metadata = {"MetaData": {"Schema": {"UId": own, "A2": name, "ManagerName": manager, **metadata, "Names": [self.uids[other] for other in names]}}}
@@ -121,7 +123,7 @@ class _World:
                            {"AD2": OBJECT, "AD3": "RelatedPage" if related else "BusinessRule", "AD4": {} if related else {"BRS1": []}}, over=over, names=names)
         self.put(f"{path}/properties.json", {"Properties": {"AddonName": "RelatedPage" if related else "BusinessRule", "TargetSchemaManagerName": OBJECT, "TargetSchemaUId": self.uids[names[0]] if names else uid("nothing")}})
         if not names and not related:
-            self.names_not_here.add(name)
+            self.names_not_here.setdefault(name, set()).add(path)
         return path
 
     def a_process(self, package: str, name: str, *, script: bool = False, opens: bool = False, to: str = "", over: tuple[str, str] | None = None, names: tuple[str, ...] = ()) -> str:
@@ -149,7 +151,7 @@ class _World:
         if "/" in of:
             self.refer(path, of)
         else:
-            self.names_not_here.add(target)
+            self.names_not_here.setdefault(target, set()).add(path)
         return path
 
     def a_script(self, package: str, name: str, *, after: str = "", to: str = DATA) -> str:
@@ -291,6 +293,7 @@ class _World:
             name = f"UsrCrossed{'Classic' if classic else ''}Page"
             low, high = (self.a_page(self.spine[step], name, classic=classic, over=(uid("stock", name), "")) for step in (3, 6))
             self.line(high, CODE)
+            # with the case `upward` the two packages need each other, and then there is no order between them at all; without it the lower one is only below
             self.find("order", low, high, "no order any more" if "upward" in self.planted else "turned round")
 
     def no_order(self) -> None:
@@ -320,7 +323,7 @@ class _World:
         """What nobody can place keeps its package."""
         broken = self.item(f"{SHELF}/Schemas/UsrBroken", None, "?")
         self.put(f"{broken}/descriptor.json", "{")
-        self.put(f"{SHELF}/notes.dat", "x")
+        self.put(self.item(f"{SHELF}/notes.dat", None, "?"), "x")
         self.find("unreadable", broken)
         self.find("no-place", f"{SHELF}/notes.dat")
         self.find("not-emptied", SHELF, broken, f"{SHELF}/notes.dat")
@@ -411,9 +414,35 @@ class _World:
         self.find("installed-together", *there)
         self.find("outside-needs-none-of-ours", *{f"{name} {uid(name)}" for names in self.outside.values() for name in names})
         self.find("without-a-site")
-        if self.names_not_here:
-            self.find("not-here", *self.names_not_here)
+        for name, users in self.names_not_here.items():
+            self.find("not-here", name, *users)
+        self.counted(stays)
         return said
+
+    def counted(self, stays: set[str]) -> None:
+        """What a page says in numbers. Every item is one thing of the one sort that says most of it."""
+        said, old = self.said, lambda path: path.partition("/")[0]
+        folds, splits = ([step for step in said.steps if step[0] == what] for what in ("fold", "split"))
+        meet = {part.partition(": ")[0] for step in folds for part in step[3]}
+        parted = {*self.second} - meet
+        move = {path for path, to in said.to.items() if to != old(path)} - meet - parted
+        files = [inside for name in self.ours if name not in stays for inside in self.alone[name]]
+        built = [inside for inside in files if inside.startswith(("Files/obj/", "Autogenerated/"))]
+        twice = [about for what, about, _ in said.findings if what == "one-path"]
+        rows = sum(any("/Data/" in path for path in about) for about in twice)
+        said.numbers = {"bindings": rows, "texts": len(twice) - rows, "items": len(self.kinds), "homeless": len(self.kinds) - len(said.to), "meet": len(meet), "become": len(folds), "parted": len(parted), "move": len(move),
+                        "stay": len(said.to) - len(meet) - len(parted) - len(move), "up": sum(step[2] == "upper" for step in splits), "down": sum(step[2] == "lower" for step in splits),
+                        "new_above": sum(step[2] == "upper" and step[5] for step in splits), "gone": len(self.ours) - len(stays), "built": len(built),
+                        "tools": len(self.ours) - len(stays) + len(files) - len(built) - files.count("Files/app-descriptor.json"), "folds": {kind: sum(step[1] == kind for step in folds) for kind in {step[1] for step in folds}}}
+        joined = {(step[2], part.partition(": ")[0]): step for step in folds for part in step[3]}
+        things: dict[str, dict[object, set[str]]] = {}  # package then -> what lies in it -> the packages its copies are from
+        for path in self.kinds:
+            for to in {said.to.get(path, old(path)), self.second.get(path)} - {None}:
+                things.setdefault(to, {}).setdefault(joined.get((to, path), path), set()).add(old(path))
+        for name, here in things.items():
+            today = {path for path in self.kinds if old(path) == name}
+            known = sum(name in homes for homes in here.values())
+            said.rows.add((name, len(today), len(here) - known, len(here), sum(name not in (said.to.get(path, name), self.second.get(path)) for path in today), name not in self.ours))
 
     def supplied(self, edges: set[tuple[str, str]]) -> None:
         """What each new package takes over of the stock packages: all that its items could reach, less what one below it has already."""

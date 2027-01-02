@@ -41,6 +41,30 @@ def key_of(node: NodeId) -> str:
     return f"Data/{node.name}" if node.collection == "Data" else node.name
 
 
+ITEM_FOLDERS = ("Schemas", "SqlScripts", "Data", "Resources")
+
+
+def path_of(node: NodeId) -> str:
+    """As on the disk, from the folder of packages. A file is one below its package, whatever its folder."""
+    return f"{node.package}/{node.name}" if node.collection == "Files" else f"{node.package}/{node.collection}/{node.name}"
+
+
+def node_at(path: str) -> NodeId | None:
+    """The way back; of a path somebody wrote."""
+    package, _, inside = path.partition("/")
+    folder, _, name = inside.partition("/")
+    if not (package and inside):
+        return None
+    return NodeId(package, folder, name) if folder in ITEM_FOLDERS and name and "/" not in name else NodeId(package, "Files", inside)
+
+
+def node_of_file(package: str, path: str) -> NodeId:
+    """What a file is that belongs to no item of the index: one of a folder of resources, which is an item for itself, or an item of its own."""
+    folder, _, inside = path.partition("/")
+    name, _, below = inside.partition("/")
+    return NodeId(package, "Resources", name) if folder.lower() == "resources" and below else NodeId(package, "Files", path)
+
+
 @dataclass(frozen=True)
 class Identity:
     """What a descriptor says about who its schema is."""

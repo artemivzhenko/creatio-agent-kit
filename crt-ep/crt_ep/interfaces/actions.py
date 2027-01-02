@@ -75,9 +75,22 @@ def _index() -> list[Action]:
     ]
 
 
+def _merge() -> list[Action]:
+    def plan(call: Call, cut: Cut, path: str, section: str = "", of: str = "", limit: int = DEFAULT_LIMIT, offset: int = 0, map: str = "") -> str:
+        from crt_ep.interfaces import merge  # bridged: it asks the index, which is loaded on the first call
+        return merge.show_plan(path, section=section, of=of, limit=limit, offset=offset, map=map, call=call, cut=cut)
+
+    return [
+        Action("plan", "merge", "plan", "bridged",
+               "what would happen when the packages of a workspace are put together as its architecture.json says, and what stands against it; writes nothing. Without more, one page; `section` is upward, order, gaps, "
+               "files, lines, packages, folds, names or objects; `of` keeps what has to do with a package, a schema or a path, and `limit` and `offset` page such an answer; `map` is another file than architecture.json", plan),
+    ]
+
+
 _BUILDERS: tuple[tuple[str, Callable[[], list[Action]]], ...] = (
     ("knowledge", _build_knowledge),
     ("index", _index),
+    ("merge", _merge),
 )
 
 

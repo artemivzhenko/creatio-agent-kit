@@ -69,6 +69,55 @@ def test_every_small_workspace():
     assert tried > 3700
 
 
+def test_what_is_not_touched():
+    """Packages that need each other in every way, items that need each other in every way, and each package kept, one of level 1, or put into one of level 4; with a stock package behind each. Where all stay, nothing is
+    gained. And always: who goes, or needs one that goes, reaches it; two that stay reach each other if they did; what nothing covered is said, and makes no edge, but where
+    it would be turned round: then it stands in a circle that has a package of a level, and such a one stops."""
+    def closure(edges, names):
+        found = set(edges)
+        for middle in names:
+            found |= {(a, b) for a in names for b in names if (a, middle) in found and (middle, b) in found}
+        return found
+
+    chance, tried, turned = Random(4), 0, 0
+    for size in (2, 3, 4):
+        names = [f"Usr{letter}" for letter in "ABCD"[:size]]
+        pairs = [(a, b) for a in names for b in names if a != b]
+        every = product(product((0, 1), repeat=len(pairs)), product((0, 1), repeat=len(pairs)), product((1, 2, 0), repeat=size)) if size == 2 else (
+            ([chance.randint(0, 2) // 2 for _ in pairs], [chance.randint(0, 1) for _ in pairs], [n % 4 == 0 or chance.randint(0, 2) for _ in names]) for n in range(3000))
+        for named, needed, stay in every:
+            tried += 1
+            today, wanted = ({pair for pair, there in zip(pairs, some) if there} for some in (named, needed))
+            to = {name: name if stays else "UsrPages" for name, stays in zip(names, stay)}
+            gone, parts = {name for name in names if to[name] != name}, whole(**to)
+            given = packages(**{name: " ".join([b for a, b in today if a == name] + [f"Crt{name}"]) for name in names})
+            then = all_of(packages=given, parts=parts, gone=gone, needs=[need(parts, *pair) for pair in wanted], levels=levels(UsrPages=4, **{name: 1 for name, how in zip(names, stay) if how == 2}))
+            case, before = (today, wanted, to), closure(today, names)
+            free = {name for name, how in zip(names, stay) if how == 1}  # stays, and no level asks anything of it
+            if free == {*names}:
+                assert (then.gains, then.outside, then.drops, set(then.edges)) == ((), {}, (), today), case
+            for way in then.circles:  # without a package of a level in it, it is there today
+                knot = {way[0], *(name for name in then.reach[way[0]] if way[0] in then.reach[name])}
+                assert not knot <= free or (way[0], way[0]) in before, case
+            missing = {(one.source.node.package, one.target.node.package) for one in then.missing}
+            for a, b in wanted:
+                has = to[a] == to[b] or to[b] in then.reach[to[a]]
+                assert has or a in free and b not in gone and (a, b) not in before, (case, a, b)
+                assert ((a, b) in missing) == (not has), (case, a, b)
+                if a in free and b not in gone and a in then.reach[b] and (b, a) not in before:
+                    turned += 1
+                    assert b in then.reach[a] and any(a in then.reach[name] and name in then.reach[a] for name in then.packages if name not in free), (case, a, b)
+    assert tried == 16 * 9 + 6000 and turned > 100
+
+
+def test_what_covered_a_need_and_goes_is_made_up_for():
+    """Two that stay, through one of a level that no longer names the one in the middle: nobody hands that on, so the need makes its edge."""
+    given = packages(UsrPortal="UsrModel", UsrModel="UsrMid", UsrMid="UsrFar", UsrFar="")
+    parts = whole(UsrPortal="UsrPortal", UsrModel="UsrModel", UsrMid="UsrPages", UsrFar="UsrFar")
+    then = all_of(packages=given, parts=parts, gone=["UsrMid"], needs=[need(parts, "UsrPortal", "UsrFar")], levels=levels(UsrModel=1, UsrPages=4))
+    assert ("UsrPortal", "UsrFar") in then.gains and then.missing == ()
+
+
 def test_two_of_one_package_that_part_need_each_others():
     """The mathematician's M8 of the design: the lookup was inside, or came from one in the middle."""
     page, thing = Part(NodeId("UsrOld", "Schemas", "UsrOrder"), "UsrPages", "", ()), Part(NodeId("UsrOld", "Schemas", "UsrStatus"), "UsrModel", "", ())
@@ -132,7 +181,7 @@ def test_every_pair_of_wishes():
 
     for chosen in product((0, 1, 2, 3), repeat=len(links)):
         must, wished = ({link for link, how in zip(links, chosen) if how & bit} for bit in (1, 2))
-        then = all_of(packages=packages(**dict.fromkeys(names, "")), parts=parts, needs=[need(parts, *link) for link in must], after=[need(parts, *link, "order") for link in wished])
+        then = all_of(packages=packages(**dict.fromkeys(names, "")), parts=parts, needs=[need(parts, *link) for link in must], after=[need(parts, *link, "order") for link in wished], levels=levels(UsrA=1, UsrB=2, UsrC=3))
         taken, known, every = set(then.edges) - must, closure(must), closure(must | wished)
         assert taken <= wished and not any((b, a) in closure(must | taken) for a, b in taken) and all((b, a) in every for a, b in wished - set(then.edges) - known)
 

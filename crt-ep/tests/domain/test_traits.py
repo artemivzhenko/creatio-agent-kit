@@ -51,7 +51,7 @@ def test_one_rule_for_every_way_to_write_it():
         assert traits_of(line("+", path, False))[0] == []
 
 
-def test_r1_what_an_inherited_column_looks_up_now():
+def test_what_an_inherited_column_looks_up_now():
     """A change of structure, and a lookup; the column has no name here but its UId. So with its type and its name."""
     for operation in "+=":
         assert traits_of(line(operation, f'D2.["{UID}"].S4', OTHER.upper())) == (["link"], [(UID.lower(), OTHER)], [])
@@ -60,12 +60,12 @@ def test_r1_what_an_inherited_column_looks_up_now():
     assert traits_of(both).defaults == [(OTHER, UID.lower())]
 
 
-def test_r2_what_takes_the_place_of_columns_is_not_read():
+def test_what_takes_the_place_of_columns_is_not_read():
     for text in (line("=", f'D2.["{UID}"]', {"E2": 0}), line("=", "D2", []), line("=", "D2", [{"UId": UID}]), line("-", "D2"), line("+", "D2", [7]), line("+", "D2", "x"), line("=", "D2.E2", 1), line("=", "D36", 7)):
         assert "unclear" in traits_of(text).words, text
 
 
-def test_r5_a_new_column_is_what_the_last_line_leaves():
+def test_a_new_column_is_what_the_last_line_leaves():
     """Later lines name it by its UId, in any case. What is set and taken away again was never there."""
     new, default = line("+", "D2", {"UId": UID.lower(), "A2": "UsrX", "S4": OTHER}), {"FB1": 1, "FB2": UID}
     at = f'D2.["{UID.upper()}"]'
@@ -79,7 +79,7 @@ def test_r5_a_new_column_is_what_the_last_line_leaves():
     assert traits_of("\n".join([line("+", "D2", {}), line("+", f'D2.["{UID}"].E2', 1)])).words == ["columns", "required"]  # of another one
 
 
-def test_r6_a_text_that_is_no_metadata():
+def test_a_text_that_is_no_metadata():
     rights = line("+", "D17", True)
     for text in ("garbage", "garbage\n" + rights, "[]", "null", "MetaData.Schema.D17 true", '{"MetaData": null}', "{}"):
         assert "unclear" in traits_of(text).words, text

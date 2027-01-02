@@ -51,19 +51,22 @@ class Refreshed:
     stale: str = ""  # why the store could not take them
     unseen: dict[str, str] = field(default_factory=dict)  # package -> why it is as it was last seen
     unread: tuple[str, ...] = ()  # files that did not open for the schemas or the names: what they declare is missing in every package
-    looked: str = ""  # the digest of the look this call began with
-    open: frozenset[str] = frozenset()  # packages this call could not bring in line
-    held: str = ""  # and of the one the packages were held against: another one when some of them are remembered
+    looked: str = ""  # the digest of the look this call began with; "" when its rows are not all of that moment
 
     @property
     def is_incomplete(self) -> bool:
         """This call did not see all there is."""
         return bool(self.unseen or self.unread)
 
-    def is_of(self, now: str) -> bool:
-        """Whether a look taken after the rows were read shows the workspace they were made from: its digest, and that of every head the rows were read with, for another process may have saved meanwhile.
-        A head without a digest is one of those only where this call left it so itself (`open`): some file did not open for it, and the answer says so."""
-        return now == self.looked and all(state.package in self.unseen or state.head.get("seen") in (self.held, "" if state.package in self.open else self.held) for state in self.states)
+    @property
+    def open(self) -> tuple[str, ...]:
+        """Packages this call could not bring in line, for a file did not open or the disk moved: the answer may lack something of them."""
+        return tuple(state.package for state in self.states if not state.head.get("seen"))
+
+    def read_with(self, heads: Mapping[str, Head]) -> Refreshed:
+        """With the heads the rows are read with. Another process may have saved since this call left them: then they are of another moment, and so is the answer."""
+        is_same = all(heads[state.package].get("seen", "") == state.head.get("seen", "") for state in self.states)
+        return replace(self, states=[replace(state, head=heads[state.package]) for state in self.states], looked=self.looked if is_same else "")
 
 
 class _Closed(Exception):
@@ -108,7 +111,6 @@ def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None,
                 unseen[state.package] = error.__cause__
         if stand:
             store.confirm(stand)
-    looked = first.digest, _open(states), look.digest
     _forget_gone(files, store)
     own_errors = [error for package, error in unseen.items() if package in files.packages]  # another package is only said: no row of it is asked for
     if own_errors and spare is None:
@@ -117,18 +119,14 @@ def refresh(parts: Parts, *, rebuild: bool = False, platform: str | None = None,
         states = _with_rows(store, states)
     said = {package: _said(error) for package, error in unseen.items()}
     if not stale and not own_errors:
-        return Refreshed(states, store, "", said, unread, *looked)
+        return Refreshed(states, store, "", said, unread, first.digest)
     other = other or spare()
     try:
         for state in filter(_is_known, states):
             other.save(state.package, state.head | {"unseen": said.get(state.package, "")}, state.entries)
     finally:
         store.close()
-    return Refreshed(states, other, stale, said, unread, *looked)
-
-
-def _open(states: Iterable[State]) -> frozenset[str]:
-    return frozenset(state.package for state in states if not state.head.get("seen"))
+    return Refreshed(states, other, stale, said, unread, first.digest)
 
 
 def _is_known(state: State) -> bool:

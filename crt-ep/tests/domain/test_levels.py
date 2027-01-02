@@ -1,8 +1,9 @@
 """The map: where a thing goes, and what of the file is refused. And what a file of a package is."""
 
+from crt_ep.domain.package.architecture import levels_of
 from crt_ep.domain.package.files import APPLICATION, BUILT, OWN, TOOL, sort_of, unusual
-from crt_ep.domain.package.levels import LAYER, PAGE_BINDING, PAGE_OBJECTS, Said, Thing, levels_of, node_at, parts_of, path_of, place
-from crt_ep.domain.schema.identity import NodeId
+from crt_ep.domain.package.levels import LAYER, PAGE_BINDING, PAGE_OBJECTS, Said, Thing, parts_of, place
+from crt_ep.domain.schema.identity import NodeId, node_at, node_of_file, path_of
 
 LEVELS = [{"level": 1, "package": "UsrModel", "dependsOn": ["CrtBase"]}, {"level": 2, "package": "UsrData"}, {"level": 3, "packages": ["UsrCode"]},
           {"level": 4, "packages": {"UsrService": ["UsrCase*", "UsrQ?"], "*": "UsrPages"}}, {"level": 5, "package": "UsrOnce"}]
@@ -39,6 +40,8 @@ def test_a_line_goes_before_a_rule_and_the_nearer_one_first():
     assert place(known, thing("?", node=NodeId("UsrOther", "Schemas", "UsrX"))) == "UsrOther"
     for path in ("UsrOld/Schemas/UsrOrder", "UsrOld/Files/cs/UsrMade.cs", "UsrOld/notes.dat", "UsrOld/Data/placeholder.txt/x", "UsrOld/Resources/UsrOrder.Entity"):
         assert path_of(node_at(path)) == path
+    assert [node_of_file("UsrOld", path) for path in ("Resources/UsrX.Entity/resource.xml", "resources/UsrX.Entity/a/b", "Resources/x.txt", "Files/a")] == [
+        NodeId("UsrOld", "Resources", "UsrX.Entity")] * 2 + [NodeId("UsrOld", "Files", "Resources/x.txt"), NodeId("UsrOld", "Files", "Files/a")]
     assert node_at("UsrOld/Schemas/UsrOrder") == ORDER and node_at("UsrOld") is node_at("UsrOld/") is None
 
 
@@ -110,7 +113,7 @@ def test_what_a_file_is():
 def test_what_a_project_names_beyond_the_usual():
     named = [("Terrasoft.Core", ""), ("System", ""), ("CrtLead, Version=1.0", "x"), ("$(Folder)Lib/*.dll", ""), ("CreatioSDK", ""), ("Some.Library", ""), ("Terrasoftly", ""), ("..\\..\\UsrOther\\Files\\UsrOther.csproj", ""),
              ("../UsrFar.csproj", ""), ("CrtFar", "$(RelativePkgFolderPath)/CrtFar/$(StandalonePackageAssemblyPath)/CrtFar.dll"), ("Mine", "Libs/Mine.dll"), ("Newtonsoft.Json", "$(CoreLibPath)/Newtonsoft.Json.dll")]
-    for path in ("$(UsrRoot)/UsrLib.csproj", "../UsrLib/UsrLib.csproj", "$(A)\\$(B)\\UsrLib.csproj", "*/UsrLib.csproj"):  # R3: a variable on the way hides nothing
+    for path in ("$(UsrRoot)/UsrLib.csproj", "../UsrLib/UsrLib.csproj", "$(A)\\$(B)\\UsrLib.csproj", "*/UsrLib.csproj"):  # a variable on the way hides nothing
         assert unusual([(path, "")], set()) == ("UsrLib",) and unusual([(path, "")], {"UsrLib"}) == () == unusual([(path.replace("UsrLib.csproj", "$(Name).csproj"), "")], set()), path
     assert unusual(named, {"CrtLead", "UsrOther"}) == ("Mine", "Some.Library", "Terrasoftly", "UsrFar") and unusual([], set()) == ()
 

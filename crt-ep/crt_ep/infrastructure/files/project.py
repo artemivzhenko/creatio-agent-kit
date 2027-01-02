@@ -32,6 +32,13 @@ def usable_settings(folder: Path) -> dict:
         return {}
 
 
+def architecture_of(settings: dict, folder: Path) -> Path:
+    """Where the levels and the map are: as `paths.architecture` says, from the folder of the project, or beside it."""
+    paths = settings.get("paths")
+    named = paths.get("architecture") if isinstance(paths, dict) else None
+    return Path(folder) / (named if is_text(named) and named else "architecture.json")
+
+
 def culture_of(settings: dict) -> str | None:
     """The tie-break of the primary culture."""
     value = settings.get("culture")

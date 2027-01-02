@@ -13,7 +13,7 @@ from crt_ep.domain.schema.references import UNCONFIRMED_EDGE_VIAS, is_confirmed
 LOOKUP, PARENT, DEFAULT = "lookup", "parent", "default"
 
 
-class Reference(NamedTuple):
+class Naming(NamedTuple):
     """By one property, or one mention. Two properties that name the same item are two: they can belong to two parts of an object."""
     source: NodeId
     suppliers: tuple[NodeId, ...]  # one is the answer; several: one of them, and nothing says which
@@ -22,10 +22,10 @@ class Reference(NamedTuple):
 
 
 class References(NamedTuple):
-    found: tuple[Reference, ...]
+    found: tuple[Naming, ...]
     not_here: tuple[tuple[NodeId, str], ...]  # an item and a name nobody here has: it is supplied from outside, or was broken before
     computed: tuple[NodeId, ...]  # items that make a name while they run
-    unknown_defaults: tuple[Reference, ...]  # a record as the default of a column whose object is not said where it is changed: these bring it, if it is theirs
+    unknown_defaults: tuple[Naming, ...]  # a record as the default of a column whose object is not said where it is changed: these bring it, if it is theirs
 
 
 def _order(node: NodeId) -> tuple[str, str, str]:
@@ -69,7 +69,7 @@ def references(found: Inventory) -> References:
     def note(source: NodeId, named: list[NodeId], name: str, via: str, is_sure: bool) -> None:
         others = tuple(sorted((node for node in named if node != source), key=_order))
         if others:
-            said.add(Reference(source, others, via, is_sure))
+            said.add(Naming(source, others, via, is_sure))
         elif is_sure and not named:
             not_here.add((source, name))
 
@@ -96,11 +96,11 @@ def references(found: Inventory) -> References:
     return References(tuple(sorted(said, key=_by_place)), tuple(sorted(not_here, key=lambda one: (_order(one[0]), one[1]))), tuple(sorted(computed, key=_order)), tuple(sorted(unknown, key=_by_place)))
 
 
-def _by_place(one: Reference) -> tuple:
+def _by_place(one: Naming) -> tuple:
     return _order(one.source), [*map(_order, one.suppliers)], one.via, one.is_sure
 
 
-def _defaults(found: Inventory, note: Callable[[NodeId, list[NodeId], str, str, bool], None]) -> list[Reference]:
+def _defaults(found: Inventory, note: Callable[[NodeId, list[NodeId], str, str, bool], None]) -> list[Naming]:
     """A record is one of an object: another object can have a record of the same UId, and its rows are no help."""
     brings: dict[str, list[tuple[str, NodeId]]] = {}
     of = {edge.node: (edge.edge.to_uid or "").lower() for edge in found.edges if edge.edge.via == "binds"}  # the object of each binding
@@ -118,7 +118,7 @@ def _defaults(found: Inventory, note: Callable[[NodeId, list[NodeId], str, str, 
                     continue
                 rows = [("", node) for node in open_]
             if rows:
-                unknown.append(Reference(item.node, tuple(sorted((node for _, node in rows), key=_order)), DEFAULT, True))
+                unknown.append(Naming(item.node, tuple(sorted((node for _, node in rows), key=_order)), DEFAULT, True))
             else:
                 note(item.node, [], f"record {record}", DEFAULT, True)
     return unknown
