@@ -91,6 +91,12 @@ of each element has to be the UId of the event process (`EG1.UId`) of its new co
 no code for it, and nothing says so: the package installs and the script never runs. `EG1.BK8` of a copy that stays may name the event
 process of one that went: the script ran all the same, and nothing else about it was looked at. Evidence: run, 8.3.2.
 
+**MG-38 A child never gets what its parent takes away from the events.** The top copy of MG-13 is that of the whole row, parents and child
+together. An object that inherits from `UsrOrder` raises all seven events although `UsrOrder` has `- D20.FA12` and the rest and raises none
+itself; a first replacing copy above `UsrOrder` changes nothing for the child. `= D20.FA12 false` is another matter: it is never ignored
+(MG-35), so writing it in the place of the `-` line switches the event off in every child that does not say it itself. Evidence: run +
+source, 8.3.2.
+
 ## Freedom UI pages
 
 **MG-16 The platform applies the page diffs in layer order; `insert` puts the element at `index`, or at the end.** Two inserts at the

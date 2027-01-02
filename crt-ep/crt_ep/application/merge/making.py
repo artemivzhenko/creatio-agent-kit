@@ -9,7 +9,7 @@ from crt_ep.application.ports.files import Look
 from crt_ep.application.ports.store import ALL, REFERENCES, Inventory
 from crt_ep.domain.object.traits import UNCLEAR
 from crt_ep.domain.package.dependencies import direct, reach
-from crt_ep.domain.package.files import APPLICATION, OWN, sort_of, unusual
+from crt_ep.domain.package.files import APPLICATION, OWN, Builds, builds_of, sort_of, unusual
 from crt_ep.domain.package.levels import GAINS, LAYER, LOWER, NO_SITE, OUTSIDE, PAGE_BINDING, PAGE_OBJECTS, TOGETHER, UPPER, WHOLE, Levels, Part, Thing, parts_of
 from crt_ep.domain.package.regroup import Need, Regrouped, apart, crossings, is_untouched, outside_name, regrouped
 from crt_ep.domain.process.traits import OPENS_PAGE
@@ -29,6 +29,7 @@ BASE, PART, ORDER = "base", "part", "order"  # a copy needs the one it replaces;
 NEVER_ONE = frozenset({"process", "dcm", "user-task", "source", "service"})  # two copies of one are no matter for a tool
 PAGES = frozenset({"page", "classic", "mobile"})
 type Files = Mapping[str, Sequence[str]]  # package -> its files that belong to no item, from its folder
+type Inputs = Mapping[tuple[str, str], Sequence[str] | None]  # (package, path of a project) -> the files it names; None: it cannot be read
 type Projects = Mapping[tuple[str, str], Sequence[tuple[str, str]] | None]  # (package, path) -> what the project names, and where that is found; None: it cannot be read
 
 
@@ -40,7 +41,7 @@ def loose_files(look: Look, packages: Iterable[str]) -> dict[str, tuple[str, ...
     return found
 
 
-def things_of(found: Inventory, files: Files) -> dict[NodeId, Thing]:
+def things_of(found: Inventory, files: Files, inputs: Inputs | None = None) -> dict[NodeId, Thing]:
     """The items of the index, each folder of resources that belongs to no schema of its package, and every other file."""
     binds = {edge.node: edge.edge.to_name for edge in found.edges if edge.edge.via == "binds"}
     things = {}
@@ -52,25 +53,31 @@ def things_of(found: Inventory, files: Files) -> dict[NodeId, Thing]:
             traits.add(PAGE_BINDING)
         things[item.node] = Thing(item.node, item.kind, item.name or item.node.name, frozenset(traits))
     for package, paths in files.items():
+        builds = _builds(package, paths, inputs)
         for path in paths:
             node = node_of_file(package, path)
-            things[node] = Thing(node, "resources" if node.collection == "Resources" else "file" if sort_of(path) == OWN else "", node.name, frozenset())
+            things[node] = Thing(node, "resources" if node.collection == "Resources" else "file" if sort_of(path, builds) == OWN else "", node.name, frozenset())
     return things
 
 
-def plan(found: Inventory, files: Files, levels: Levels, projects: Projects) -> Plan:
-    return _Making(found, files, levels, projects).plan()
+def plan(found: Inventory, files: Files, levels: Levels, projects: Projects, inputs: Inputs | None = None) -> Plan:
+    return _Making(found, files, levels, projects, inputs).plan()
+
+
+def _builds(package: str, paths: Iterable[str], inputs: Inputs | None) -> Builds:
+    return builds_of(paths, {path: named for (owner, path), named in (inputs or {}).items() if owner == package})
 
 
 class _Making:
-    def __init__(self, found: Inventory, files: Files, levels: Levels, projects: Projects):
+    def __init__(self, found: Inventory, files: Files, levels: Levels, projects: Projects, inputs: Inputs | None):
         self.found, self.files, self.levels, self.projects = found, files, levels, projects
         self.packages = dict(sorted(found.packages.items()))
-        self.things, self.findings, self.steps = things_of(found, files), [], []
+        self.things, self.findings, self.steps = things_of(found, files, inputs), [], []
         self.homeless: list[tuple[str, NodeId]] = []  # what is wrong with an item that has no place, or not all of its references
         self.unclear: list[tuple[list[About], bool, list[tuple[Part, Part]]]] = []  # a reference that can mean several that part: it, whether it is sure, and who would need whom
         self.blocked: set[str] = set()  # packages that are there then only because something in them has no place yet: what they see is no matter
         self.facts = {item.node: item for item in found.items}
+        self.builds = {package: _builds(package, paths, inputs) for package, paths in files.items()}
         self.parts = self._placed()
         self.gone = self._emptied()
 
@@ -137,7 +144,7 @@ class _Making:
 
     def _is_of_the_package(self, node: NodeId) -> bool:
         """A file that only makes the package a package: it goes with it, or stays with it."""
-        return node.collection == "Files" and node not in self.facts and sort_of(node.name) not in (OWN, None) and node not in self.levels.items
+        return node.collection == "Files" and node not in self.facts and sort_of(node.name, self.builds.get(node.package, Builds())) not in (OWN, None) and node not in self.levels.items
 
     def _unknown(self, node: NodeId) -> str:
         fact = self.facts.get(node)
@@ -318,7 +325,7 @@ class _Making:
             elif package in self.gone and (names := unusual(named, known)):
                 self.say(PROJECT_NAMES, WAITS, [node_of_file(package, path), *names])
         for package in sorted(self.gone):
-            if about := [node_of_file(package, path) for path in sorted(self.files.get(package, ())) if sort_of(path) == APPLICATION]:
+            if about := [node_of_file(package, path) for path in sorted(self.files.get(package, ())) if sort_of(path, Builds()) == APPLICATION]:
                 self.say(APPLICATION_GOES, KNOW, about)
 
     def _seen(self, before: Mapping[str, set[str]], then: Regrouped) -> None:

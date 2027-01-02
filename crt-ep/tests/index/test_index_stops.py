@@ -35,6 +35,7 @@ import workspace as W  # noqa: E402
 EXPECTED_FORMAT = 18
 # Of the sources under that number. When they are newer than it, the reason why it stays goes here.
 # 2027-01-02: `merge.py` renames the event process of a layer that is folded; nothing the index takes from it (`layers_in_order`, `Layer`, `js_string_list`) is touched.
+# 2027-01-02: `traits.py` answers one question more, which keys it knows; what it says for an entry is the same.
 EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
     "extractors": {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/__init__.py": "a33be214253668e2e95ba59328fa66be05a03f8fce97916ae0a502f7e509efc5",
@@ -104,7 +105,7 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "crt-ep/crt_ep/application/index/inputs.py": "6cd224fc971dba3bdcc0d06f37bd4eaec14ce66eb30e640d69be6f4323326748",
         "crt-ep/crt_ep/application/index/plan.py": "7f07029afd68a2e0041a5364312334d5212bdbf826fbf55cc75422173353cda3",
         "crt-ep/crt_ep/application/index/symbols.py": "676ac61389ce6826cfea19c129a437a4475999bfdcbee5e79f5916e8c44b67d6",
-        "crt-ep/crt_ep/domain/object/traits.py": "048ed8a7eca705ca93ab4a7114d21d97b1ea5bae55c073c078bfc126fe69d1b1",
+        "crt-ep/crt_ep/domain/object/traits.py": "3e3a6fd9101eb4a694754b4541bb99231ceb593d250e58fd10ef045404d534fa",
         "crt-ep/crt_ep/domain/package/model.py": "01ca4e664f8cd39c2f5935a3c1c7ac993449f49ff4249b42a5d7a8b99832c7ff",
         "crt-ep/crt_ep/domain/process/traits.py": "4c838dc1b964d0d3ec97f10fe362692d5e6d1b6702f6dcfbfa4bb1617d552dc2",
         "crt-ep/crt_ep/domain/schema/identity.py": "41b8106b80535301b3463dcdb133df93ba26252f149f2d9bb05766842407f7e6",

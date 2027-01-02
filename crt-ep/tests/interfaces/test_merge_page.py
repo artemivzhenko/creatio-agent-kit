@@ -211,6 +211,17 @@ def test_what_is_refused_says_why_and_what_to_write():
         assert "35 packages into" in merge.show_plan(root)
 
 
+def test_a_file_a_project_names_moves():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        root, _ = made(folder, ())
+        inside = next(root.glob("packages/*/Files/*.csproj")).parent
+        for path, text in {"bin/UsrNamed.js": "", "bin/UsrMade.js": "", "UsrMore.csproj": '<Project><Content Include="bin\\UsrNamed.js" /></Project>'}.items():
+            (inside / path).parent.mkdir(exist_ok=True)
+            (inside / path).write_text(text, encoding="utf-8")
+        shown = merge.show_plan(root, "files", limit=0)
+        assert "Files/bin/UsrNamed.js -> " in shown and "UsrMade.js" not in shown
+
+
 def test_a_workspace_that_changes_gives_no_plan():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         root, _ = made(folder, ())

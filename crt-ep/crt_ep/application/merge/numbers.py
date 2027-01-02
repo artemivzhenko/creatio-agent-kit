@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from crt_ep.domain.package.files import BUILT, TOOL, sort_of
+from crt_ep.domain.package.files import BUILT, TOOL, builds_of, sort_of
 from crt_ep.domain.package.levels import LOWER
 
 from .plan import HOMELESS, ONE_PATH, WAITS, Fold, Move, Plan, Remove, Split
@@ -63,7 +63,7 @@ def numbers(plan: Plan) -> Numbers:
     left = Counter(node.package for node, parts in plan.parts.items() if all(part.package != node.package for part in parts))
     rows = [Row(name, plan.levels.number.get(name), has[name], then[name] - own[name], then[name] + alone[name], left[name], name not in plan.today) for name in plan.packages]
     meeting = [any(node.collection == "Data" for node in one.about) for one in plan.findings if one.what == ONE_PATH and one.weight == WAITS]
-    files = [sort_of(path) for step in plan.steps if isinstance(step, Remove) for path in step.files]
+    files = [sort_of(path, builds) for step in plan.steps if isinstance(step, Remove) for builds in [builds_of(step.files)] for path in step.files]
     up = [step for step in splits if step.part.role != LOWER]
     return Numbers(len(plan.parts) + len(homeless), len(plan.parts) - len(meet) - len(parted) - len(move), len(move), len(meet), len(folds), len(parted), len(homeless), Counter(step.kind for step in folds),
                    len(up), sum(step.is_new for step in up), len(splits) - len(up), tuple(sorted(rows, key=lambda row: (row.level or 99, row.package))), len({*plan.today} - {*plan.packages}),

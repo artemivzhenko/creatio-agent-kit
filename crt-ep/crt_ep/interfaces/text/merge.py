@@ -16,7 +16,7 @@ from crt_ep.application.merge import plan as P
 from crt_ep.application.merge.numbers import Numbers, numbers
 from crt_ep.application.merge.plan import DECIDE, KNOW, STOPS, WAITS, Drop, Finding, Fold, Gain, Move, Plan, Remove, Split
 from crt_ep.application.merge.way_out import way_out
-from crt_ep.domain.package.files import APPLICATION, BUILT, TOOL, sort_of
+from crt_ep.domain.package.files import APPLICATION, BUILT, TOOL, builds_of, sort_of
 from crt_ep.domain.package.levels import GAINS, LOWER, NO_SITE, OUTSIDE, TOGETHER, WORDS, Part
 from crt_ep.domain.package.regroup import Need
 from crt_ep.domain.schema.identity import NodeId, Reference, path_of
@@ -386,7 +386,8 @@ def _files(plan: Plan, known: Known) -> list[Block]:
     going = []
     for step in plan.steps:
         if isinstance(step, Remove):
-            sorts = [sort_of(path) for path in step.files]
+            builds = builds_of(step.files)
+            sorts = [sort_of(path, builds) for path in step.files]
             going.append(Entry(f"{step.package}: " + ", ".join(f"{_count(sorts.count(sort), 'file')} {word}" for sort, word in words.items() if sort in sorts), (step.package,)))
     moves = [Entry(f"{path_of(step.item)} -> {step.to}", (step.item, step.to)) for step in plan.steps if isinstance(step, Move) and step.item.collection == "Files"]
     return _told(plan, known, "files") + [block for block in (Block("They go with their package:", going), Block("Code and files of their own that move:", moves)) if block.entries]

@@ -31,6 +31,8 @@
                   "contextlib.chdir", "contextlib.redirect_stdout", "contextlib.redirect_stderr"]
   },
   "bridge": {"module": "infrastructure.legacy.kinds", "package": "creatio_schemas"},
+  "replay": {"state": "domain.*.state", "fold": "domain.*.fold",
+             "takes": ["domain.schema.state", "domain.schema.diff.parse_diff", "domain.schema.diff.tokens", "domain.schema.identity", "shared"]},
   "state_owners": {
     "infrastructure.legacy.kinds:_HERE": "the bridge itself; it goes with the bridge, stage 2",
     "infrastructure.legacy.kinds:_HERE.recorder": "the bridge itself; it goes with the bridge, stage 2",

@@ -30,6 +30,10 @@ _CODE = frozenset({"CH1", "C4", "BK32", "FK1"})  # of a script task, a method, t
 _COMMENT = re.compile(r"/\*.*?\*/|//[^\r\n]*|\s+", re.S)
 
 
+def is_known(key: str, *, of_column: bool = False) -> bool:
+    return key in _OF_COLUMN if of_column else key == "D2" or key in _OF_OBJECT or key in _INSIDE
+
+
 class Said(NamedTuple):
     words: list[str]
     lookups: list[tuple[str, str]]  # (a column, by its name or, where only the parent knows that, by its UId; the UId of the object it looks up)

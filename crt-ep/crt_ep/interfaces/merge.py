@@ -7,7 +7,7 @@ from pathlib import Path
 from crt_ep.application.merge.making import loose_files, plan, things_of
 from crt_ep.application.merge.plan import UNREADABLE, Plan
 from crt_ep.domain.package.architecture import levels_of
-from crt_ep.infrastructure.files.csproj import references_of
+from crt_ep.infrastructure.files.csproj import inputs_of, references_of
 from crt_ep.infrastructure.files.project import architecture_of, read_settings, usable_settings
 from crt_ep.infrastructure.files.workspace import Workspace
 from crt_ep.interfaces.index import refreshed
@@ -42,7 +42,8 @@ def show_plan(path: Path | str, section: str = "", of: str = "", limit: int = DE
             levels = levels_of(said, things_of(found, loose).keys(), {folder: package.name for folder, package in found.packages.items()})
         except ValueError as error:
             raise QueryError(text.wrong_map(str(where), str(error).splitlines())) from error
-        made = plan(found, loose, levels, {(package, file): references_of(parts.files.text(package, file).text) for package, names in loose.items() for file in names if file.lower().endswith(".csproj")})
+        written = {(package, file): parts.files.text(package, file).text for package, names in loose.items() for file in names if file.lower().endswith(".csproj")}
+        made = plan(found, loose, levels, {project: references_of(xml) for project, xml in written.items()}, {project: inputs_of(xml) for project, xml in written.items()})
         known = text.Known({item.node: item.kind for item in found.items}, _reasons(made, done.store))
         lines = text.section(made, done, known, section, of, limit, offset, call) if section or of else text.overview(made, done, known, call)
     return render("plan", lines, cut)

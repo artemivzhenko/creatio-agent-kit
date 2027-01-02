@@ -1,6 +1,6 @@
 """What a project file refers to, however it is written."""
 
-from crt_ep.infrastructure.files.csproj import references_of
+from crt_ep.infrastructure.files.csproj import inputs_of, references_of
 
 
 def test_what_a_project_refers_to():
@@ -13,6 +13,14 @@ def test_what_a_project_refers_to():
     assert references_of("<Project/>") == [] and references_of("<Project>") is None is references_of("")
 
 
+def test_which_files_a_project_names():
+    """Every element that names one, several in one word; what it takes out again it does not name."""
+    written = '\ufeff<Project xmlns="http://x/2003"><ItemGroup><Compile Include="a.cs; bin\\b%20%3bb.cs;" /><None Update="c" /><Content Remove="d" /></ItemGroup><Reference Include="E"><HintPath>\n bin/E.dll </HintPath></Reference></Project>'
+    assert inputs_of(written) == ("a.cs", "bin\\b ;b.cs", "c", "E", "bin/E.dll") and inputs_of("<Project/>") == () and inputs_of("<Project>") is None
+
+
 if __name__ == "__main__":
+    test_which_files_a_project_names()
+    print("ok test_which_files_a_project_names")
     test_what_a_project_refers_to()
     print("ok test_what_a_project_refers_to")

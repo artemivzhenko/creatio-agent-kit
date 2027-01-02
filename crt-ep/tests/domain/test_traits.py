@@ -92,7 +92,9 @@ def test_a_script_that_does_nothing_is_no_event():
         nested = {"BK4": [{"BL1": "x", "CK2": [{"BL1": SCRIPT, "CH1": body}]}]}
         for text in (line("+", "EG1.BK4", nested["BK4"][0]), line("=", f'EG1.BK4.["{UID}"].CH1', body), line("=", "EG1", nested), json.dumps({"MetaData": {"Schema": {"EG1": nested}}})):
             assert traits_of(text)[0] == ["events"] * says, (body, text)
-    assert traits_of(line("=", f'EG1.B1.["{UID}"].C4', "DoIt();"))[0] == ["events"]
+    method, body = line("+", "EG1.B1", {"UId": UID, "A3": OTHER}), line("=", f'EG1.B1.["{UID}"].C4', "DoIt();")
+    for lines in ([body], [method, body], [method, line("+", f'EG1.B1.["{UID}"].C2', True), body.replace(UID, UID.upper())], [body, line("-", f'EG1.B1.["{UID}"].C4')]):  # whether the platform runs it hangs on what other copies say
+        assert traits_of("\n".join(lines))[0] == ["events"], lines
 
 
 def test_the_records_of_defaults():

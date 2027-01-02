@@ -6,7 +6,7 @@ Errors: a file Python cannot parse, or two files for one module; an import outsi
 is neither the standard library nor this package nor listed under `outside`, or of `*`; a package of `outside` taken through a folder that is not listed for it; the current tree imported outside the bridge, or a name the bridge itself only
 imported; an import cycle between modules or between folders; an edit of `sys.path`; a use of `sys.modules`, which hands out a module without an
 import; an import of a computed name, or an import function under another name, which no rule here can judge; a private name taken from
-another folder; mutable module state nobody owns; a pure layer that reaches the outside; an exception without a card or without a use; an entry of `outside` without a use.
+another folder; mutable module state nobody owns; a pure layer that reaches the outside; a replay (`replay.state`) that takes more than `replay.takes`, or what puts copies together (`replay.fold`) and the replay beside it that would know each other: who makes a result is not the one who proves it; an exception without a card or without a use; an entry of `outside` without a use.
 Warnings: a function too long, with too many parameters or branches (`if`, conditional expression, loop, `except`, `case`).
 
 The layer of a module is that of its folder: the longest key of the table that fits. `domain.*` makes every folder in `domain` a layer of its
@@ -86,6 +86,7 @@ def check(folder: Path, config: dict) -> tuple[list[str], list[str]]:
             else:
                 problems.append(wrong)
         problems += [_private(use, module, rest, modules) for module, rest in targets]
+        problems.append(_judge_of_itself(use, [module for module, _ in targets], root, config["replay"]))
         if _is_pure(use.source, root, config["pure"]):
             problems += _impure(use, graph.origins(use.target, modules, names), config["pure"])
         errors += [where + problem for problem in problems if problem]
@@ -145,6 +146,17 @@ def _wrong_layer(source: Module, target: Module, layers: dict[str, list[str]]) -
         if its_layer == allowed if around else _is_under(name, allowed):
             return None
     return f"{source.name} ({layer or 'no layer'}) may not import {target.name}"
+
+
+def _judge_of_itself(use: Use, targets: list[str], root: str, rule: dict) -> str | None:
+    source, beside = use.source.removeprefix(f"{root}."), use.source.rpartition(".")[0]
+    parts = source.split(".")
+    is_state, is_fold = (len(rule[key].split(".")) == len(parts) and _fits(rule[key], parts) for key in ("state", "fold"))
+    if is_state and use.target.startswith(f"{root}.") and not any(_is_under(use.target.removeprefix(f"{root}."), taken) for taken in rule["takes"]):
+        return f"{source} is a replay and takes nothing of {use.target}: a part that is shared with a fold proves nothing of it"
+    if is_fold and f"{beside}.{rule['state'].rpartition('.')[2]}" in targets:
+        return f"{source} puts copies together and may not know the replay that proves it"
+    return None
 
 
 def _config_errors(config: dict, folders: list[str], root: str, unused: set[tuple[str, str]]) -> list[str]:

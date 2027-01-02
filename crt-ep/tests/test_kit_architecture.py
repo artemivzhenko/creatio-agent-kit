@@ -59,6 +59,14 @@ def test_the_empty_folders_and_every_allowed_edge_pass():
            "interfaces/cli/main.py": "from .. import start\n", "gates/lint.py": "import ast\n"})
 
 
+def test_who_proves_a_fold_shares_nothing_with_it():
+    beside = {"domain/schema/diff.py": "def parse_diff(): ...\ndef tokens(): ...\ndef apply_op(): ...\n", "domain/schema/state.py": "", "domain/object/traits.py": "", "domain/object/fold.py": "from ..schema.diff import apply_op\n"}
+    clean(beside | {"domain/object/state.py": "from ..schema.diff import parse_diff, tokens\nfrom ..schema.state import State\n"})
+    for line in ("from ..schema.diff import apply_op", "from ..schema import diff", "from .traits import x", "from .fold import x", "from . import fold", "def f():\n    from .traits import x"):
+        found(beside | {"domain/object/state.py": line + "\n"}, "domain.object.state is a replay and takes nothing of")
+    only(beside | {"domain/object/state.py": "", "domain/object/fold.py": "from .state import read\n"}, "domain.object.fold puts copies together and may not know the replay")
+
+
 def test_an_import_inside_a_function_passes_when_the_table_allows_it():
     clean({"shared/f.py": "", "application/index/scan.py": "def f():\n    from ...shared import f\n    return f\n"})
 

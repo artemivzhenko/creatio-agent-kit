@@ -143,13 +143,13 @@ def edge(source, target, via="parent", ref="uid", detail=(), name=""):
     return Dependent(source.node, source.kind, SchemaEdge(target.kind if target else "object", target.name or target.node.name if target else name, target.uid if target else None, via, ref, detail))
 
 
-def by_hand(items, edges=(), mentions=(), *, needs=None, config=None, files=None, withheld=(), lines=None, projects=None):
+def by_hand(items, edges=(), mentions=(), *, needs=None, config=None, files=None, withheld=(), lines=None, projects=None, inputs=None):
     """`needs`: {package: the packages it names}. `lines`: those of the map."""
     named = {**{item.node.package: "" for item in items}, **(needs or {})}
     packages = {name: Package.of(f"uid-{name}", name, "1", [Reference(f"uid-{other}", other) if isinstance(other, str) else other for other in (others.split() if isinstance(others, str) else others)]) for name, others in named.items()}
     found = Inventory(packages, list(items), list(edges), [Mention(source.node, name, reason) for source, name, reason in mentions], tuple(withheld))
     levels = levels_of({**(config or LEVELS), "map": lines or {"said": WORDS}}, things_of(found, files or {}).keys(), {name: name for name in packages})
-    return plan(found, files or {}, levels, projects or {})
+    return plan(found, files or {}, levels, projects or {}, inputs)
 
 
 def said(made, *but):
@@ -636,10 +636,15 @@ def test_two_of_one_path():
         assert [(one.weight, set(told(one))) for one in made.findings if one.what == "one-path"] == [(weight, {path_of(NodeId("UsrA", collection, "UsrX")), path_of(NodeId("UsrB", collection, "USRX"))})]
     two = by_hand([fact("UsrA", "UsrX", manager="M1"), fact("UsrB", "UsrX", "classic", manager="M2")])
     assert ("one-path", "stops", "UsrA/Schemas/UsrX", "UsrB/Schemas/UsrX") in said(two)
-    files = {"UsrA": ["Resources/UsrX.Entity/resource.en-US.xml", "Resources/UsrX.Entity/resource.ru-RU.xml", "Files/src/a.js", "Files/obj/x"], "UsrB": ["Files/src/a.js"]}
+    files = {"UsrA": ["Resources/UsrX.Entity/resource.en-US.xml", "Resources/UsrX.Entity/resource.ru-RU.xml", "Files/src/a.js", "Files/UsrA.csproj", "Files/obj/x"], "UsrB": ["Files/src/a.js"]}
     both = by_hand([fact("UsrB", "UsrX")], files=files, needs={"UsrA": "", "UsrB": ""})
     assert said(both) == {("one-path", "waits", "UsrA/Resources/UsrX.Entity", "UsrB/Schemas/UsrX"), ("one-path", "stops", "UsrA/Files/src/a.js", "UsrB/Files/src/a.js"), ("several-projects", "stops", "UsrCode", "UsrA", "UsrB")}
-    assert Remove("UsrA", ("Files/obj/x",)) in both.steps
+    assert Remove("UsrA", ("Files/UsrA.csproj", "Files/obj/x")) in both.steps
+    kept_by_hand = by_hand([fact("UsrB", "UsrX")], files={"UsrA": ["Files/bin/UsrScript.js"], "UsrB": []}, needs={"UsrA": "", "UsrB": ""})  # no project builds there: somebody put it there, and it moves
+    assert Move(NodeId("UsrA", "Files", "Files/bin/UsrScript.js"), "UsrCode") in kept_by_hand.steps
+    for names, moves in (((), False), (("bin\\UsrScript.js",), True), (None, True)):  # what a project names it does not make, and of one that cannot be read nobody knows what it makes
+        named = by_hand([fact("UsrB", "UsrX")], files={"UsrA": ["Files/UsrA.csproj", "Files/bin/UsrA.dll", "Files/bin/UsrScript.js"], "UsrB": []}, needs={"UsrA": "", "UsrB": ""}, inputs={("UsrA", "Files/UsrA.csproj"): names})
+        assert (Move(NodeId("UsrA", "Files", "Files/bin/UsrScript.js"), "UsrCode") in named.steps) is moves and [("Files/bin/UsrScript.js" in step.files, "Files/bin/UsrA.dll" in step.files) for step in named.steps if isinstance(step, Remove) and step.package == "UsrA"] == [(not moves, names is not None)], names
     made = by_hand([fact("UsrModel", "UsrX", "object", traits=["required"]), fact("UsrPages", "UsrX")])  # the new copy would lie where a page does
     assert ("one-path", "stops", "UsrModel/Schemas/UsrX", "UsrPages/Schemas/UsrX") in said(made)
     there = by_hand([fact("UsrPages", "UsrX"), fact("UsrPages", "usrx", manager="other"), fact("UsrPages", "UsrY", base="u-usrpages-usrx")])
