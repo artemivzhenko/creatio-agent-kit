@@ -336,7 +336,7 @@ Decided by the owner on 2026-12-28. It holds from the first tool that writes int
 | writes into a project | **required**. Without a repository the tool refuses, writes nothing and says what to do |
 | writes into a file that has changes nobody committed | it stops, names the files and goes on only after the user has said yes |
 
-- **What it is for:** the way back after a bad or a cut-off save, the exact list of what changed, and other people's work kept safe. The platform has no undo of its own.
+- **What it is for:** the way back after a bad or a cut-off save, the exact list of what changed, and other people's work kept safe. The platform has no undo of its own, but for one: a merge that was cut off in the middle it takes back itself, and a finished one git does.
 - **The platform only reads git.** It never commits, stages, stashes, switches a branch or resets. The user does.
 - **The index does not ask git what changed.** Git compares with a commit, the index with what it read last: a file edited twice without a commit looks the same to git both times. Git also does not know what depends on a file.
   Comparing the content costs as much: 0.6 s for the 7,098 files of the largest local project, `git status` 0.8 s, reading everything again 10.5 s (2026-12-28, the files already in the memory of the system).

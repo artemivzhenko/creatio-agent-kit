@@ -1,5 +1,6 @@
 """Two workspaces on the disk held against each other: from where a schema is looked at, and every other item. The packages are written here, small; and once the made-up workspace of the plan."""
 
+import hashlib
 import json
 import shutil
 import sys
@@ -11,7 +12,7 @@ sys.path.insert(0, str(HERE))
 
 import merge_workspace as M  # noqa: E402
 
-from crt_ep.application.merge.comparing import OBJECT, compare  # noqa: E402
+from crt_ep.application.merge.comparing import OBJECT, compare, may_publish  # noqa: E402
 from crt_ep.domain.schema.identity import NodeId  # noqa: E402
 from crt_ep.domain.schema.state import BY_DECISION, DIFFERENT, EQUAL, NOT_KNOWN, Allowed, Key, Mark  # noqa: E402
 from crt_ep.infrastructure.files.contents import OnDisk  # noqa: E402
@@ -45,6 +46,7 @@ class Written:
         place = self.root / "packages" / path
         place.parent.mkdir(parents=True, exist_ok=True)
         place.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+        return self
 
     def schema(self, package, name, uid, *lines, base="", parent="uid-far", manager=OBJECT, texts=None, **files):
         self.file(f"{package}/Schemas/{name}/descriptor.json", {"Descriptor": {"UId": uid, "Name": name, "ManagerName": manager, "ExtendParent": bool(base), "Parent": {"UId": base or parent, "Name": "x"}, "ModifiedOnUtc": package}})
@@ -187,6 +189,54 @@ def test_a_copy_that_names_no_event_process_below_two_that_do():
     for same in ({"two": "p1"}, {"own": ['= MetaData.Schema.EG1.UId "p3"']}):
         assert held(written("UsrB", **same), written("UsrA", **same), is_together=True).verdicts[ORDER].word == EQUAL, same
     assert held(written("UsrA"), written("UsrA")).verdicts[ORDER].word == EQUAL
+
+
+def test_the_descriptor_of_a_package_is_compared():
+    """Found by the design of S78-T04: one that lost its version was `equal`. What it needs is in the views, and its date is none of anybody."""
+    was = {"UId": "u", "Name": "UsrA", "PackageVersion": "1", "ModifiedOnUtc": 1, "UsrMore": [1]}
+    def written(beside=None, **said):
+        return lambda folder: Written(folder, UsrB="").file("UsrA/descriptor.json", {"Descriptor": {key: value for key, value in (was | said).items() if value is not None}, **({"Y": 1} | (beside or {}))})
+    at = NodeId("UsrA", "Files", "descriptor.json")
+    for change, path in (({"PackageVersion": None}, ("Descriptor", "PackageVersion")), ({"PackageVersion": "2"}, ("Descriptor", "PackageVersion")), ({"UsrMore": [True]}, ("Descriptor", "UsrMore")), ({"beside": {"Z": 1, "Y": 1}}, ("Z",))):
+        verdict = held(written(), written(**change)).verdicts[at]
+        assert held(written(), written(beside={"Y": 2})).verdicts[at].word == DIFFERENT
+        assert verdict.word == DIFFERENT and [one.path for _, one in verdict.left] == [("descriptor", *path)], change
+        [(view, one)] = verdict.left
+        assert held(written(), written(**change), allowed={at: [Allowed(view, *one, "the owner")]}).verdicts[at].word == BY_DECISION
+    assert held(written(), written(UId="v")).verdicts[at].word == DIFFERENT
+    # It is followed by who it is, into another folder; and one that is gone has to be one that was to go (M17)
+    gone, moved = lambda folder: Written(folder, UsrB=""), lambda **said: lambda folder: Written(folder, UsrB="").file("UsrZ/descriptor.json", {"Descriptor": {**was, **said}, "Y": 1})
+    assert held(written(), gone).verdicts[at].word == DIFFERENT and at not in held(written(), gone, emptied={"UsrA"}).verdicts
+    assert held(written(), moved()).verdicts[at].word == EQUAL and [one.path for _, one in held(written(), moved(Name="UsrZ"), emptied={"UsrA"}).verdicts[at].left] == [("descriptor", "Descriptor", "Name")]
+    assert held(written(), written(ModifiedOnUtc=2, DependsOn=[{"UId": Written.uid("UsrB"), "Name": "UsrB"}])).verdicts[at].word == EQUAL
+
+
+def test_what_an_answer_stands_on():
+    """S78-T04: who publishes has to show that all of it was compared. A file that is another one when it is asked for again is none that anybody knows."""
+    write = lambda folder: Written(folder, UsrA="").schema("UsrA", "UsrPage", "uid-page", manager=PAGE, js="x").file("UsrA/Files/src/a.js", "y")
+    with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as other:
+        write(one), write(other)
+        answer = compare(OnDisk(one), OnDisk(other))
+        places = {("UsrA", path) for path in ("descriptor.json", "Schemas/UsrPage/descriptor.json", "Schemas/UsrPage/metadata.json", "Schemas/UsrPage/UsrPage.js", "Files/src/a.js")}
+        assert [dict(side) for side in answer.seen] == [{(package, path): hashlib.sha256((Path(one) / "packages" / package / path).read_bytes()).hexdigest() for package, path in places}] * 2 and may_publish(answer) == {}
+
+        class Changing(OnDisk):
+            times = 0
+
+            def read(self, package, path):
+                self.times += path.endswith("UsrPage/descriptor.json")
+                return super().read(package, path) + b" " * (self.times if path.endswith("UsrPage/descriptor.json") else 0)
+        verdicts = may_publish(compare(Changing(one), Changing(other)))
+        assert verdicts.keys() == {(PAGE, "uid-page")} and "is another one than a moment ago" in verdicts[PAGE, "uid-page"].reasons[0]
+
+
+def test_who_may_publish():
+    """All of an answer says it: one thing that is another one, or that nobody knows, and nothing is published."""
+    write = lambda text: lambda folder: Written(folder, UsrA="").file("UsrA/Files/a.js", "a").file("UsrA/Files/b.js", text)
+    at = NodeId("UsrA", "Files", "Files/b.js")
+    assert may_publish(held(write("b"), write("c"))).keys() == {at}
+    [(view, one)] = held(write("b"), write("c")).verdicts[at].left
+    assert may_publish(held(write("b"), write("c"), allowed={at: [Allowed(view, *one, "the owner")]})) == {}
 
 
 def test_what_was_not_read_the_first_time_stays_unread():
@@ -360,12 +410,12 @@ def test_what_moves_as_it_is():
                 made.file(f"{package}/{path}", content)
         return write
     nodes = {NodeId("UsrOld", *place): NodeId("UsrNew", *place) for place in (("Data", "UsrRows"), ("SqlScripts", "UsrDo"), ("Files", "Files/src/a.js"), ("Resources", "UsrFar.Entity"))}
-    page, flow = (PAGE, "uid-page"), ("ProcessSchemaManager", "uid-flow")
+    page, flow, both = (PAGE, "uid-page"), ("ProcessSchemaManager", "uid-flow"), {NodeId(package, "Files", "descriptor.json") for package in ("UsrOld", "UsrNew")}
     moved = held(written("UsrOld"), written("UsrNew"), moves=nodes, is_together=True)
-    assert set(moved.verdicts) == {page, flow, *nodes} and {moved.verdicts[node].word for node in nodes} == {EQUAL} and not [one for key in (page, flow) for view, one in moved.verdicts[key].differences if not view]
+    assert set(moved.verdicts) == {page, flow, *nodes, *both} and {moved.verdicts[node].word for node in nodes} == {EQUAL} and not [one for key in (page, flow) for view, one in moved.verdicts[key].differences if not view]
     unnamed = held(written("UsrOld"), written("UsrNew")).verdicts
     assert all(unnamed[place].word == DIFFERENT for pair in nodes.items() for place in pair)
-    assert held(written("UsrOld"), written("UsrOld"), moves=dict.fromkeys(nodes)).verdicts.keys() == {page, flow, *nodes}  # taken away, it says, and there it is
+    assert held(written("UsrOld"), written("UsrOld"), moves=dict.fromkeys(nodes)).verdicts.keys() == {page, flow, *nodes, *both}  # taken away, it says, and there it is
     assert held(written("UsrOld"), written("UsrOld", body="b")).verdicts[page].word == DIFFERENT
     told_of = [held(written("UsrOld", told_in=key), written("UsrNew", told_in=key), moves=nodes, is_together=True).verdicts[flow].left for key in ("A5", "FB2")]
     assert not told_of[0] and [one.path for _, one in told_of[1]] == [("copies", "1", "metadata.json")]

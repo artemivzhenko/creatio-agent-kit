@@ -10,7 +10,7 @@ from pathlib import Path
 
 from crt_ep.gates import kit_architecture
 
-CONFIG = json.loads(kit_architecture.CONFIG.read_text(encoding="utf-8")) | {"outside": {}, "exceptions": [], "state_owners": {}}  # the planted trees use none of either, and an unused entry is an error
+CONFIG = json.loads(kit_architecture.CONFIG.read_text(encoding="utf-8")) | {"outside": {}, "exceptions": [], "state_owners": {}, "writers": {"layer": "infrastructure", "modules": []}}  # the planted trees use none of either, and an unused entry is an error
 PORTS_SEE_USE_CASES = CONFIG["layers"] | {"application.ports": ["domain", "shared", "application.index", "application.queries"]}  # a looser table, so that a re-export has a way to take
 SKELETON = [path.relative_to(kit_architecture.PACKAGE).as_posix() for path in kit_architecture.PACKAGE.rglob("__init__.py")]
 
@@ -65,6 +65,19 @@ def test_who_proves_a_fold_shares_nothing_with_it():
     for line in ("from ..schema.diff import apply_op", "from ..schema import diff", "from .traits import x", "from .fold import x", "from . import fold", "def f():\n    from .traits import x"):
         found(beside | {"domain/object/state.py": line + "\n"}, "domain.object.state is a replay and takes nothing of")
     only(beside | {"domain/object/state.py": "", "domain/object/fold.py": "from .state import read\n"}, "domain.object.fold puts copies together and may not know the replay")
+
+
+def test_only_one_publishes_and_the_writers_are_listed():
+    """S78-T04: what lies ready goes through the comparison, and nobody writes beside it."""
+    listed = {"layer": "infrastructure", "modules": ["infrastructure.files.changes"]}
+    door = {"application/merge/applying.py": "def f(ready):\n    ready.publish()\n"}
+    clean(door)
+    only(door | {"application/merge/other.py": "def f(ready):\n    act = ready.publish\n    act()\n"}, "other.py:2", "publish is for application.merge.applying alone")
+    only({"application/merge/applying.py": "X = 1\n"}, "application.merge.applying uses no publish any more")
+    for line, what in {"os.replace(a, b)": "os.replace", "a.write_bytes(b)": "write_bytes", "a.unlink()": "unlink", "open(a, 'ab')": "open", "a.open(mode='r+b')": "open", "shutil.rmtree(a)": "shutil.rmtree", "a.replace(b)": "replace", "a.replace(target=b)": "replace", "open(a, b)": "open", "a.open(b)": "open", "open(a, mode=b)": "open", "io.open(a, 'w')": "open", "from os import remove": "os.remove"}.items():
+        only({"infrastructure/site/way.py": f"import io\nimport os\nimport shutil\n\n\ndef f(a, b):\n    {line}\n"}, "way.py:7", f"{what} writes, and crt_ep.infrastructure.site.way is no listed writer")
+    clean({"infrastructure/site/way.py": "import gzip\n\n\ndef f(a):\n    a.open('rb')\n    return open(a), 'x'.replace('a', 'b'), a.open(), gzip.open(a), open(a, 'r', encoding='utf-8')\n", "infrastructure/files/changes.py": "import os\n\n\ndef f(a):\n    os.unlink(a)\n"}, writers=listed)
+    only({"infrastructure/files/changes.py": "X = 1\n"}, "infrastructure.files.changes writes nothing any more", writers=listed)
 
 
 def test_an_import_inside_a_function_passes_when_the_table_allows_it():

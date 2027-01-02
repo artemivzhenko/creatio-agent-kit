@@ -13,6 +13,8 @@ from crt_ep.domain.package.model import Package
 from crt_ep.domain.schema.identity import Identity, NodeId
 
 OWN_FOLDER = ".creatio-index"  # below the workspace folder: what the index writes itself, so it is no part of what it looks at
+MARK = ".creatio-merge-in-progress"  # in the workspace folder while an apply is under way, or when it was cut off. The name and the first two lines are those of the current tree, so that stops as well
+BOX = ".creatio-merge-files"  # beside it: what an apply of this tree takes away or has not put in its place, and its journal
 BASES = ".creatio-bases"  # below the workspace folder: the bases of objects fetched from a site
 
 type Stats = dict[str, list[int]]  # path -> [size, time in ns], as an entry holds it

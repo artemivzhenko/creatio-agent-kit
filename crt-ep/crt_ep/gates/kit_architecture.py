@@ -6,7 +6,7 @@ Errors: a file Python cannot parse, or two files for one module; an import outsi
 is neither the standard library nor this package nor listed under `outside`, or of `*`; a package of `outside` taken through a folder that is not listed for it; the current tree imported outside the bridge, or a name the bridge itself only
 imported; an import cycle between modules or between folders; an edit of `sys.path`; a use of `sys.modules`, which hands out a module without an
 import; an import of a computed name, or an import function under another name, which no rule here can judge; a private name taken from
-another folder; mutable module state nobody owns; a pure layer that reaches the outside; a replay (`replay.state`) that takes more than `replay.takes`, or what puts copies together (`replay.fold`) and the replay beside it that would know each other: who makes a result is not the one who proves it; an exception without a card or without a use; an entry of `outside` without a use.
+another folder; mutable module state nobody owns; a pure layer that reaches the outside; a replay (`replay.state`) that takes more than `replay.takes`, or what puts copies together (`replay.fold`) and the replay beside it that would know each other: who makes a result is not the one who proves it; a name of `doors` used anywhere but in its module; a file or a folder written, renamed or removed in the layer of `writers` by a module that is not listed; an exception without a card or without a use; an entry of `outside` without a use.
 Warnings: a function too long, with too many parameters or branches (`if`, conditional expression, loop, `except`, `case`).
 
 The layer of a module is that of its folder: the longest key of the table that fits. `domain.*` makes every folder in `domain` a layer of its
@@ -50,6 +50,8 @@ WRITERS = {"add", "append", "appendleft", "clear", "difference_update", "discard
 PAST_THE_IMPORTS = {"sys.path": "an edit of sys.path", "site.addsitedir": "an edit of sys.path",
                     "sys.modules": "sys.modules is a way round the imports: import the module"}
 OUTSIDE = {"open", "input", "print", "breakpoint", "eval", "exec", "compile", "__builtins__"}
+WRITES = ("os.replace", "os.rename", "os.renames", "os.remove", "os.unlink", "os.rmdir", "os.removedirs", "os.mkdir", "os.makedirs", "os.truncate", "os.link", "os.symlink", "shutil")
+WRITING = {"write_bytes", "write_text", "unlink", "rmdir", "mkdir", "touch", "rename", "symlink_to", "hardlink_to"}  # of a path, whatever it is called
 BRANCHES = (ast.If, ast.IfExp, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.match_case)
 
 
@@ -93,6 +95,8 @@ def check(folder: Path, config: dict) -> tuple[list[str], list[str]]:
     errors += [f"{module.path}:{node.lineno}: {node.id} reaches the outside, and this layer is pure" for module in modules.values()
                if _is_pure(module.name, root, config["pure"]) for node in ast.walk(module.tree)
                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in OUTSIDE]
+    errors += _past_the_door(modules, root, config["doors"])
+    errors += _not_listed_writers(modules, names, uses, root, config["writers"])
     errors += _config_errors(config, graph.packages_of(modules), root, excepted - used)
     errors += [f"{CONFIG.name}: nothing in {folder} imports {package} any more" for package, folder in sorted(outside - imported)]
     errors += _cycles(modules, graph.edges_of(modules, uses))
@@ -157,6 +161,34 @@ def _judge_of_itself(use: Use, targets: list[str], root: str, rule: dict) -> str
     if is_fold and f"{beside}.{rule['state'].rpartition('.')[2]}" in targets:
         return f"{source} puts copies together and may not know the replay that proves it"
     return None
+
+
+def _past_the_door(modules: dict[str, Module], root: str, doors: dict[str, str]) -> list[str]:
+    """Not seen: the name taken by its text (`getattr(ready, "publish")`) or bound by a pattern (`case Ready(publish=act)`). It is there for who does not know of the door, and no wall for who wants to go round it."""
+    found = [(module, node) for module in modules.values() for node in ast.walk(module.tree) if isinstance(node, ast.Attribute) and node.attr in doors]
+    errors = [f"{module.path}:{node.lineno}: {node.attr} is for {doors[node.attr]} alone: who goes another way has not been asked what speaks against it" for module, node in found if module.name != f"{root}.{doors[node.attr]}"]
+    return errors + [f"{CONFIG.name}: {door} uses no {name} any more" for name, door in doors.items() if f"{root}.{door}" in modules and not any(node.attr == name for _, node in found)]
+
+
+def _writes(call: ast.Call, names: Names) -> bool:
+    """A method of a path that writes, whatever the path is called; `replace` with one word, or with `target`, is that of a path, a text takes two. And an `open` whose mode is no plain word of reading."""
+    called = call.func.attr if isinstance(call.func, ast.Attribute) else call.func.id if isinstance(call.func, ast.Name) else ""
+    if called != "open":
+        return isinstance(call.func, ast.Attribute) and (called in WRITING or called == "replace" and [len(call.args), *(word.arg for word in call.keywords)] in ([1], [0, "target"]))
+    is_of_a_path = isinstance(call.func, ast.Attribute) and not any(name.split(".")[0] in sys.stdlib_module_names for name in graph.dotted_names(call.func, names))
+    mode = next((word.value for word in call.keywords if word.arg == "mode"), call.args[0 if is_of_a_path else 1] if len(call.args) > (0 if is_of_a_path else 1) else None)
+    return mode is not None and not (isinstance(mode, ast.Constant) and isinstance(mode.value, str) and set(mode.value) <= set("rbt"))
+
+
+def _not_listed_writers(modules: dict[str, Module], names: dict[str, Names], uses: list[Use], root: str, writers: dict) -> list[str]:
+    found = {(use.source, use.line, use.target) for use in uses if use.how != "import" and any(_is_under(use.target, name) for name in WRITES)}
+    for name, module in modules.items():
+        for node in ast.walk(module.tree):
+            if isinstance(node, ast.Call) and _writes(node, names[name]):
+                found.add((name, node.lineno, node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id))
+    layer, listed = f"{root}.{writers['layer']}", {f"{root}.{name}" for name in writers["modules"]}
+    errors = [f"{modules[source].path}:{line}: {what} writes, and {source} is no listed writer" for source, line, what in sorted(found) if _is_under(source, layer) and source not in listed]
+    return errors + [f"{CONFIG.name}: {name} writes nothing any more" for name in sorted(listed & modules.keys() - {source for source, _, _ in found})]
 
 
 def _config_errors(config: dict, folders: list[str], root: str, unused: set[tuple[str, str]]) -> list[str]:

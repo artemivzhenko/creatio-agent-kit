@@ -7,12 +7,14 @@ from pathlib import Path
 from crt_ep.application.merge.making import loose_files, plan, things_of
 from crt_ep.application.merge.plan import UNREADABLE, Plan
 from crt_ep.domain.package.architecture import levels_of
+from crt_ep.infrastructure.files.changes import interrupted, root_of
 from crt_ep.infrastructure.files.csproj import inputs_of, references_of
 from crt_ep.infrastructure.files.project import architecture_of, read_settings, usable_settings
 from crt_ep.infrastructure.files.workspace import Workspace
 from crt_ep.interfaces.index import refreshed
 from crt_ep.interfaces.text import DEFAULT_LIMIT, Call, Cut, default_call, render, uncut
 from crt_ep.interfaces.text import merge as text
+from crt_ep.interfaces.text.applying import told_of
 from crt_ep.interfaces.text.index import page
 from crt_ep.shared.errors import QueryError, UnreadableFile
 
@@ -22,6 +24,8 @@ def show_plan(path: Path | str, section: str = "", of: str = "", limit: int = DE
     page([], call, limit, offset=offset)
     if (offset or limit != DEFAULT_LIMIT) and not (section or of):
         raise QueryError(f"limit and offset are for a section, and the page has one length; the sections are {', '.join(text.SECTIONS)}")
+    if broken_off := interrupted(root_of(path)):  # before the packages are looked for: there can be none just now
+        raise QueryError("\n".join(told_of(broken_off)))
     files = Workspace(path)
     if files.is_one:
         raise QueryError(f"{path} is one package: a plan is made of a whole workspace, {files.root}")

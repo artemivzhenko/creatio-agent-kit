@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from crt_ep.application.ports.files import Text
@@ -15,6 +16,16 @@ from crt_ep.shared.text import is_text
 from . import scan
 from .files import decode_text, read_text
 from .look import Look, look, stamp_of
+
+
+def package_of(folder: str, text: Callable[[], str], path: str) -> Package:
+    """`text`: of its descriptor. One without a name has that of the folder. `path`: for the ValueError when it is none."""
+    try:
+        said = Package({"Name": folder, **json.loads(text())["Descriptor"]})
+        said.check()
+    except (ValueError, KeyError, TypeError, RecursionError) as error:
+        raise ValueError(f"{path}: {type(error).__name__}: {error}") from error
+    return said
 
 
 class Workspace:
@@ -48,14 +59,8 @@ class Workspace:
         return Text(file.text, file.encoding == "cp1251", binary=binary)
 
     def package(self, package: str) -> Package:
-        """A descriptor without a name has that of the folder."""
         file = self.folder / package / "descriptor.json"
-        try:
-            said = Package({"Name": package, **json.loads(read_text(file).text)["Descriptor"]})
-            said.check()
-        except (ValueError, KeyError, TypeError, RecursionError) as error:
-            raise ValueError(f"{file.relative_to(self.root).as_posix()}: {type(error).__name__}: {error}") from error
-        return said
+        return package_of(package, lambda: read_text(file).text, file.relative_to(self.root).as_posix())
 
     def schemas(self, look: Look) -> tuple[dict[str, Identity], frozenset[str], frozenset[str]]:
         found, unread, nobody = {}, set(), set()

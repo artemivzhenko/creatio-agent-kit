@@ -6,23 +6,23 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from itertools import combinations
 from typing import NamedTuple
 
-from crt_ep.application.ports.contents import Contents
+from crt_ep.application.ports.contents import Contents, Place
 from crt_ep.domain.object import state as of_object
 from crt_ep.domain.object.traits import is_known
 from crt_ep.domain.package.dependencies import reach
-from crt_ep.domain.package.files import BUILT, builds_of, sort_of
 from crt_ep.domain.schema import plain_state
 from crt_ep.domain.schema.identity import Identity, NodeId, path_of
 from crt_ep.domain.schema.layers import NO_BASE, SEVERAL_OWN, Layer, Ordered, across, is_before, layer_of
 from crt_ep.domain.schema.model import identity_of
-from crt_ep.domain.schema.state import Allowed, Reason, State, Verdict, differences, judge
+from crt_ep.domain.schema.state import BY_DECISION, EQUAL, Allowed, Reason, State, Verdict, differences, judge
 from crt_ep.domain.schema.views import SchemaKey, Side, views
 
 OBJECT = "EntitySchemaManager"
+DESCRIPTOR = "descriptor.json"
 _SILENT = of_object.read("", {}, {}, {}, "", True)  # a copy that says nothing
 
 
@@ -34,14 +34,21 @@ class Answer(NamedTuple):
     gone: tuple[str, ...]
     built: int  # files a build left beside its project, on both sides: they are not compared
     unknown: Counter[str]  # keys of objects that nobody here knows, and how often: they are compared as they stand
+    seen: tuple[Mapping[Place, str | OSError], Mapping[Place, str | OSError]]  # before and then, every file all this was told from: its digest, or why there is none
+
+
+def may_publish(answer: Answer) -> dict[SchemaKey | NodeId, Verdict]:
+    """What speaks against it: all that is neither equal nor different by decision. Nothing: what lies ready may be published. This is the one place that says so."""
+    return {what: verdict for what, verdict in answer.verdicts.items() if verdict.word not in (EQUAL, BY_DECISION)}
 
 
 def compare(before: Contents, after: Contents, moves: Mapping[NodeId, NodeId | None] | None = None, allowed: Mapping[SchemaKey | NodeId, Iterable[Allowed]] | None = None, *,
-            is_together: bool = False, may_gain: bool = False) -> Answer:
-    """`moves`: where an item that is no schema is then; None: a step takes it away. One that is not named stays. A schema is found by who it is.
+            emptied: Collection[str] = (), is_together: bool = False, may_gain: bool = False) -> Answer:
+    """`moves`: where an item that is no schema is then; None: a step takes it away. One that is not named stays. A schema is found by who it is, and so is a package.
+    `emptied`: the packages that are to go; any other one that is not there then is a difference.
     `equal`: over every base that these lines can have been written on, within the two limits in the head of `domain/object/state.py`."""
     uids = frozenset(package.uid.lower() for side in (before, after) for package in side.packages().values() if package.uid)
-    old, new = _Workspace(before, uids), _Workspace(after, uids)
+    old, new = _Workspace(_Seen(before), uids), _Workspace(_Seen(after), uids)
     moves, allowed, verdicts, unknown = moves or {}, allowed or {}, {}, Counter()
 
     def ask(what: SchemaKey | NodeId, seen: Iterable[tuple[tuple[str, ...], State | None, State | None]]) -> None:
@@ -54,12 +61,19 @@ def compare(before: Contents, after: Contents, moves: Mapping[NodeId, NodeId | N
             unknown.update(_unknown_keys(states[0][2]))
     there = {node: moves.get(node, node) for node in old.others}
     for node in sorted(old.others, key=path_of):
+        was = old.alone(node)  # read, also when a step takes it away: who publishes that has to have it in `seen`
         if there[node]:
-            ask(node, [((), old.alone(node), new.alone(there[node]))])
+            ask(node, [((), was, new.alone(there[node]))])
     for node in sorted(new.others.keys() - {*there.values()}, key=path_of):
         ask(node, [((), None, new.alone(node))])
     here, then = old.side.reach.keys(), new.side.reach.keys()
-    return Answer(verdicts, old.names | new.names, tuple(sorted(then - here)), tuple(sorted(here - then)), old.built + new.built, unknown)
+    by_uid = {package.uid.lower(): folder for folder, package in new.packages.items() if package.uid}
+    said = {package: new.descriptor(package) for package in sorted(then)}  # of a new one as well: who publishes it has to have it read here
+    for folder, package in sorted(old.packages.items()):
+        was, there = old.descriptor(folder), by_uid.get(package.uid.lower(), folder)
+        if there in said or folder not in emptied:
+            ask(NodeId(folder, "Files", DESCRIPTOR), [((), was, said.get(there))])
+    return Answer(verdicts, old.names | new.names, tuple(sorted(then - here)), tuple(sorted(here - then)), old.built + new.built, unknown, (old.contents.digests, new.contents.digests))
 
 
 def _unknown_keys(state: State) -> Iterator[str]:
@@ -67,6 +81,27 @@ def _unknown_keys(state: State) -> Iterator[str]:
     yield from (key for key in said if isinstance(key, str) and not is_known(key))
     columns = said.get("D2")
     yield from (f"D2.{key}" for column in (columns.values() if isinstance(columns, dict) else ()) if isinstance(column, dict) for key in column if isinstance(key, str) and not is_known(key, of_column=True))
+
+
+class _Seen:
+    """Contents, and what every file was when it was read. Who reads one again gets the same, or an error: an answer stands on one state of it."""
+
+    def __init__(self, contents: Contents):
+        self._contents, self.digests = contents, {}
+        self.packages, self.items, self.built, self.texts = contents.packages, contents.items, contents.built, contents.texts
+
+    def read(self, package: str, path: str) -> bytes:
+        known = self.digests.get((package, path))
+        if isinstance(known, OSError):
+            raise known
+        try:
+            raw = self._contents.read(package, path)
+            if self.digests.setdefault((package, path), found := hashlib.sha256(raw).hexdigest()) != found:
+                raise OSError("it is another one than a moment ago")
+        except OSError as error:
+            self.digests[package, path] = error
+            raise
+        return raw
 
 
 class _Files(NamedTuple):
@@ -79,20 +114,16 @@ class _Files(NamedTuple):
 
 
 class _Workspace:
-    """One side, read. A file is read once, when somebody asks for its schema."""
+    """One side, read. A file is read when somebody asks for its schema."""
 
-    def __init__(self, contents: Contents, uids: frozenset[str]):
+    def __init__(self, contents: _Seen, uids: frozenset[str]):
         self.contents, self.uids, self.packages = contents, uids, contents.packages()
-        items, paths = contents.items(), {}
-        for node, files in items.items():
-            paths.setdefault(node.package, []).extend(files)
-        builds = {package: builds_of(files, {path: self._inputs(package, path) for path in files if path.lower().endswith(".csproj")}) for package, files in paths.items()}
-        self.items = {node: kept for node, files in items.items() if (kept := tuple(path for path in files if sort_of(path, builds[node.package]) != BUILT))}
-        self.built = sum(map(len, items.values())) - sum(map(len, self.items.values()))
+        items, built = contents.items(), frozenset(contents.built())
+        self.items = {node: kept for node, files in items.items() if (kept := tuple(path for path in files if (node.package, path) not in built))}
+        self.built = len(built)
         self.others = dict(self.items)
         self.identities: dict[Layer, Identity] = {}
         self.names: dict[SchemaKey, str] = {}
-        self._descriptors: dict[NodeId, bytes | OSError] = {}  # as they were read the first time: who a copy is was told from that
         layers: dict[SchemaKey, list[Layer]] = {}
         for node in [node for node in self.items if node.collection == "Schemas"]:
             identity = self._identity(node)
@@ -114,21 +145,11 @@ class _Workspace:
         self._states: dict[tuple[Layer, ...], State] = {}
         self._matters: dict[tuple[Layer, Layer], bool] = {}
 
-    def _inputs(self, package: str, path: str) -> Iterable[str] | None:
-        try:
-            return self.contents.inputs(self.contents.read(package, path))
-        except OSError:
-            return None
-
     def _identity(self, node: NodeId) -> Identity | None:
         """None: nobody can say who it is. Then it is an item like any other, and equal as long as its files are."""
         try:
-            raw = self._descriptors[node] = self.contents.read(node.package, f"Schemas/{node.name}/descriptor.json")
-            return identity_of(json.loads(raw.decode("utf-8-sig"))["Descriptor"])
-        except OSError as error:
-            self._descriptors[node] = error
-            return None
-        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return identity_of(json.loads(self.contents.read(node.package, f"Schemas/{node.name}/descriptor.json").decode("utf-8-sig"))["Descriptor"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             return None
 
     def state(self, line: Sequence[Ordered]) -> State | None:
@@ -190,14 +211,11 @@ class _Workspace:
         for path in self.items[node]:
             inside = path.removeprefix(f"{node.collection}/{node.name}/")
             try:
-                raw = self._descriptors.pop(node, None) if inside == "descriptor.json" and node.collection == "Schemas" else None
-                if isinstance(raw, OSError):
-                    raise raw
-                raw = self.contents.read(node.package, path) if raw is None else raw
+                raw = self.contents.read(node.package, path)
             except OSError as error:
                 why.append(Reason(f"{node.package}/{path} cannot be opened: {error}"))  # nobody knows what is in it, here or there
                 continue
-            every.append((path, hashlib.sha256(raw).hexdigest()))
+            every.append((path, self.contents.digests[node.package, path]))
             if path.lower().startswith("resources/") and path.lower().endswith(".xml"):
                 try:
                     culture, values = self.contents.texts(path, raw)
@@ -215,6 +233,13 @@ class _Workspace:
             return None
         files = self._files(node)
         return plain_state.state_of([files.digests], [files.texts], why=files.why)
+
+
+    def descriptor(self, package: str) -> State:
+        try:
+            return plain_state.descriptor_of(self.contents.read(package, DESCRIPTOR))
+        except (OSError, ValueError, AttributeError, RecursionError) as error:
+            return State({}, (Reason(f"{package}/{DESCRIPTOR} cannot be read: {error}"),))
 
 
 def _schema_of(layer: Layer) -> SchemaKey:

@@ -10,12 +10,12 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
-from crt_ep.application.ports.files import BASES, OWN_FOLDER, Snapshot, is_answered
+from crt_ep.application.ports.files import BASES, BOX, MARK, OWN_FOLDER, Snapshot, is_answered
 from crt_ep.domain.schema.identity import NodeId
 from crt_ep.shared.text import digest
 
@@ -122,6 +122,40 @@ class Look:
                 for path, stamp in stats.items():
                     put(self.path(package, path), stamp)
         return Look(self.base, tree, frozenset(link for link in self.links if not link.startswith(roots)), self.refused, self)
+
+    def changed(self, gone: Iterable[str], new: Mapping[str, list[int]]) -> Look:
+        """As if these files had gone and come, by their paths as the disk spells them. A folder that only they were in goes with them, and one that is there keeps its name."""
+        tree = {folder: dict(names) for folder, names in self.tree.items()}
+        for path in gone:
+            folder, _, name = path.rpartition("/")
+            del tree[folder][name]
+            while not tree[folder] and folder != self.base:
+                del tree[folder]
+                folder, _, name = folder.rpartition("/")
+                del tree[folder][name]
+        spelled = {norm(folder): folder for folder in tree}
+
+        def place(folder: str) -> str:
+            if norm(folder) not in spelled:
+                above, _, name = folder.rpartition("/")
+                above = place(above)
+                tree[above][name] = None
+                spelled[norm(folder)] = _joined(above, name)
+                tree[spelled[norm(folder)]] = {}
+            return spelled[norm(folder)]
+
+        for path, stamp in new.items():
+            folder, _, name = path.rpartition("/")
+            tree[place(folder)][name] = stamp
+        return Look(self.base, tree, self.links, self.refused)
+
+    def other_than(self, other: Look) -> set[str]:
+        """Every path that is another one in one of the two, or not there."""
+        return {_joined(folder, name) for one, two in ((self, other), (other, self)) for folder, names in one.tree.items()
+                for name, stamp in names.items() if two.tree.get(folder, {}).get(name, False) != stamp}
+
+    def as_on_disk(self, path: str) -> str | None:
+        return self._real(path)
 
     # ---------- the tree ----------
 
@@ -232,7 +266,7 @@ def look(folder: Path, root: Path) -> Look:
         names = tree[name] = {}
         for entry in found:
             inside, beyond = _joined(name, entry.name), above
-            if not name and norm(entry.name) == norm(OWN_FOLDER):
+            if not name and norm(entry.name) in map(norm, (OWN_FOLDER, BOX, MARK)):
                 continue
             names[entry.name] = stamps[entry.name]
             if stamps[entry.name] is not None:

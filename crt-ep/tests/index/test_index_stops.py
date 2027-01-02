@@ -35,6 +35,7 @@ import workspace as W  # noqa: E402
 EXPECTED_FORMAT = 18
 # Of the sources under that number. When they are newer than it, the reason why it stays goes here.
 # 2027-01-02: `merge.py` renames the event process of a layer that is folded; nothing the index takes from it (`layers_in_order`, `Layer`, `js_string_list`) is touched.
+# 2027-01-02: `look.py` can say how it would be after a change, and where it differs from another one, and leaves out the files of an apply under way, which lie in the workspace folder; `workspace.py` reads the descriptor of a package in a function of its own. What both say of the disk is the same.
 # 2027-01-02: `traits.py` answers one question more, which keys it knows; what it says for an entry is the same.
 EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
     "extractors": {
@@ -85,7 +86,7 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/usertask/__init__.py": "77899771a33400d360c11765950b9484b59fabb528a80fc9e67dcc3d5c2d77cd",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/usertask/schema.py": "71d6640135d9d6ce845b86d02f548fee28af3699ee8624097960a9f1e1a1047f",
         "crt-ep/crt_ep/application/index/build.py": "8d77ee705fa2af0ab22cde622d342e444a084d68e1817e30d09c6aa670a28db1",
-        "crt-ep/crt_ep/application/ports/files.py": "e50ca63726e5777b3d7a71d3c66c040a293813e0037a17f78dd32d53f37abb9b",
+        "crt-ep/crt_ep/application/ports/files.py": "745f1562cb25416ec47dddadaa0b3de7e8afa3c5b5d237dab43676aa386adaf7",
         "crt-ep/crt_ep/application/ports/kinds.py": "2b1ae676ce65017fd14b542010ddc548794d57a67bba919784f3ff2db2269742",
         "crt-ep/crt_ep/application/ports/store.py": "b2335d93891c0ad62cb138a742eae4b57ada505b2151085e0ff376e7c8996e0c",
         "crt-ep/crt_ep/domain/csharp/outline.py": "84ac90363e84c6403a6f0771d3d1ff1fccd1aaacd74bef2d879d8f4c0f8d195d",
@@ -113,11 +114,11 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "crt-ep/crt_ep/domain/schema/model.py": "5b2220be181960c0c247a7019189cb73ef230195e81f46a095154eae6c7957b8",
         "crt-ep/crt_ep/domain/schema/names.py": "fb4b34c4df2f2498662ff0a079e5510043da0b396dcf088ac502358dcae852c6",
         "crt-ep/crt_ep/infrastructure/files/formats.py": "a8300794e2e8441c8d0b38b8e2977a5d970058de16d65a9ae058e01d88b5467a",
-        "crt-ep/crt_ep/infrastructure/files/look.py": "bfa81aa0f1665a6f22b842e91b0534f2613a67d4d46cc5df8a2fe494d49b3ec9",
+        "crt-ep/crt_ep/infrastructure/files/look.py": "196b55dd3408be9b5f10c3f9c59137f1d0dc22329d4afea79b77f34deb62e0df",
         "crt-ep/crt_ep/infrastructure/files/project.py": "812443e48c11dad0359d31a8754e091d6ff8e58d27c705c412a8c80d60af0a8f",
         "crt-ep/crt_ep/infrastructure/files/scan.py": "b77219e97ba4f3d0e381f52dd1c8f255bcf1bd3bf6bca1f2db8e544b50911250",
         "crt-ep/crt_ep/infrastructure/files/store.py": "d4a4dcab11e6066ffaf216d8f8692e71ad5065c345ed9308f746c2a124c58eae",
-        "crt-ep/crt_ep/infrastructure/files/workspace.py": "1de287f52ec097ba0a124989f9a280662c87e358da38f5fc14334bca61edb326",
+        "crt-ep/crt_ep/infrastructure/files/workspace.py": "047657b2c1d1fd5e1483ac26be413f813744d310b4b20a4948606e208a517b97",
         "crt-ep/crt_ep/infrastructure/index/store.py": "0c657e1dae481ad0eb0e91ed988381ae30dbde500b9c1b7211c23e45e267c07a",
         "crt-ep/crt_ep/infrastructure/index/tables.py": "09759b0569f8bfd4c0f35feb7a478b6265ab718997c06ad006bb05e654f5a8c7",
         "crt-ep/crt_ep/infrastructure/site/installation.py": "43cbbaf89da041e370b1bca09e873d3de61be098dc7132537ffb2e7a20f2c396",

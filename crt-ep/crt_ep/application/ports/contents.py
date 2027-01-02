@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Mapping
 from typing import Protocol
 
 from crt_ep.domain.package.model import Package
 from crt_ep.domain.schema.identity import NodeId
+
+
+type Place = tuple[str, str]  # a package, and a path from its folder
 
 
 class Contents(Protocol):
@@ -21,8 +24,8 @@ class Contents(Protocol):
     def read(self, package: str, path: str) -> bytes:
         ...
 
-    def inputs(self, raw: bytes) -> Iterable[str] | None:
-        """The files a project names, as it writes them. None: it cannot be read."""
+    def built(self) -> Collection[Place]:
+        """The files that a build left: who compares leaves them out, and they may go without having been read."""
         ...
 
     def texts(self, path: str, raw: bytes) -> tuple[str, Mapping[str, str]]:

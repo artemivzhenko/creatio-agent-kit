@@ -10,7 +10,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence, Set
 
 from .model import MODIFIED_ON
-from .state import Reason, State, over
+from .state import Reason, State, leaf, over
 
 _OWNER = re.compile(rb'([AB][56](?<=[".](?:A5|B6))(?:"\s*:)?\s*")([0-9a-fA-F-]{36})(?=")')  # the two keys that say in which package something is. The UId of a package stands under no other one
 
@@ -27,6 +27,12 @@ def content_of(path: str, raw: bytes, packages: Set[str]) -> bytes:
         except (ValueError, AttributeError, RecursionError):  # no JSON: then as it stands
             pass
     return raw
+
+
+def descriptor_of(raw: bytes) -> State:
+    """Of a package: every field but what it needs, which is in what its views see, and the day it was saved. ValueError or AttributeError when it is none."""
+    said = json.loads(raw.decode("utf-8-sig"))
+    return State({"descriptor": {part: {key: leaf(value) for key, value in inside.items() if key not in (MODIFIED_ON, "DependsOn")} if part == "Descriptor" else leaf(inside) for part, inside in said.items()}})
 
 
 def state_of(copies: Sequence[Mapping[str, str]], texts: Iterable[Mapping[str, Mapping[str, str]]], why: Iterable[Reason] = ()) -> State:

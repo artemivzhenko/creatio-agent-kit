@@ -29,7 +29,9 @@ def builds_of(paths: Iterable[str], inputs: Mapping[str, Iterable[str] | None] |
     """`inputs`: {a project: the files it names, as it writes them; None: it cannot be read, and then it does not say that anything beside it is made}. One that is not there names nothing.
     What only an imported file (`.props`, `.targets`) or a solution names stays unseen, and below `bin` it is taken for build output."""
     inputs = inputs or {}
-    projects = [path for path in paths if _PROJECT.fullmatch(path) and inputs.get(path, ()) is not None]
+    projects = [path for path in paths if _PROJECT.fullmatch(path)]
+    unread = {path.rpartition("/")[0].lower() for path in projects if inputs.get(path, ()) is None}  # whatever another one beside it says
+    projects = [path for path in projects if path.rpartition("/")[0].lower() not in unread]
     return Builds(frozenset(path.rpartition("/")[0].lower() for path in projects), tuple(_named(path.rpartition("/")[0], name) for path in projects for name in inputs.get(path, ())))
 
 
