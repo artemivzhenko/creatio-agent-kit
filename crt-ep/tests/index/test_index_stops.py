@@ -34,6 +34,7 @@ import workspace as W  # noqa: E402
 
 EXPECTED_FORMAT = 18
 # Of the sources under that number. When they are newer than it, the reason why it stays goes here.
+# 2027-01-02: `merge.py` renames the event process of a layer that is folded; nothing the index takes from it (`layers_in_order`, `Layer`, `js_string_list`) is touched.
 EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
     "extractors": {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/__init__.py": "a33be214253668e2e95ba59328fa66be05a03f8fce97916ae0a502f7e509efc5",
@@ -51,7 +52,7 @@ EXPECTED_DIGESTS: dict[str, dict[str, str]] = {
         "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/core.py": "e8bb739e6db5580fd578a8f64cc403bb2b4562eee489c6067650424a58466cbc",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/deps.py": "64f4e590e8c7e11c0b43a99543290251201dda503d95d21836d715ba5d798c13",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/index.py": "aced4921c60aa246cc43c1692b84d115ecc6a577f3a07e0e9af7393e7163cfc7",
-        "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/merge.py": "58e212f006d642a2c95b1be3ceb955c8f65c3a65bb78f015d42031c4ba8614ad",
+        "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/merge.py": "8487455869d13ec9498206519a2e089b6350a7a16a29b2614a5850bab5640b6f",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/queries.py": "6bd142d225087b98359800a69cfd83caceac1b24708322d2470497513c9d825a",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/describe/registry.py": "6dabc7f591b4f89669187a0b9d9112f15ba4d2412eb92d4b6d088819c1db8047",
         "creatio-knowledge-base/no-code/tools/creatio_schemas/diff.py": "d16c137fbe69563cbd7b325ea6b842376b5738a12e0e3b9646e5ee2003c8ff4a",

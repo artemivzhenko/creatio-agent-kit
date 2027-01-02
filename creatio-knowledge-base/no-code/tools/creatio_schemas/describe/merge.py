@@ -1192,13 +1192,21 @@ def _rewrite_ownership(path: str, value: str, renames: dict[str, str], keys: set
     return dump_json(obj)
 
 
+def _events_process(layer: Layer) -> str | None:
+    """The UId of the layer's own event process; None when the layer does not say one."""
+    from ..diff import parse_diff
+    said = [(op, value) for op, path, value in parse_diff(read_text(layer.folder / "metadata.json")[0]) if path == "MetaData.Schema.EG1.UId"]
+    return json.loads(said[-1][1]) if said and said[-1][0] != "-" else None
+
+
 def merged_diff(layers: list[Layer], source: Layer, package_uid: str, renames: dict[str, str] | None = None, drops=platform_drops,
                 drop=()) -> str:
     """One diff from the layers' diffs in fold order (fact 2): the identity lines of `source` only, B6 = the target package,
     the lines the platform drops left out of every layer but the top, and each scalar property (`=` or `+` on a path without
     `[...]` and a non-container value) kept once with the top layer's value at its first occurrence (unless a `-` resets it).
-    `renames` maps the UIds of the removed layers and of their packages to the merged layer's and the target's: a column keeps
-    CreatedInSchemaUId / ModifiedInSchemaUId / CreatedInPackageId (A3 / A4 / A5) of a layer that no longer exists otherwise.
+    `renames` maps the UIds of the removed layers, of their event processes and of their packages to the merged layer's and the
+    target's: a column keeps CreatedInSchemaUId / ModifiedInSchemaUId / CreatedInPackageId (A3 / A4 / A5) of a layer that no longer
+    exists otherwise, and the platform writes no code for an element of the event process (MG-37).
     `drop`: (package, path) lines a column decision leaves out."""
     from ..workspace import parse_diff
 
@@ -1447,6 +1455,8 @@ def _merge(workspace: Path | str, schema: str, target: str | None, env, apply: b
     for x in order:
         if x is not source:
             renames[x.uid.lower()] = source.uid
+            if manager == OBJECT and (process := _events_process(source)) and (gone := _events_process(x)):  # without one to take them, `verify_merge` stops
+                renames[gone.lower()] = process
         if x.package != target:
             renames[(_descriptor(ctx.folders[x.package] / "descriptor.json").get("UId") or "").lower()] = package_uid
     renames.pop("", None)

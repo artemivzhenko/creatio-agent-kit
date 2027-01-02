@@ -571,7 +571,7 @@ to a layer a merge removes").
   without it), as the platform folds them. The lines that say whose layer it is (`UId`, `A5`, `B6`, `B8`, `D36.A3`, `EG1.UId`,
   `EG1.A2`, `EG1.A5`, `EG1.B8`, `EG1.BK8`) come from one layer only; `B6` is the target package. From every layer but the
   top, the lines `EntitySchemaManager.ActualizeSchemaDifferencePackage` drops are left out (an add on a path holding
-  `EG1` and `C2`, a remove on `D20.FA*`). The UIds of the removed layers and of their packages become the merged layer's
+  `EG1` and `C2`, a remove on `D20.FA*`). The UIds of the removed layers, of their event processes and of their packages become the merged layer's
   and the target's, so each column's `A3` / `A4` / `A5` (created in schema, modified in schema, created in package) names
   the layer that now holds it.
 - **The UId**: the target's own layer's when it has one, else the top layer's (`--target` may name a package below every

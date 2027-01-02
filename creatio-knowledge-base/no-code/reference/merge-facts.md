@@ -70,6 +70,27 @@ schema and install the package again. Evidence: run, 8.2.3.
 **MG-15 Data bindings name the UId of the base object, not of a layer,** so removing layers leaves them as they are. Evidence: files (all
 17 bindings of multi-layer objects in one large workspace).
 
+**MG-34 A replacing copy switches the events of the object on again.** The object's own copy counts as a layer in MG-13. An object made by
+an older designer has `- D20.FA4` and so on, which takes away the events its parent raises. As soon as any replacing copy stands above
+it, even an empty one, these lines are ignored and the object raises `Inserting`, `Inserted`, `Saving`, `Saved`, `Validating`, `Deleting`
+and `Deleted` into its event process. Usually nobody listens. An event process that has a start message of such a name begins to run.
+Evidence: run + source, 8.3.2.
+
+**MG-35 `= MetaData.Schema.D20.FA4 false` is never ignored,** wherever its layer stands; `- MetaData.Schema.D20.FA4` counts only in the
+top one. So rewrite the second into the first in a copy that stops being the top one. Leave the lines alone where a replacing copy was
+there already: the events are on today. Evidence: run, 8.3.2.
+
+**MG-36 How an object behaves can stand in a replacing copy alone.** Required, default (constant and current time), mask, format, multiline,
+sensitive, usage, copy, simple list, change log of object and column, the rights by operation, column and record with the deny rights,
+deactivation, portal, live editing, owner and colour column: moved from the own copy into a replacing one, the runtime schema, the table,
+its `Right` and `Log` tables, constraints and rows are the same, for an object that was there and for a new one. What a page draws was not
+looked at. Evidence: run + sql, 8.3.2.
+
+**MG-37 An element of the event process runs only from the copy it says it belongs to.** When a listener moves from one copy to another, `A3`
+of each element has to be the UId of the event process (`EG1.UId`) of its new copy. Otherwise the platform takes it for inherited, writes
+no code for it, and nothing says so: the package installs and the script never runs. `EG1.BK8` of a copy that stays may name the event
+process of one that went: the script ran all the same, and nothing else about it was looked at. Evidence: run, 8.3.2.
+
 ## Freedom UI pages
 
 **MG-16 The platform applies the page diffs in layer order; `insert` puts the element at `index`, or at the end.** Two inserts at the

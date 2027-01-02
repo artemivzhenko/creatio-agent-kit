@@ -1936,6 +1936,93 @@ def test_merge_plan_counts_rule_layers_and_names_their_conflicts():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def _listener(pkg: Path, name: str, process: str | None, owner: str | None = None, script: str = "return true;") -> None:
+    """A script on `Saving` in the event process of the layer: an event sub-process with its start and its script. `process`: the UId of the layer's event process, None: it has none of its own."""
+    import json
+    path, own = pkg / "Schemas" / name / "metadata.json", owner or process
+    by = {"A3": own, "A4": own, "A5": f"pkg-{pkg.name}"}
+    element = {"BL1": "Terrasoft.Core.Process.ProcessSchemaEventSubProcess", "UId": f"sub-{pkg.name}", "A2": f"Sub{pkg.name}", **by,
+               "CK2": [{"BL1": "Terrasoft.Core.Process.ProcessSchemaScriptTask", "UId": f"script-{pkg.name}", "A2": f"Script{pkg.name}", **by, "CH1": f"{script} // {own}"}]}
+    lines = [f'= MetaData.Schema.EG1.UId "{process}"', f'= MetaData.Schema.EG1.A2 "{pkg.name}EventsProcess"'] if process else []
+    path.write_bytes(path.read_bytes() + "\r\n".join([*lines, "+ MetaData.Schema.EG1.BK4 " + json.dumps(element, indent=2).replace("\n", "\r\n"), ""]).encode("utf-8"))
+
+
+def _owners(pkg: Path, name: str) -> tuple[str | None, dict[str, str]]:
+    """The UId of the event process of a layer, and whom each element of it names."""
+    import json
+    from creatio_schemas.workspace import parse_diff
+    lines = parse_diff((pkg / "Schemas" / name / "metadata.json").read_bytes().decode("utf-8-sig"))
+    elements = [json.loads(v) for op, p, v in lines if op == "+" and p == "MetaData.Schema.EG1.BK4"]
+    return next((json.loads(v) for _, p, v in lines if p == "MetaData.Schema.EG1.UId"), None), {e["A2"]: e["A3"] for one in elements for e in (one, *one["CK2"])}
+
+
+def test_merge_keeps_the_scripts_of_the_event_process():
+    """MG-37: an element whose `A3` is not the event process of the copy it stands in gets no code. Folded up, down, and into the own copy; the other fields and the text of the script are not touched."""
+    import tempfile
+    from creatio_schemas.describe.merge import merge_object
+
+    for direction, target, own in (("up", "UsrB", False), ("down", "UsrA", False), ("down", "UsrA", True)):
+        with tempfile.TemporaryDirectory() as folder:
+            root = _layer_workspace(Path(folder), {"UsrA": (["CrtBase"], {}), "UsrB": (["UsrA"], {})})
+            for n, name in enumerate(("UsrA", "UsrB")):
+                _object_layer(root / "packages" / name, "UsrOrder", [(f"Usr{n}", f"c{n}000000-0000-4000-8000-000000000000", SHORT_TEXT)], replacing=bool(n) or not own)
+                _listener(root / "packages" / name, "UsrOrder", f"e{n}000000-0000-4000-8000-000000000000")
+            if own:
+                path = root / "packages/UsrB/Schemas/UsrOrder/descriptor.json"
+                base = json_of(root / "packages/UsrA/Schemas/UsrOrder/descriptor.json")["Descriptor"]["UId"]
+                path.write_text(path.read_text(encoding="utf-8").replace("16be3651-8fe2-4159-8dd0-a803d4683dd3", base), encoding="utf-8")
+            text, code = merge_object(root, "UsrOrder", target=target, direction=direction, only={"UsrA", "UsrB"} if own else None, apply=True)
+            assert code == 0 and "2 layers -> 1" in text, text
+            process, owners = _owners(root / "packages" / target, "UsrOrder")
+            gone = "UsrA" if target == "UsrB" else "UsrB"
+            assert process == f"e{int(target == 'UsrB')}000000-0000-4000-8000-000000000000", (direction, own, process)
+            assert owners == dict.fromkeys(("SubUsrA", "ScriptUsrA", "SubUsrB", "ScriptUsrB"), process), (direction, own, process, owners)
+            written = (root / "packages" / target / "Schemas/UsrOrder/metadata.json").read_text(encoding="utf-8-sig")
+            assert f"return true; // e{int(gone == 'UsrB')}000000-0000-4000-8000-000000000000" in written  # a UId in a text is a text (M2)
+
+
+def test_merge_stops_where_a_script_would_lose_its_event_process():
+    """A copy without an event process of its own cannot take the script of another one: said, and nothing written. The gate asks by itself, so a way that forgets the owner stops as well, also `merge-package`.
+    What named nobody before is no loss."""
+    import tempfile
+    from unittest.mock import patch
+    from creatio_schemas.describe import merge
+    from creatio_schemas.describe.package_merge import merge_package
+
+    def workspace(folder, lower="e0000000-0000-4000-8000-000000000000", owner=None):
+        root = _layer_workspace(Path(folder), {"UsrA": (["CrtBase"], {}), "UsrB": (["UsrA"], {})})
+        for n, name in enumerate(("UsrA", "UsrB")):
+            _object_layer(root / "packages" / name, "UsrOrder", [(f"Usr{n}", f"c{n}000000-0000-4000-8000-000000000000", SHORT_TEXT)])
+        if lower:
+            _listener(root / "packages/UsrA", "UsrOrder", lower)
+        _listener(root / "packages/UsrB", "UsrOrder", "e1000000-0000-4000-8000-000000000000", owner)
+        return root, {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+    lost = "stopped: UsrOrder would change: - event process runs ScriptUsrB (script-UsrB); - event process runs SubUsrB (sub-UsrB) - nothing written"
+    with tempfile.TemporaryDirectory() as folder:
+        root, before = workspace(folder, lower="")
+        text, code = merge.merge_object(root, "UsrOrder", direction="down", apply=True)
+        assert code == 1 and text.endswith(lost) and {path: path.read_bytes() for path in root.rglob("*") if path.is_file()} == before, text
+    with tempfile.TemporaryDirectory() as folder:
+        root, _ = workspace(folder, lower="", owner="f0000000-0000-4000-8000-000000000000")
+        text, code = merge.merge_object(root, "UsrOrder", direction="down", apply=True)
+        assert code == 0 and _owners(root / "packages/UsrA", "UsrOrder")[1]["ScriptUsrB"].startswith("f0"), text
+    for forgets in (True, False):
+        with tempfile.TemporaryDirectory() as folder, patch.object(merge, "_events_process", (lambda layer: None) if forgets else merge._events_process):
+            root, before = workspace(folder)
+            text, code = merge_package(root, "UsrB", "UsrA", apply=True)
+            if forgets:
+                assert code == 1 and "event process runs ScriptUsrB" in text and {path: path.read_bytes() for path in root.rglob("*") if path.is_file()} == before, text
+            else:
+                process, owners = _owners(root / "packages/UsrA", "UsrOrder")
+                assert code == 0 and len(owners) == 4 and set(owners.values()) == {process}, (text, owners)
+
+
+def json_of(path: Path) -> dict:
+    import json
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
 def test_merge_writes_one_layer_and_stops_on_what_it_cannot_prove():
     import json
     import shutil

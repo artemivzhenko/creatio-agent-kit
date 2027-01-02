@@ -21,6 +21,7 @@ import json
 import re
 import shutil
 from collections import deque
+from collections.abc import Iterator
 from pathlib import Path
 
 from .describe.diff import diff_lines
@@ -690,6 +691,16 @@ def _object_base(all_layers: list[tuple[str, Path, bool]], before_folders: dict[
     return base
 
 
+def _items_in(node) -> Iterator[dict]:
+    """Every item with a UId, at any depth."""
+    if isinstance(node, dict):
+        if node.get("UId"):
+            yield node
+        node = list(node.values())
+    for child in node if isinstance(node, list) else ():
+        yield from _items_in(child)
+
+
 def _object_state(layers: list[tuple[str, Path, bool]], base: dict, schema: str) -> dict[str, str]:
     from .describe.merge import platform_drops
     from .diff import SchemaDiff, apply_op
@@ -700,9 +711,12 @@ def _object_state(layers: list[tuple[str, Path, bool]], base: dict, schema: str)
     if not layers:
         return {}
     current = copy.deepcopy(base)
+    processes: set[str] = set()
     for idx, (_, sdir, replacing) in enumerate(layers):
         is_last = idx == len(layers) - 1
         ent = EntitySchema(sdir.parent.parent, schema)
+        events = (ent.meta["MetaData"]["Schema"].get("EG1") or {}).get("UId") if ent.full else ent.delta.value("MetaData.Schema.EG1.UId")
+        processes.add(str(events or "").lower())
         if ent.full:
             current = copy.deepcopy(ent.meta["MetaData"]["Schema"])
         elif not replacing:
@@ -732,6 +746,10 @@ def _object_state(layers: list[tuple[str, Path, bool]], base: dict, schema: str)
                                if isinstance(item, dict) else item for item in clean_idx["F4"]]
         iname = str(clean_idx.get("A2") or clean_idx.get("UId") or "")
         state[f"index {iname}"] = json.dumps(clean_idx, sort_keys=True, ensure_ascii=False)
+    for item in _items_in(current.get("EG1")):
+        if str(item.get("A3") or "").lower() in processes - {""}:  # of no copy here: the platform writes no code for it (MG-37)
+            # shortcut: any copy counts, not only the one the element stands in, so a silent script that a fold wakes up is not said; T03 asks for the copy
+            state[f"event process runs {item.get('A2') or item['UId']} ({item['UId']})"] = "yes"
     if "D4" in current:
         state["display-column"] = str(current["D4"])
     for flag_name, (key, _) in sorted(OBJECT_FLAGS.items()):
